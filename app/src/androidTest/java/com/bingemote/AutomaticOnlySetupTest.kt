@@ -200,18 +200,25 @@ class AutomaticOnlySetupTest {
         // Targeted reach (run 46151536096: the swipe loop above ended with the page at the top and the Pair card's
         // code field below the fold; the hierarchy shows ONE scrollable android.widget.ScrollView spanning the page).
         // Scroll that container itself with UiObject2.scroll (its own gesture, inside its bounds), re-finding it
-        // fresh each pass, until the label is present. At most 8 passes of one half-page scroll, 700 ms render wait
-        // each; every pass is traced. The assert below is unchanged.
+        // fresh each pass, until the label is present; every pass is traced. The assert below is unchanged.
+        // Run 679 (publish): 8 one-way half-page container scrolls never surfaced the label on a hot
+        // emulator - a 0.5-page scroll can fling PAST the card, and every later one-way pass then moves
+        // further away from it. Search BOTH directions like this file's other reveal loops: passes run
+        // DOWN,DOWN,UP, repeating (net downward drift with a periodic up-check) at 0.35-page amplitude so
+        // one pass cannot jump past the card, widening to 0.5 only if the first 6 passes find nothing.
+        // Budget 12 passes, same 700 ms render wait each; the assert below is unchanged.
         val pinTrace = StringBuilder()
         var pinPass = 0
-        while (!device.hasObject(By.text(PAIR_CODE_LABEL)) && pinPass < 8) {
+        while (!device.hasObject(By.text(PAIR_CODE_LABEL)) && pinPass < 12) {
             try {
                 val sc = device.findObject(By.scrollable(true))
                 if (sc == null) { pinTrace.append("pass#").append(pinPass).append(": no scrollable container\n") }
                 else {
-                    val more = sc.scroll(androidx.test.uiautomator.Direction.DOWN, 0.5f)
+                    val dir = if (pinPass % 3 == 2) androidx.test.uiautomator.Direction.UP else androidx.test.uiautomator.Direction.DOWN
+                    val pct = if (pinPass < 6) 0.35f else 0.5f
+                    val more = sc.scroll(dir, pct)
                     pinTrace.append("pass#").append(pinPass).append(": container=").append(sc.visibleBounds)
-                        .append(" scroll(DOWN,0.5)=").append(more).append('\n')
+                        .append(" scroll(").append(dir).append(",").append(pct).append(")=").append(more).append('\n')
                 }
             } catch (e: androidx.test.uiautomator.StaleObjectException) {
                 pinTrace.append("pass#").append(pinPass).append(": stale container, re-find\n")
