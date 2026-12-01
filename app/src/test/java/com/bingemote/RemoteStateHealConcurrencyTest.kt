@@ -68,16 +68,15 @@ class RemoteStateHealConcurrencyTest {
         val scope = CoroutineScope(Dispatchers.IO)
         try {
             KeyChangeState.mark(pc)
-            val rs = RemoteState(android.content.ContextWrapper(null), store, scope) { pcId ->
+            val rs = RemoteState(android.content.ContextWrapper(null), store, scope) { _ ->
                 // A re-pair of the SAME PC landing while the probe is suspended: the generation
-                // moves, the pcId stays. A passing probe then clears the latch on the OLD cycle's
-                // behalf; the fence must restore it before dropping the cycle.
+                // moves, the pcId stays. The probe leaves the latch SET, so WITHOUT the fence the
+                // stale cycle would publish keyChanged=true from the old pairing's snapshot.
                 store.savePairingAndGeneration("127.0.0.1", 1, "PC", "vlcpw2", SecureHttp.BoundPin(pin, tok), pc)
-                KeyChangeState.clear(pcId)
             }
             rs.pollOnce()
-            assertTrue("latch restored after a mid-probe re-pair of the same PC", KeyChangeState.isChanged(pc))
-            assertFalse("no stale keyChanged publish from the dropped cycle", rs.keyChanged)
+            assertTrue("latch intact after a mid-probe re-pair of the same PC", KeyChangeState.isChanged(pc))
+            assertFalse("stale cycle must not publish the old pairing's latch (fails without the fence)", rs.keyChanged)
         } finally { scope.cancel() }
     }
 
@@ -87,14 +86,14 @@ class RemoteStateHealConcurrencyTest {
         try {
             KeyChangeState.mark(pc)
             val rs = RemoteState(android.content.ContextWrapper(null), store, scope) { _ ->
-                // A re-pair to a NEW PC mid-probe: the old cycle's outcome belongs to the old
-                // pairing and the new pairing must not inherit any latch.
+                // A re-pair to a NEW PC mid-probe, latch left SET on the old pcId: WITHOUT the
+                // fence the stale cycle would publish keyChanged=true for a pairing the phone no
+                // longer has, and the new pairing must never inherit any latch.
                 store.savePairingAndGeneration("127.0.0.1", 1, "PC2", "vlcpw2", SecureHttp.BoundPin(pin, tok2), pc2)
-                KeyChangeState.clear(pc)
             }
             rs.pollOnce()
             assertFalse("the new pairing never inherits the old latch", KeyChangeState.isChanged(pc2))
-            assertFalse("no stale keyChanged publish from the dropped cycle", rs.keyChanged)
+            assertFalse("stale cycle must not publish the old pairing's latch (fails without the fence)", rs.keyChanged)
         } finally { scope.cancel() }
     }
 
