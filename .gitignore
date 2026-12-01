@@ -2,3 +2,4 @@ obj/
 bin/
 .gradle/
 build/
+local.properties

@@ -1,6 +1,7 @@
 package com.bingemote
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
@@ -76,7 +77,7 @@ class RemoteStateHealConcurrencyTest {
 
     @Test fun rePairSamePcMidProbeRestoresLatchAndDropsStaleCycle() = runBlocking {
         val store = pairedStore()
-        val scope = CoroutineScope(Dispatchers.IO)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)   // production runs RemoteState on lifecycleScope (a SupervisorJob): a failing cycle child must not cancel the others
         try {
             KeyChangeState.mark(pc)
             val rs = RemoteState(android.content.ContextWrapper(null), store, scope) { _ ->
@@ -93,7 +94,7 @@ class RemoteStateHealConcurrencyTest {
 
     @Test fun rePairNewPcMidProbeDropsCycleAndNewPairingStaysUnlatched() = runBlocking {
         val store = pairedStore()
-        val scope = CoroutineScope(Dispatchers.IO)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)   // production runs RemoteState on lifecycleScope (a SupervisorJob): a failing cycle child must not cancel the others
         try {
             KeyChangeState.mark(pc)
             val rs = RemoteState(android.content.ContextWrapper(null), store, scope) { _ ->
@@ -110,7 +111,7 @@ class RemoteStateHealConcurrencyTest {
 
     @Test fun provenHealWithNoPairingChangeLiftsLatchAndCycleContinues() = runBlocking {
         val store = pairedStore()
-        val scope = CoroutineScope(Dispatchers.IO)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)   // production runs RemoteState on lifecycleScope (a SupervisorJob): a failing cycle child must not cancel the others
         try {
             KeyChangeState.mark(pc)
             val rs = RemoteState(android.content.ContextWrapper(null), store, scope) { pcId ->
