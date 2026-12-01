@@ -458,11 +458,14 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
         }
         if (viaHelper) {
             val parent = path.substringBeforeLast('\\', "")
+            // Walk up even when the reload fails: a fail-closed load (pair again, PC gone)
+            // must never trap Back on the same error screen.
+            path = parent
             loadHelper(parent, popPos(parent))
             return
         }
         val parent = path.trimEnd('\\', '/').substringBeforeLast('\\', "")
-        if (parent.isNotBlank()) load(parent, popPos(parent))
+        if (parent.isNotBlank()) { path = parent; load(parent, popPos(parent)) } else onBack()
     }
 
     fun open(item: BrowseItem) {
@@ -582,8 +585,11 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
         loadPhone()
     }
     val insideFolder = origin == Origin.PC && root.isNotEmpty() && !atRoot(path)
-    BackHandler(enabled = insideFolder) { upOne() }
-    BackHandler(enabled = !insideFolder && !insidePhoneFolder) { onBack() }
+    // A PC listing that never loaded (pair again, PC gone) has no folders to walk out of:
+    // Back leaves the screen instead of re-failing the same load forever.
+    val walkUp = insideFolder && listingGen != null
+    BackHandler(enabled = walkUp) { upOne() }
+    BackHandler(enabled = !insidePhoneFolder && !walkUp) { onBack() }
 
     Column(Modifier.fillMaxSize().background(Bg)) {
         ScreenHeader("Movies", hapticsOn = remote.store.haptics, onBack = onBack)
