@@ -1,8 +1,10 @@
 ; BingeMote for Windows installer (Inno Setup, free). Asks for admin once, during install,
 ; so it can add the firewall rule itself and the app never needs a surprise admin prompt.
 ; Builds the BingeMote-PC-<version>.exe installer download from the published single-file exe.
+; The PC label is injected by the CI build (/DMyAppVersion=...). Fail loudly when it is
+; missing: a silently mislabeled "1.2.0" installer must never ship.
 #ifndef MyAppVersion
-  #define MyAppVersion "1.2.0"
+  #error MyAppVersion is not defined. The build must pass the real PC version (e.g. iscc /DMyAppVersion=1.11.0 installer.iss).
 #endif
 
 [Setup]

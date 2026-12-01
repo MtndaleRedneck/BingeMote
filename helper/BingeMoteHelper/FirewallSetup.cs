@@ -626,9 +626,10 @@ internal static class FirewallSetup
         displayName == LegacyVlcRuleName
         && direction == "Inbound"
         && action == "Allow"
+        && !program.Contains('%')   // a variable-referenced path ("%ProgramFiles%\...") is not the exact installed program path
         && program.EndsWith("\\vlc.exe", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Removes the VLC firewall rules pre-1.11.0 setups journaled, one by one under the same provenance check as uninstall: the rule must read back as exactly one rule under its journaled key with the journaled DisplayName and property line, then Remove-NetFirewallRule -Name key, then read back Absent before the journal entry is dropped. Anything else stays, is logged, and keeps its entry. No journal, or an unreadable one: nothing is removed. Runs inside setup, so existing installs lose the obsolete openings on their next update, not only on uninstall.</summary>
+    /// <summary>Removes the VLC firewall rules pre-1.11.0 setups journaled, one by one under the same provenance check as uninstall: the rule must read back as exactly one rule under its journaled key with the journaled DisplayName and property line, then Remove-NetFirewallRule -Name key, then read back Absent before the journal entry is dropped. Anything else stays, is logged, and keeps its entry. No journal, or an unreadable one: the journaled entries are left in place; the pre-journal legacy rule is still cleaned by name first, whatever the journal state. Runs inside setup, so existing installs lose the obsolete openings on their next update, not only on uninstall.</summary>
     private static void CleanupObsoleteVlcRules()
     {
         // The pre-journal legacy rule exists OUTSIDE the journal: clean it first, whatever the
