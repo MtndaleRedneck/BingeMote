@@ -87,7 +87,7 @@ internal static class FirewallSetup
                         + ". Uncertain: " + string.Join("; ", uncertainRules.Select(u => u.DisplayName + " key " + u.Key + " (" + u.Outcome + ")"))
                         + ". These are recorded here only; setup and uninstall will never delete them automatically (possible orphan rules).");
             }
-            // VLC's web interface is loopback-only (VlcSetup writes http-host 127.0.0.1 and requires exact loopback on readback), so VLC needs no inbound firewall rules and setup creates none. Setups before 1.10.1 journaled two VLC rules ("BingeMote VLC Private" and "BingeMote VLC Public LocalSubnet"): remove exactly those, through the same read-verify-delete provenance path uninstall uses - a rule that no longer reads back exactly as journaled stays, logged, and keeps its journal entry. The pre-journal legacy rule named "BingeMote VLC" (older builds) is neither read nor removed, as before.
+            // VLC's web interface is loopback-only (VlcSetup writes http-host 127.0.0.1 and requires exact loopback on readback), so VLC needs no inbound firewall rules and setup creates none. Setups before 1.10.0 journaled two VLC rules ("BingeMote VLC Private" and "BingeMote VLC Public LocalSubnet"): remove exactly those, through the same read-verify-delete provenance path uninstall uses - a rule that no longer reads back exactly as journaled stays, logged, and keeps its journal entry. The pre-journal legacy rule named "BingeMote VLC" (older builds) is neither read nor removed, as before.
             CleanupObsoleteVlcRules();
             // Report, never touch: any broad vlc.exe rules from elsewhere (all networks, or
             // all programs) are listed for the helper log. BingeMote only adds its own
@@ -144,7 +144,7 @@ internal static class FirewallSetup
             }
             Directory.CreateDirectory(Path.GetDirectoryName(markerPath)!);
             File.WriteAllText(markerPath, MarkerVersion + "\n" + DateTime.UtcNow.ToString("O"));
-            // A leftover VLC-incomplete notice from a pre-1.10.1 setup is stale now that VLC needs no firewall rules: remove it and its seen-stamp so nobody is warned about rules that are no longer wanted.
+            // A leftover VLC-incomplete notice from a pre-1.10.0 setup is stale now that VLC needs no firewall rules: remove it and its seen-stamp so nobody is warned about rules that are no longer wanted.
             try { if (File.Exists(VlcNoticePath)) File.Delete(VlcNoticePath); } catch (Exception nex) { Program.Log("Could not remove the stale VLC-incomplete notice: " + nex.Message); }
             try { var seen = VlcSeenPath(markerPath); if (File.Exists(seen)) File.Delete(seen); } catch (Exception nex) { Program.Log("Could not remove the stale VLC-notice seen-stamp: " + nex.Message); }
             return 0;
@@ -173,7 +173,7 @@ internal static class FirewallSetup
         var answer = MessageBox.Show(
             "One Windows permission, then setup is done.\n\n" +
             "BingeMote needs to let your phone reach this PC over Wi-Fi. Windows will now ask for administrator permission once - it is used only to set up the firewall rules, the Windows listen permission and the secure pairing identity. Click Yes.\n\n" +
-            "BingeMote adds Windows firewall rules that allow your phone to connect to BingeMote on this PC (TCP port 8490 and UDP port 8489) and removes the VLC firewall rules that BingeMote versions before 1.10.1 added, because VLC now listens on this PC only. Depending on the type of network Windows says you are on, a rule accepts any device on that network or only devices on this PC's own subnet. It does not change your network type. Your phone and PC must be on the same Wi-Fi. Other Windows firewall rules on this PC may allow more or less, and some Wi-Fi (guest or hotel networks) blocks device-to-device traffic no matter what; BingeMote cannot change that.",
+            "BingeMote adds Windows firewall rules that allow your phone to connect to BingeMote on this PC (TCP port 8490 and UDP port 8489) and removes the VLC firewall rules that BingeMote versions before 1.10.0 added, because VLC now listens on this PC only. Depending on the type of network Windows says you are on, a rule accepts any device on that network or only devices on this PC's own subnet. It does not change your network type. Your phone and PC must be on the same Wi-Fi. Other Windows firewall rules on this PC may allow more or less, and some Wi-Fi (guest or hotel networks) blocks device-to-device traffic no matter what; BingeMote cannot change that.",
             "BingeMote setup",
             MessageBoxButtons.OKCancel,
             MessageBoxIcon.Information);
@@ -614,11 +614,11 @@ internal static class FirewallSetup
         catch { return bad; }
     }
 
-    /// <summary>True for exactly the two VLC firewall rule display names that setups before 1.10.1 journaled. VLC's web interface is loopback-only now, so these are the only rules setup ever removes, and only through the journal-proven path.</summary>
+    /// <summary>True for exactly the two VLC firewall rule display names that setups before 1.10.0 journaled. VLC's web interface is loopback-only now, so these are the only rules setup ever removes, and only through the journal-proven path.</summary>
     internal static bool IsObsoleteVlcRuleName(string displayName) =>
         displayName == Program.RuleVlcPrivate || displayName == Program.RuleVlcPublic;
 
-    /// <summary>Removes the VLC firewall rules pre-1.10.1 setups journaled, one by one under the same provenance check as uninstall: the rule must read back as exactly one rule under its journaled key with the journaled DisplayName and property line, then Remove-NetFirewallRule -Name key, then read back Absent before the journal entry is dropped. Anything else stays, is logged, and keeps its entry. No journal, or an unreadable one: nothing is removed. Runs inside setup, so existing installs lose the obsolete openings on their next update, not only on uninstall.</summary>
+    /// <summary>Removes the VLC firewall rules pre-1.10.0 setups journaled, one by one under the same provenance check as uninstall: the rule must read back as exactly one rule under its journaled key with the journaled DisplayName and property line, then Remove-NetFirewallRule -Name key, then read back Absent before the journal entry is dropped. Anything else stays, is logged, and keeps its entry. No journal, or an unreadable one: nothing is removed. Runs inside setup, so existing installs lose the obsolete openings on their next update, not only on uninstall.</summary>
     private static void CleanupObsoleteVlcRules()
     {
         var (ls, lj) = LifecycleJournalStore.Read();
