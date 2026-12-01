@@ -65,17 +65,14 @@ release downloads, to tell them apart from the phone app.
 - Firewall: setup (one UAC prompt, run by the installer or by the exe on first run) adds new,
   uniquely named inbound allow rules with `New-NetFirewallRule`: TCP 8490 and UDP 8489, in two
   variants (one accepts any device on the network, the other only devices on this PC's own
-  subnet, `LocalSubnet4`; Windows applies the one for your network type). When VLC is installed it
-  also adds rules for `vlc.exe`. VLC itself now listens on this PC only (127.0.0.1), so those
-  rules are not used for control. BingeMote never changes your Windows network type.
-  Setup never deletes or rewrites a rule it did not create, including rules from older
+  subnet, `LocalSubnet4`; Windows applies the one for your network type). VLC listens on this PC
+  only (127.0.0.1) and needs no inbound rules, so setup creates none for `vlc.exe`; the VLC rules
+  that versions before 1.10.1 journaled are removed by this setup through the same journal-proven
+  check uninstall uses. BingeMote never changes your Windows network type.
+  Setup never deletes or rewrites any other rule it did not create, including rules from older
   versions (an older "BingeMote VLC" rule is left as it is). Every rule it creates is
   recorded in a journal, and uninstall removes only those, and only if each still matches
-  what was recorded. Nothing re-runs setup between installs, so if you install VLC or change VLC's web
-  port or location after setup, run the BingeMote installer again: a missing VLC rule is added, and a
-  VLC rule BingeMote created and recorded is updated in place, but only if it is still exactly what
-  was recorded (a rule that changed since is left alone and logged). If any VLC rule is not in
-  place afterwards, a warning says so at the end of setup or at the next normal launch. Both
+  what was recorded. Both
   devices must be on the same Wi-Fi, and some guest and hotel networks block device-to-device
   traffic ("client isolation"); BingeMote cannot change that.
 - Autostart is an `HKCU\...\Run` entry ("BingeMote"; the 1.x "BingeMoteHelper" entry is

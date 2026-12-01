@@ -43,7 +43,7 @@ internal static class FirewallSetup
     public static int RunElevated(string markerPath)
     {
         var code = RunElevatedCore(markerPath);
-        if (code != 0 && code != VlcIncompleteExit && TlsStepDone)
+        if (code != 0 && TlsStepDone)
         {
             // Whole-operation truth: the identity step succeeded and PERSISTS even though a later step did not.
             Program.Log("firewall setup: exit " + code + " after the secure identity step succeeded. Remaining installed from this run: certificate, marker, both sslcert bindings. Not completed: the later firewall/listen-permission step that failed. Setup is idempotent and can be run again.");
@@ -54,42 +54,12 @@ internal static class FirewallSetup
 
     private static bool TlsStepDone;
 
-    /// <summary>Exit code of the elevated setup when everything the phone needs from BingeMote itself is in place (marker written) but VLC is installed and its own firewall rules are not all in place (distinct from every failure code 1-9). Not a retry signal: SetupIsCurrent does not include the VLC rules, so it never re-prompts by itself.</summary>
-    internal const int VlcIncompleteExit = 12;
-    private static bool VlcRulesIncomplete;
 
     /// <summary>The notice lives in the admin-written, user-readable machine data directory, so it reaches whichever user opens the app next, not only the profile of the administrator who ran setup.</summary>
     internal static string VlcNoticePath => Path.Combine(ProtectedFile.Dir, "vlc-rules-incomplete.txt");
     private static string VlcSeenPath(string markerPath) => Path.Combine(Path.GetDirectoryName(markerPath)!, "vlc-notice-seen.txt");
 
-    /// <summary>True when an unseen notice is present. Each user records the notice's own stamp in their own profile (a standard user cannot delete the admin-written file), so each user sees a given notice once. The notice counts only when its directory is trusted (admin-owned, not user-writable). Cheap file checks, no PowerShell.</summary>
-    internal static bool TakeVlcIncompleteNotice(string markerPath, string? noticePath = null, Func<bool>? dirTrusted = null)
-    {
-        try
-        {
-            var f = noticePath ?? VlcNoticePath;
-            if (!File.Exists(f)) return false;
-            if (!(dirTrusted ?? (() => ProtectedFile.DirTrusted(Path.GetDirectoryName(f)!)))()) return false;
-            var stamp = File.ReadAllText(f).Trim();
-            var seen = VlcSeenPath(markerPath);
-            if (File.Exists(seen) && File.ReadAllText(seen).Trim() == stamp) return false;
-            Directory.CreateDirectory(Path.GetDirectoryName(seen)!);
-            File.WriteAllText(seen, stamp);
-            return true;
-        }
-        catch { return false; }
-    }
 
-    /// <summary>Non-blocking: the box runs on its own thread so it never holds up serving the phone until dismissed.</summary>
-    internal static void ShowVlcIncompleteWarning()
-    {
-        var t = new System.Threading.Thread(() => MessageBox.Show(
-        "Setup finished, but VLC's own firewall rules are not all in place, so the phone may not reach VLC on this network. The details are in helper.log in %LOCALAPPDATA%\\BingeMote. Everything else is set up.",
-        "BingeMote setup", MessageBoxButtons.OK, MessageBoxIcon.Warning));
-        t.SetApartmentState(System.Threading.ApartmentState.STA);
-        t.IsBackground = true;
-        t.Start();
-    }
 
     private static int RunElevatedCore(string markerPath)
     {
@@ -117,36 +87,8 @@ internal static class FirewallSetup
                         + ". Uncertain: " + string.Join("; ", uncertainRules.Select(u => u.DisplayName + " key " + u.Key + " (" + u.Outcome + ")"))
                         + ". These are recorded here only; setup and uninstall will never delete them automatically (possible orphan rules).");
             }
-            // VLC's web remote is dialled by the phone directly (VLC's own http port, default 8080, from vlcrc), so it needs inbound too. Two NEW journaled rules, same create-only / Exact-read / journal path as above, never a delete or
-            // rewrite of anything: a Private rule scoped to vlc.exe (any port, as the old rule was) and a Public rule scoped to vlc.exe + TCP + the vlcrc http port + LocalSubnet4. A pre-existing legacy rule named
-            // "BingeMote VLC" (older builds) is neither read, changed nor removed; it stays active and is not removed by uninstall (it never was). A failure here does not fail the main setup.
-            var vlc = Movies.FindVlc();
-            if (vlc != null)
-            {
-                var vcreated = new List<RuleEntry>();
-                var vuncertain = new List<UncertainEntry>();
-                // The port comes from the signed-in user's vlcrc (the file the helper itself writes). This elevated process reads its OWN APPDATA, which is that user's only when the elevated account is the signed-in
-                // user (the same check the watchdog uses). With a different administrator account the port cannot be grounded, so only the Private (program-only) rule is attempted and the Public rule is skipped, said plainly.
-                var sameUser = WatchdogSetup.TryTargetUser(out _, out var userWhy);
-                var vspecs = VlcSpecsForUser(vlc, VlcHttpPort(), sameUser);
-                if (!sameUser)
-                {
-                    Program.Log("VLC Public-network firewall rule skipped: " + userWhy + ", so VLC's web port could not be read for the signed-in user.");
-                    Console.Error.WriteLine("VLC's Public-network rule was not added: setup ran under a different administrator account than the signed-in user, so VLC's web port could not be read for the right user.");
-                }
-                try { EnsureRules(vspecs, vcreated, vuncertain, false); }
-                catch (Exception ex) { Program.Log("VLC firewall rules: " + ex.Message); }
-                if ((vcreated.Count > 0 || vuncertain.Count > 0) && !LifecycleJournalStore.Merge(vcreated, false, null, vuncertain))
-                    Program.Log("lifecycle journal could NOT be written for the VLC rules. Created: " + string.Join("; ", vcreated.Select(e => e.DisplayName + " key " + e.Key))
-                        + ". Uncertain: " + string.Join("; ", vuncertain.Select(u => u.DisplayName + " key " + u.Key + " (" + u.Outcome + ")")) + ". Recorded here only; never deleted automatically.");
-                if (!sameUser || ReadAll(vspecs).Values.Any(v => v != RuleState.Exact))
-                {
-                    VlcRulesIncomplete = true;
-                    Program.Log("VLC firewall rules are not all in place (see the lines above).");
-                    Console.Error.WriteLine("The main setup finished, but VLC's own firewall rules are not all in place, so the phone may not reach VLC on this network.");
-                }
-            }
-            else Console.Error.WriteLine("VLC is not installed - its firewall rules were skipped. Install VLC first, then run BingeMote setup again.");
+            // VLC's web interface is loopback-only (VlcSetup writes http-host 127.0.0.1 and requires exact loopback on readback), so VLC needs no inbound firewall rules and setup creates none. Setups before 1.10.1 journaled two VLC rules ("BingeMote VLC Private" and "BingeMote VLC Public LocalSubnet"): remove exactly those, through the same read-verify-delete provenance path uninstall uses - a rule that no longer reads back exactly as journaled stays, logged, and keeps its journal entry. The pre-journal legacy rule named "BingeMote VLC" (older builds) is neither read nor removed, as before.
+            CleanupObsoleteVlcRules();
             // Report, never touch: any broad vlc.exe rules from elsewhere (all networks, or
             // all programs) are listed for the helper log. BingeMote only adds its own
             // two rules above.
@@ -202,14 +144,10 @@ internal static class FirewallSetup
             }
             Directory.CreateDirectory(Path.GetDirectoryName(markerPath)!);
             File.WriteAllText(markerPath, MarkerVersion + "\n" + DateTime.UtcNow.ToString("O"));
-            // Status for the places an exit code cannot reach (a silent installer update): a notice in the protected machine data directory, shown once per user by the next normal launch (TakeVlcIncompleteNotice). Written and removed only by this elevated run.
-            try
-            {
-                if (VlcRulesIncomplete) ProtectedFile.WriteAtomic(VlcNoticePath, DateTime.UtcNow.ToString("O") + "\n");
-                else if (File.Exists(VlcNoticePath)) File.Delete(VlcNoticePath);
-            }
-            catch (Exception nex) { Program.Log("Could not update the VLC-incomplete notice: " + nex.Message); }
-            return VlcRulesIncomplete ? VlcIncompleteExit : 0;
+            // A leftover VLC-incomplete notice from a pre-1.10.1 setup is stale now that VLC needs no firewall rules: remove it and its seen-stamp so nobody is warned about rules that are no longer wanted.
+            try { if (File.Exists(VlcNoticePath)) File.Delete(VlcNoticePath); } catch (Exception nex) { Program.Log("Could not remove the stale VLC-incomplete notice: " + nex.Message); }
+            try { var seen = VlcSeenPath(markerPath); if (File.Exists(seen)) File.Delete(seen); } catch (Exception nex) { Program.Log("Could not remove the stale VLC-notice seen-stamp: " + nex.Message); }
+            return 0;
         }
         catch (Exception ex)
         {
@@ -235,7 +173,7 @@ internal static class FirewallSetup
         var answer = MessageBox.Show(
             "One Windows permission, then setup is done.\n\n" +
             "BingeMote needs to let your phone reach this PC over Wi-Fi. Windows will now ask for administrator permission once - it is used only to set up the firewall rules, the Windows listen permission and the secure pairing identity. Click Yes.\n\n" +
-            "BingeMote adds Windows firewall rules that allow your phone to connect to BingeMote on this PC (TCP port 8490 and UDP port 8489) and, if VLC is installed, rules for VLC. Depending on the type of network Windows says you are on, a rule accepts any device on that network or only devices on this PC's own subnet. It does not change your network type. Your phone and PC must be on the same Wi-Fi. Other Windows firewall rules on this PC may allow more or less, and some Wi-Fi (guest or hotel networks) blocks device-to-device traffic no matter what; BingeMote cannot change that.",
+            "BingeMote adds Windows firewall rules that allow your phone to connect to BingeMote on this PC (TCP port 8490 and UDP port 8489) and removes the VLC firewall rules that BingeMote versions before 1.10.1 added, because VLC now listens on this PC only. Depending on the type of network Windows says you are on, a rule accepts any device on that network or only devices on this PC's own subnet. It does not change your network type. Your phone and PC must be on the same Wi-Fi. Other Windows firewall rules on this PC may allow more or less, and some Wi-Fi (guest or hotel networks) blocks device-to-device traffic no matter what; BingeMote cannot change that.",
             "BingeMote setup",
             MessageBoxButtons.OKCancel,
             MessageBoxIcon.Information);
@@ -252,9 +190,8 @@ internal static class FirewallSetup
                 WindowStyle = ProcessWindowStyle.Hidden,
             };
             var p = Process.Start(psi);
-            if (p == null || !p.WaitForExit(60_000) || (p.ExitCode != 0 && p.ExitCode != VlcIncompleteExit) || !SetupIsCurrent())
+            if (p == null || !p.WaitForExit(60_000) || p.ExitCode != 0 || !SetupIsCurrent())
                 throw new InvalidOperationException("Setup could not be verified.");
-            if (p.ExitCode == VlcIncompleteExit) { TakeVlcIncompleteNotice(Program.FirewallMarker); ShowVlcIncompleteWarning(); }   // the exit code is the truth here; marking the notice seen avoids a repeat at the next launch
         }
         catch
         {
@@ -323,7 +260,6 @@ internal static class FirewallSetup
                 if (state == RuleState.Exact && ReadByKey(key) is { Found: Found.One } rb && rb.Display == r.Name) created.Add(new RuleEntry(key, r.Name, rb.Props));
                 else uncertain.Add(new UncertainEntry(key, r.Name, "create returned 0 but read-back was " + state + " by display name and not exactly one rule under this key"));   // absent before, our create under a fresh key succeeded, read back exact
             }
-            if (state == RuleState.Mismatch && r.Program != null && TryUpdateOwnedRule(r)) state = ReadAll(specs)[r.Name];
             if (state != RuleState.Exact)
             {
                 Program.Log($"firewall setup: rule '{r.Name}' is {state} (expected exactly one enabled inbound allow rule, profile {r.Profile}, {r.Protocol} {(r.Port == 0 ? "any port" : r.Port.ToString())}, remote {r.Remote}, program {r.Program ?? "any"}, any service); left untouched.");
@@ -343,79 +279,15 @@ internal static class FirewallSetup
         return $"New-NetFirewallRule -Name '{key}' -DisplayName '{r.Name}' -Direction Inbound -Action Allow{proto}{port}{prog} -Profile {r.Profile}{remote} -ErrorAction Stop | Out-Null";
     }
 
-    /// <summary>The in-place update script for a journaled VLC rule (pure, unit-tested).</summary>
-    internal static string BuildSetRuleScript(string key, RuleSpec r) =>
-        "$ErrorActionPreference='Stop'; Set-NetFirewallRule -Name '" + key + "' -Program '" + r.Program!.Replace("'", "''") + "'" + (r.Port == 0 ? "" : " -LocalPort " + r.Port);
 
-    internal enum OwnedUpdate { NotOwned, Edited, Update }
 
-    /// <summary>Pure decision: may a Mismatch on spec [displayName] be updated in place? Only when the journal has exactly one entry for that display name and the rule read by its key is exactly that journaled entry (one rule, same display name, same full property line).</summary>
-    internal static OwnedUpdate DecideOwnedUpdate(IReadOnlyList<RuleEntry> journaled, string displayName, KeyRead? readByKey)
-    {
-        var owned = journaled.Where(q => q.DisplayName == displayName).ToList();
-        if (owned.Count != 1) return OwnedUpdate.NotOwned;
-        var e = owned[0];
-        if (readByKey == null || readByKey.Found != Found.One || readByKey.Display != e.DisplayName || readByKey.Props != e.Props) return OwnedUpdate.Edited;
-        return OwnedUpdate.Update;
-    }
 
-    /// <summary>Pure: the journal after an in-place update whose outcome is not a verified exact read-back. The entry is REMOVED from the delete-authority list (Rules) and recorded as Uncertain (history kept, key kept as recovery evidence), so the old witness can never be reused to delete a rule whose state is no longer known.</summary>
-    internal static LifecycleJournal MoveToUncertain(LifecycleJournal j, string key, string outcome)
-    {
-        var entry = j.Rules.First(x => x.Key == key);
-        var rules = j.Rules.Where(x => x.Key != key).ToList();
-        var unc = j.Uncertain.Where(x => x.Key != key).Concat(new[] { new UncertainEntry(key, entry.DisplayName, outcome) }).ToList();
-        return j with { Rules = rules, Uncertain = unc };
-    }
 
-    /// <summary>Pure: the VLC specs a setup run may attempt. Without a grounded signed-in-user port (elevated account is not the signed-in user) only the Private program-only rule is attempted.</summary>
-    internal static RuleSpec[] VlcSpecsForUser(string vlcPath, int port, bool sameUser) =>
-        sameUser ? VlcSpecs(vlcPath, port) : VlcSpecs(vlcPath, port).Where(x => x.Profile == "Private").ToArray();
 
-    /// <summary>In-place update of a rule THIS build journaled (VLC rules only: the vlc.exe path or the vlcrc port moved since setup). Never deletes. Before the change: only DecideOwnedUpdate == Update proceeds; anything else is left untouched and logged. After the change is attempted, the outcome must read back as exactly the new spec by key; if it does the journal entry's property line is replaced, if it does NOT (or the Set failed, whose effect is unknown) the entry is moved from the delete-authority list to Uncertain. Documented read-then-change limit: an administrator can change the rule between the read and the update.</summary>
-    private static bool TryUpdateOwnedRule(RuleSpec r)
-    {
-        try
-        {
-            var (js, j) = LifecycleJournalStore.Read();
-            if (js != MarkerState.Present || j == null) { Program.Log($"firewall setup: rule '{r.Name}' differs but no readable journal owns it; left untouched."); return false; }
-            var e = j.Rules.FirstOrDefault(q => q.DisplayName == r.Name);
-            var decision = DecideOwnedUpdate(j.Rules, r.Name, e == null ? null : ReadByKey(e.Key));
-            if (decision != OwnedUpdate.Update) { Program.Log($"firewall setup: rule '{r.Name}' differs and is {(decision == OwnedUpdate.NotOwned ? "not owned by exactly one journal entry" : "not exactly what was journaled")}; left untouched."); return false; }
-            var code = Run("powershell", "-NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(BuildSetRuleScript(e!.Key, r))));
-            var after = ReadByKey(e.Key);
-            if (code == 0 && after.Found == Found.One && after.Display == r.Name && ReadAll(new[] { r })[r.Name] == RuleState.Exact)
-            {
-                if (LifecycleJournalStore.Replace(j with { Rules = j.Rules.Select(x => x.Key == e.Key ? x with { Props = after.Props } : x).ToList() }))
-                {
-                    Program.Log($"firewall setup: journaled rule '{r.Name}' updated in place to program {r.Program}, {r.Protocol} {(r.Port == 0 ? "any port" : r.Port.ToString())}.");
-                    return true;
-                }
-                // The rule changed and reads back as the new spec, but the journal still holds the OLD property line: it matches nothing now, so it can never authorise a delete. Reported as failure, not success.
-                Program.Log($"firewall setup: journaled rule '{r.Name}' was updated but the journal could not be rewritten; the old journal entry no longer matches and will not be used to delete it. Reported as not updated; trying to record it as uncertain.");
-                if (!LifecycleJournalStore.Replace(MoveToUncertain(j, e.Key, "rule updated in place and reads back as the new spec, but the journal property line could not be rewritten (recovery evidence only, never delete authority)")))
-                    Program.Log($"firewall setup: could not record the uncertain outcome for key {e.Key} either.");
-                return false;
-            }
-            var outcome = $"in-place update exited {code}, read-back {after.Found}; state unknown (recovery evidence only, never delete authority)";
-            Program.Log($"firewall setup: updating journaled rule '{r.Name}' (key {e.Key}) did not verify: {outcome}. Moved to uncertain.");
-            if (!LifecycleJournalStore.Replace(MoveToUncertain(j, e.Key, outcome))) Program.Log($"firewall setup: could not record the uncertain outcome for key {e.Key}; the old journal entry no longer matches the rule and will not be used to delete it.");
-            return false;
-        }
-        catch (Exception ex) { Program.Log($"firewall setup: updating rule '{r.Name}' failed: " + ex.Message); return false; }
-    }
 
     internal sealed record RuleSpec(string Name, string Profile, string Protocol, int Port, string Remote, string? Program = null);
 
-    /// <summary>VLC's http port as the phone dials it: vlcrc http-port when it is a valid port, else VLC's default 8080 (the same fallback the helper's own VLC calls use). Read once, at setup.</summary>
-    internal static int VlcHttpPort() => int.TryParse(VlcSetup.ReadVlcrcValue("http-port"), out var p) && p is > 0 and <= 65535 ? p : 8080;
 
-    /// <summary>The two VLC rules for one vlc.exe path and port: Private = program only (as the old rule), Public = program + TCP + port + LocalSubnet4 only.</summary>
-    internal static RuleSpec[] VlcSpecs(string vlcPath, int port) => new[]
-    {
-        new RuleSpec(Program.RuleVlcPrivate, "Private", "Any", 0, "Any", vlcPath),
-        new RuleSpec(Program.RuleVlcPublic, "Public", "TCP", port, "LocalSubnet4", vlcPath),
-    };
 
     internal static readonly string[] JournalableNames = { Program.RuleTcpPrivate, Program.RuleUdpPrivate, Program.RuleTcpPublic, Program.RuleUdpPublic, Program.RuleVlcPrivate, Program.RuleVlcPublic };
 
@@ -740,6 +612,40 @@ internal static class FirewallSetup
             return f.Length == 14 ? new KeyRead(Found.One, f[1], string.Join("|", f.Skip(2))) : bad;
         }
         catch { return bad; }
+    }
+
+    /// <summary>True for exactly the two VLC firewall rule display names that setups before 1.10.1 journaled. VLC's web interface is loopback-only now, so these are the only rules setup ever removes, and only through the journal-proven path.</summary>
+    internal static bool IsObsoleteVlcRuleName(string displayName) =>
+        displayName == Program.RuleVlcPrivate || displayName == Program.RuleVlcPublic;
+
+    /// <summary>Removes the VLC firewall rules pre-1.10.1 setups journaled, one by one under the same provenance check as uninstall: the rule must read back as exactly one rule under its journaled key with the journaled DisplayName and property line, then Remove-NetFirewallRule -Name key, then read back Absent before the journal entry is dropped. Anything else stays, is logged, and keeps its entry. No journal, or an unreadable one: nothing is removed. Runs inside setup, so existing installs lose the obsolete openings on their next update, not only on uninstall.</summary>
+    private static void CleanupObsoleteVlcRules()
+    {
+        var (ls, lj) = LifecycleJournalStore.Read();
+        if (ls == MarkerState.Absent) return;   // nothing journaled: nothing to clean up
+        if (ls == MarkerState.Corrupt || lj == null) { Program.Log("firewall setup: lifecycle journal unreadable; any obsolete VLC rules are left in place."); return; }
+        var vlcEntries = lj.Rules.Where(e => IsObsoleteVlcRuleName(e.DisplayName)).ToList();
+        if (vlcEntries.Count == 0) return;
+        var keep = new List<RuleEntry>();
+        foreach (var e in vlcEntries)
+        {
+            var now = ReadByKey(e.Key);
+            if (now.Found == Found.Absent) { Program.Log("firewall setup: obsolete VLC rule '" + e.DisplayName + "' is already absent; its journal entry is dropped."); continue; }
+            if (now.Found == Found.One && now.Display == e.DisplayName && now.Props == e.Props
+                && Run("powershell", "-NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(
+                    "$ErrorActionPreference='Stop'; Remove-NetFirewallRule -Name '" + e.Key + "'"))) == 0
+                && ReadByKey(e.Key).Found == Found.Absent)   // exit 0 alone is not removal: the key must read back Absent before the entry is dropped
+            {
+                Program.Log("firewall setup: removed obsolete VLC firewall rule '" + e.DisplayName + "' (VLC is loopback-only now).");
+                continue;
+            }
+            Program.Log("firewall setup: obsolete VLC rule '" + e.DisplayName + "' (key " + e.Key + ") left (" + now.Found + ", not provably unchanged, or removal failed).");
+            keep.Add(e);
+        }
+        var remaining = lj.Rules.Where(e => !IsObsoleteVlcRuleName(e.DisplayName)).ToList();
+        remaining.AddRange(keep);
+        if (!LifecycleJournalStore.Replace(new LifecycleJournal(lj.Version, remaining, lj.UrlAcl, lj.Watchdog, lj.Uncertain, lj.UrlAclUncertain)))
+            Program.Log("firewall setup: obsolete VLC rules were removed but the journal could not be rewritten; their old entries remain and will be re-checked by the same provenance read next time.");
     }
 
     /// <summary>Removes only the firewall rules this build journaled, by their actual unique Name key: the rule must read back as exactly one rule under that key with the journaled DisplayName and the journaled full property line, then Remove-NetFirewallRule -Name key. Anything else (changed, duplicated, unreadable) is left and logged, and stays in the journal. Documented limit: read-then-delete is not atomic, so an administrator changing the rule between the read and the delete is not excluded; this is a provenance check within the administrator boundary, not an identity guarantee and not a race fix. The watchdog task is handled the same way by its journaled DACL.</summary>

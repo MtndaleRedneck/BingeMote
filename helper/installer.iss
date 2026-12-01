@@ -87,11 +87,7 @@ begin
   begin
     if not Exec(ExpandConstant('{app}\BingeMote.exe'), '--install-firewall', '', SW_HIDE, ewWaitUntilTerminated, Code) then
       SuppressibleMsgBox('Setup could not start BingeMote''s one-time setup step: ' + SysErrorMessage(Code), mbError, MB_OK, IDOK)
-    else
-    begin
-      if Code = 12 then
-        SuppressibleMsgBox('Setup finished, but VLC''s own firewall rules are not all in place, so your phone may not reach VLC on this network. The details are in helper.log in %LOCALAPPDATA%\BingeMote. Everything else is set up.', mbInformation, MB_OK, IDOK);
-    end;
+;
     // Relaunch task for the installing user only (limited token, admin-only write), new name, create-only.
     // Skips with a log line when the installing account is not the signed-in user. Result is read back by the product itself.
     if not Exec(ExpandConstant('{app}\BingeMote.exe'), '--install-watchdog', '', SW_HIDE, ewWaitUntilTerminated, Code) then
