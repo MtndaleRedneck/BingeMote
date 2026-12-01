@@ -6,6 +6,7 @@ permissions:
   contents: read
 jobs:
   android:
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -46,7 +47,9 @@ jobs:
           set -euo pipefail
           AUTH="Authorization: Bearer $TESTLAB_PAT"; REPO=MtndaleRedneck/TestLab; TAG=android-v1.18.1
           jq -n --arg t "$TAG" --arg n "BingeMote Android 1.18.1" --rawfile b .relnotes/android.md '{tag_name:$t,name:$n,body:$b,draft:false,prerelease:false}' > rel.json
-          RES=$(curl -sf -X POST -H "$AUTH" https://api.github.com/repos/$REPO/releases -d @rel.json)
+          RES=$(curl -s -H "$AUTH" https://api.github.com/repos/$REPO/releases/tags/$TAG)
+          if [ "$(echo "$RES" | jq -r .id)" = "null" ]; then RES=$(curl -sf -X POST -H "$AUTH" https://api.github.com/repos/$REPO/releases -d @rel.json); fi
+          for a in $(echo "$RES" | jq -r '.assets[]|select(.name=="BingeMote-Android-1.18.1.apk")|.id'); do curl -sf -X DELETE -H "$AUTH" https://api.github.com/repos/$REPO/releases/assets/$a; done
           UP=$(echo "$RES" | jq -r .upload_url | sed 's/{?name,label}//')
           curl -sf -X POST -H "$AUTH" -H 'Content-Type: application/vnd.android.package-archive' --data-binary @BingeMote-Android-1.18.1.apk "$UP?name=BingeMote-Android-1.18.1.apk" | jq -r '"uploaded \(.name) \(.size)"'
           echo "release: $(echo "$RES" | jq -r .html_url)"
@@ -75,9 +78,11 @@ jobs:
           $h = @{ Authorization = "Bearer $env:TESTLAB_PAT" }
           $notes = Get-Content .relnotes/pc.md -Raw
           $body = @{ tag_name='pc-v1.10.1'; name='BingeMote PC 1.10.1'; body=$notes; draft=$false; prerelease=$false } | ConvertTo-Json
-          $rel = Invoke-RestMethod -Method Post -Headers $h -Body $body -ContentType 'application/json; charset=utf-8' 'https://api.github.com/repos/MtndaleRedneck/TestLab/releases'
+          try { $rel = Invoke-RestMethod -Headers $h 'https://api.github.com/repos/MtndaleRedneck/TestLab/releases/tags/pc-v1.10.1' } catch { $rel = $null }
+          if (-not $rel) { $rel = Invoke-RestMethod -Method Post -Headers $h -Body $body -ContentType 'application/json; charset=utf-8' 'https://api.github.com/repos/MtndaleRedneck/TestLab/releases' }
+          foreach ($x in $rel.assets) { if ($x.name -eq 'BingeMote-PC-1.10.1.exe') { Invoke-RestMethod -Method Delete -Headers $h "https://api.github.com/repos/MtndaleRedneck/TestLab/releases/assets/$($x.id)" | Out-Null } }
           $up = $rel.upload_url -replace '\{\?name,label\}',''
-          $a = Invoke-RestMethod -Method Post -Headers $h -ContentType 'application/octet-stream' -InFile 'BingeMote-PC-1.10.1.exe' "$up?name=BingeMote-PC-1.10.1.exe"
+          $a = Invoke-RestMethod -Method Post -Headers $h -ContentType 'application/octet-stream' -InFile 'BingeMote-PC-1.10.1.exe' "${up}?name=BingeMote-PC-1.10.1.exe"
           Write-Output "uploaded $($a.name) $($a.size)"
           Write-Output "release: $($rel.html_url)"
           (Get-FileHash BingeMote-PC-1.10.1.exe -Algorithm SHA256).Hash
