@@ -2,11 +2,16 @@ package com.bingemote
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 
 /** The key-change heal probe suspends mid-poll-cycle, so its outcome is bound to the cycle's
@@ -61,7 +66,13 @@ class RemoteStateHealConcurrencyTest {
         return store
     }
 
-    @After fun tearDown() { KeyChangeState.resetForTests() }
+    /** pollOnce publishes through withContext(Dispatchers.Main); a plain JVM unit test has no
+     *  Android Main dispatcher, so install an unconfined test one (kotlinx-coroutines-test). */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Before fun setUp() { Dispatchers.setMain(UnconfinedTestDispatcher()) }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @After fun tearDown() { Dispatchers.resetMain(); KeyChangeState.resetForTests() }
 
     @Test fun rePairSamePcMidProbeRestoresLatchAndDropsStaleCycle() = runBlocking {
         val store = pairedStore()
