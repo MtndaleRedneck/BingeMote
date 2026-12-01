@@ -147,7 +147,10 @@ internal static class MediaRelay
     private static readonly object Gate = new();
     private static TcpListener? _listener;
     private static int _port;
-    private const int MaxRoutes = 16;
+    // One play registers 1 movie + up to 8 subtitle routes; 64 keeps roughly seven
+    // back-to-back plays of routes live, so a quick second play can no longer evict the
+    // first play's active subtitle URLs (an evicted route 404s that subtitle fetch).
+    private const int MaxRoutes = 64;
     private static readonly Regex StreamPath = new(@"^/s/[A-Za-z0-9_-]{1,128}/[0-9]{1,9}(/sub/[0-9]{1,6})?$", RegexOptions.CultureInvariant);
     private static readonly Regex LocalPath = new(@"^/m/[0-9a-f]{32}$", RegexOptions.CultureInvariant);
 
