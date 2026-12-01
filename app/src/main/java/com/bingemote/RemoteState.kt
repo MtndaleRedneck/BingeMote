@@ -217,7 +217,17 @@ class RemoteState(
             // completing while the volume call was in flight makes every result above stale.
             if (store.pairingGeneration != gen0) return
             // A latch set by a passing LAN impostor heals when a handshake-only probe sees the stored key again.
-            if (KeyChangeState.isChanged(snap.pcId)) withContext(Dispatchers.IO) { runCatching { snap.pcId?.let { HelperClient.healKeyChange(it) } } }
+            // The probe suspends, so it is bound to THIS cycle's pairing generation: a re-pair, forget or
+            // rediscovery landing while the probe is in flight makes its outcome belong to the old pairing.
+            // Restore the latch the probe may have cleared and drop the whole stale cycle BEFORE anything
+            // below publishes - the same generation fence every other outcome in this cycle already has.
+            if (KeyChangeState.isChanged(snap.pcId)) {
+                withContext(Dispatchers.IO) { runCatching { snap.pcId?.let { HelperClient.healKeyChange(it) } } }
+                if (store.pairingGeneration != gen0) {
+                    snap.pcId?.let { KeyChangeState.mark(it) }   // inert when the new pairing has a new pcId; restores the latch when it does not
+                    return
+                }
+            }
             keyChanged = KeyChangeState.isChanged(snap.pcId)   // from the cycle's own snapshot; only a proven stored key lifts it
             if (volBadToken) unpaired = true
             if (volKeyChanged) keyChanged = true
