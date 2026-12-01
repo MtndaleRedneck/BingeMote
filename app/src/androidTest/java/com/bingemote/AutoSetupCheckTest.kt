@@ -151,10 +151,12 @@ class AutoSetupCheckTest {
             else 401 to "{}"
         }).start()
 
-    private fun helperServer(configured: Boolean, pending: Boolean, adoptPassword: String? = null, adoptCalls: AtomicInteger? = null): FakeServer =
+    private fun helperServer(configured: Boolean, pending: Boolean, adoptPassword: String? = null, adoptCalls: AtomicInteger? = null, relayTarget: Int? = null, relayPassword: String? = null): FakeServer =
         FakeServer({ _, path, _, body ->
             when {
                 path == "/vlc/setup-status" -> 200 to """{"configured":$configured,"pending":$pending}"""
+                // The real helper relays the phone's VLC requests to loopback VLC with the PC's current password.
+                path == "/vlc/relay" && relayTarget != null -> VlcRelayForward.forward(relayTarget, relayPassword, body)
                 path == "/vlc/adopt" && adoptPassword != null && !body.contains("\"ack\":true") -> {
                     adoptCalls?.incrementAndGet()
                     200 to """{"password":"$adoptPassword"}"""
@@ -168,8 +170,8 @@ class AutoSetupCheckTest {
     @Test
     fun configuredAndVlcAnswersIsOk() {
         val store = freshStore()
-        val helper = helperServer(configured = true, pending = false)
         val vlc = vlcServer("pw-1")
+        val helper = helperServer(configured = true, pending = false, relayTarget = vlc.port, relayPassword = "pw-1")
         try {
             store.vlcPort = vlc.port; pairWithHelper(store, helper.port, "pw-1")
             assertEquals(AutoSetupCheck.Outcome.OK, AutoSetupCheck.run(store))
@@ -193,12 +195,13 @@ class AutoSetupCheckTest {
 
     @Test
     fun stalePhonePasswordWithSpentGrantIsRefused() {
-        // E7: the phone holds a superseded password, VLC has the current one, and the one-shot
-        // adopt grant is already spent (410) - the heal cannot fix it: REFUSED, never a false
-        // ready, and the re-pair guidance stands.
+        // E7: the PC's copy is the same superseded password the phone holds, VLC has the
+        // current one (relay 401 -> 422 -> the one allowed heal), and the one-shot adopt grant
+        // is already spent (410) - the heal cannot fix it: REFUSED, never a false ready, and
+        // the re-pair guidance stands.
         val store = freshStore()
-        val helper = helperServer(configured = true, pending = false, adoptPassword = null)
         val vlc = vlcServer("new-pw")
+        val helper = helperServer(configured = true, pending = false, adoptPassword = null, relayTarget = vlc.port, relayPassword = "old-pw")
         try {
             store.vlcPort = vlc.port; pairWithHelper(store, helper.port, "old-pw")
             assertEquals(AutoSetupCheck.Outcome.REFUSED, AutoSetupCheck.run(store))
@@ -230,25 +233,30 @@ class AutoSetupCheckTest {
     }
 
     @Test
-    fun refusedOnceHealsViaOneAdoptThenOk() {
+    fun stalePhoneCopyIsHarmlessWhenPcRelays() {
+        // Relay world: the probe runs with the PC's current password, never the phone's stored
+        // copy - a stale copy on the phone breaks nothing and triggers no adoption fetch.
+        // (The adopt-heal still covers the PC's copy being refused and the blank-copy backfill;
+        // see refusedWithSpentGrantIsRefused and noPasswordAtPairFinishHealsThroughAdopt.)
         val store = freshStore()
         val adoptCalls = AtomicInteger(0)
-        val helper = helperServer(configured = true, pending = false, adoptPassword = "pw-2", adoptCalls = adoptCalls)
         val vlc = vlcServer("pw-2") // VLC only takes the PC's current password
+        val helper = helperServer(configured = true, pending = false, adoptPassword = "pw-2", adoptCalls = adoptCalls, relayTarget = vlc.port, relayPassword = "pw-2")
         try {
             store.vlcPort = vlc.port; pairWithHelper(store, helper.port, "stale") // the phone's copy is wrong
             assertEquals(AutoSetupCheck.Outcome.OK, AutoSetupCheck.run(store))
-            assertEquals(1, adoptCalls.get()) // exactly one adoption fetch
-            assertEquals("pw-2", store.vlcPassword) // adopted, never pushed
-            assertNull(store.vlcAdoptRequestId) // the ack cleared the persisted request id
+            assertEquals(0, adoptCalls.get()) // the phone's copy is never probed: nothing to heal
+            assertEquals("stale", store.vlcPassword) // the stored copy is untouched
         } finally { helper.stop(); vlc.stop() }
     }
 
     @Test
     fun refusedWithSpentGrantIsRefused() {
+        // VLC refuses the PC's own copy (relay 401 -> 422 -> the one allowed heal) and the
+        // grant is spent (adopt -> 410): REFUSED, and the stored copy is never overwritten.
         val store = freshStore()
-        val helper = helperServer(configured = true, pending = false) // adopt -> 410
-        val vlc = vlcServer("other") // every password the phone has is refused
+        val vlc = vlcServer("other") // every password the PC has is refused
+        val helper = helperServer(configured = true, pending = false, relayTarget = vlc.port, relayPassword = "stale") // adopt -> 410
         try {
             store.vlcPort = vlc.port; pairWithHelper(store, helper.port, "stale")
             assertEquals(AutoSetupCheck.Outcome.REFUSED, AutoSetupCheck.run(store))
@@ -281,12 +289,12 @@ class AutoSetupCheckTest {
     fun noPasswordAtPairFinishHealsThroughAdopt() {
         // I2 pair-recovery: the pair reply carried NO password (the PC could not verify the
         // vlcrc at the commit boundary - the explicit-null reply) but the PC has one
-        // configured. The check's VLC probe 401s on the blank stored password, the ONE
-        // allowed adopt heal fetches the PC's copy, and the re-probe passes: OK - no re-pair,
-        // no "update your PC".
+        // configured. The relay never probes the phone's copy, so a blank copy would wedge
+        // isFullyPaired forever: the check backfills it with the ONE allowed adopt heal,
+        // then the probe passes: OK - no re-pair, no "update your PC".
         val store = freshStore()
-        val helper = helperServer(configured = true, pending = false, adoptPassword = "pw-9")
         val vlc = vlcServer("pw-9")
+        val helper = helperServer(configured = true, pending = false, adoptPassword = "pw-9", relayTarget = vlc.port, relayPassword = "pw-9")
         try {
             store.vlcPort = vlc.port; pairWithHelper(store, helper.port, null) // NO vlcPassword: the pair finished without one
             assertEquals(AutoSetupCheck.Outcome.OK, AutoSetupCheck.run(store))

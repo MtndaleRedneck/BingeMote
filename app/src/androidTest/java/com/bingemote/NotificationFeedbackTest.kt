@@ -184,6 +184,15 @@ class HapticTickTest {
      * late (statusDelayMs), which is how a stale in-flight poll is reproduced.
      */
     class StatusStub(tls: javax.net.ssl.SSLContext? = null) {
+        companion object {
+            /** The most recently started PLAINTEXT stub: the fake PC helper's /vlc/relay
+             *  forwards here, mirroring the real helper's loopback relay to VLC (the phone's
+             *  Vlc side no longer contacts VLC's own port). Tests run sequentially in one
+             *  process and each starts its own plaintext stub before driving the app. */
+            @Volatile internal var relayTargetPort: Int = -1
+                private set
+        }
+
         val polls = AtomicInteger(0)
         val commands = CopyOnWriteArrayList<String>()
         /** Diagnostic only: wall-clock request/response log (ms epoch), read by tests that opt in. */
@@ -197,6 +206,7 @@ class HapticTickTest {
         @Volatile var failStatus = false
         /** Answer the status endpoint 401 (VLC refuses the password). */
         @Volatile var failAuth = false
+        private val isTls = tls != null
         @Volatile var beforeStatusResponse: (() -> Unit)? = null
         @Volatile var beforeCommandResponse: (() -> Unit)? = null
         private val running = AtomicBoolean(true)
@@ -205,6 +215,7 @@ class HapticTickTest {
         val port = server.localPort
 
         fun start() {
+            if (!isTls) relayTargetPort = port
             thread {
                 while (running.get()) {
                     try {
@@ -213,7 +224,22 @@ class HapticTickTest {
                             try {
                                 val r = BufferedReader(InputStreamReader(sock.getInputStream()))
                                 val line = r.readLine() ?: ""
-                                while (true) { val h = r.readLine() ?: break; if (h.isEmpty()) break }
+                                var contentLength = 0
+                                while (true) {
+                                    val h = r.readLine() ?: break
+                                    if (h.isEmpty()) break
+                                    if (h.startsWith("Content-Length:", ignoreCase = true)) contentLength = h.substringAfter(':').trim().toIntOrNull() ?: 0
+                                }
+                                if (line.contains("/vlc/relay")) {
+                                    // The fake PC helper's relay route: forward to the current plaintext VLC stub.
+                                    val chars = CharArray(contentLength)
+                                    if (contentLength > 0) r.read(chars)
+                                    val (rcode, rbody) = VlcRelayForward.forward(relayTargetPort, null, String(chars))
+                                    reqLog += "${System.currentTimeMillis()} RELAY -> $rcode"
+                                    val out = sock.getOutputStream()
+                                    out.write("HTTP/1.1 $rcode X\r\nContent-Type: application/json\r\nContent-Length: ${rbody.toByteArray().size}\r\nConnection: close\r\n\r\n$rbody".toByteArray())
+                                    out.flush(); sock.close(); return@thread
+                                }
                                 reqLog += "${System.currentTimeMillis()} ARRIVE ${line.take(70)} failStatus=$failStatus failAuth=$failAuth state=$state"
                                 val snap: String
                                 if (line.contains("command=")) {
@@ -274,7 +300,10 @@ class HapticTickTest {
             }
         }
 
-        fun stop() { running.set(false); try { server.close() } catch (_: Exception) {} }
+        fun stop() {
+            running.set(false); try { server.close() } catch (_: Exception) {}
+            if (!isTls && relayTargetPort == port) relayTargetPort = -1
+        }
     }
 }
 

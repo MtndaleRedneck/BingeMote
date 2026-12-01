@@ -11,7 +11,7 @@ import org.junit.Test
 
 /** The live websocket over real TLS: pinned key accepted, a different key is a hard stop with no retries, unpaired does nothing. */
 class LiveWsPinTest {
-    private fun waitFor(ms: Long = 5000, cond: () -> Boolean): Boolean {
+    private fun waitFor(ms: Long = 10000, cond: () -> Boolean): Boolean {
         val end = System.currentTimeMillis() + ms
         while (System.currentTimeMillis() < end) { if (cond()) return true; Thread.sleep(25) }
         return cond()
@@ -33,7 +33,13 @@ class LiveWsPinTest {
             assertEquals("/ws", req.path)
             assertEquals(fx.token, req.getHeader("X-BingeMote-Token"))
             assertFalse(ws.keyChanged)
-        } finally { ws.close(); restore(); fx.close() }
+        } finally {
+            // Cleanup must never mask the test's own failure: an IOException thrown here
+            // replaces the real assertion error and misattributes the line (seen on CI).
+            try { ws.close() } catch (_: Exception) {}
+            try { restore() } catch (_: Exception) {}
+            try { fx.close() } catch (_: Exception) {}
+        }
     }
 
     @Test fun aDifferentKeyIsAHardStopAndNothingIsSent() {

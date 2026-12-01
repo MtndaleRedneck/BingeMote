@@ -38,6 +38,10 @@ object AutoSetupCheck {
         if (attest.pending) return Outcome.OK_DEFERRED
         // The PC says nothing is set up at all: never call that done.
         if (!attest.configured) return Outcome.REFUSED
+        // A blank stored copy leaves the pairing half-finished (isFullyPaired needs it) and the
+        // relay never probes the phone's copy, so nothing else ever backfills it: adopt the PC's
+        // current copy once. A spent or missing grant means setup can never finish - REFUSED.
+        if (store.vlcPassword.isBlank() && VlcAuthRepair.tryHealOnce(store) == null) return Outcome.REFUSED
         // One coherent target per probe: a heal or re-pair can never mix the host and password.
         // Null (store broke mid-check) lands in REFUSED - the same bucket a broken store reaches
         // today via blank-password 401 + failed heal.

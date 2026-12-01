@@ -223,12 +223,17 @@ object HelperClient {
             if (code == 401 || code == 403) throw BadToken("The PC rejected the pairing token.")
             if (code == 404) throw MissingRoute()
             if (code == 504) throw Vlc.ConnectTimeout("VLC did not answer in time.")
+            // 422: VLC rejected the PC's password (never a dead pairing token - that is 401/403).
+            // Surfaced as Vlc.BadAuth so the one allowed adopt-heal runs, exactly as a direct
+            // VLC 401 did before VLC control moved behind the relay.
+            if (code == 422) throw Vlc.BadAuth("VLC rejected the password.")
             if (code == 502 || code == 503) throw Vlc.Unreachable("Could not reach VLC.")
             throw Vlc.VlcError("The PC answered with error $code.")
         } catch (e: BadToken) { throw e }
         catch (e: Unreachable) { throw e }
         catch (e: Vlc.Unreachable) { throw e }
         catch (e: Vlc.ConnectTimeout) { throw e }
+        catch (e: Vlc.BadAuth) { throw e }
         catch (e: Vlc.VlcError) { throw e }
         catch (e: java.net.SocketTimeoutException) { throw Unreachable(NO_PC) }
         catch (e: java.net.ConnectException) { throw Unreachable(NO_PC) }
