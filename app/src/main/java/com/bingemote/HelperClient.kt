@@ -13,13 +13,14 @@ import java.net.URL
 data class DiscoveredHelper(val host: String, val port: Int, val name: String)
 
 /**
- * Client for the BingeMote Windows helper: mouse, scroll, zoom and keyboard over LAN HTTP.
- * Every request carries the pairing token. Pairing trades a one-time code
- * (shown on the PC) for the token. HTTP is not encrypted. Use only on a trusted private network;
- * a device on that network could observe the token and input.
+ * Client for the BingeMote Windows helper: mouse, scroll, zoom and keyboard over LAN HTTPS.
+ * Every request goes only to the stored PC address, over TLS pinned to the key proven at pairing,
+ * and carries the pairing token from the same stored record. Pairing trades a one-time code
+ * (shown on the PC) for the token and the PC's key. An old plain-HTTP pairing is unusable:
+ * the phone pairs again from the start.
  */
 object HelperClient {
-    const val DEFAULT_PORT = 8488
+    const val DEFAULT_PORT = 8490
     const val DISCOVERY_PORT = 8489
     private const val DISCOVER_MAGIC = "BINGEMOTE_DISCOVER_V1"
     private const val REPLY_MAGIC = "BINGEMOTE_HERE_V1"
@@ -31,8 +32,43 @@ object HelperClient {
     private const val NO_PC = "Can't reach BingeMote on the PC. Check that the PC is on and BingeMote is open."
     class BadToken(val msg: String) : Exception(msg)
     class BadPairCode(val msg: String) : Exception(msg)
+    /** The PC answered but could not verify VLC settings right now (store busy/broken): retry, never re-pair. */
+    class PcSetupUnknown(msg: String) : Exception(msg)
     /** The PC could not be connected to at all (off, sleeping, new address). */
     class ConnectTimeout(val msg: String) : Exception(msg)
+
+
+    /** The PC changed its key since pairing. Never retried, never downgraded: the phone must be paired again from the PC. */
+    class KeyChanged : Unreachable("This PC's security key changed, so the phone refused to connect. If you did not reinstall or reset BingeMote on the PC, do not continue. To pair again, open Pair on the PC and pair this phone from the start.")
+    /** No usable secure pairing (unpaired, old plain pairing, interrupted save, unreadable store). Nothing is sent. */
+    class NotPairedSecurely : Unreachable("This phone needs to be paired again. Open Pair on the PC and pair this phone.")
+
+    /** Supplies the loaded secure record (the app sets it from Store.helperPairing()). Null source means nothing can be sent. */
+    @Volatile internal var pairingSource: () -> PairedCredential? = { null }
+
+    private fun credential(): PairedCredential = pairingSource() ?: throw NotPairedSecurely()
+
+    /** Only https to the stored PC address, pinned to the stored key. The caller's held address and
+     * token are enforced against the record (Zephyr R12): a re-pair between the caller's read and this
+     * send makes them stale, and a stale pairing sends nothing. */
+    private fun secureOpen(host: String, port: Int, path: String, expectedToken: String, connectMs: Int = 4000, readMs: Int = 5000): HttpURLConnection {
+        val c = when (val d = RequestGate.decide(pairingSource, host, port, expectedToken)) {
+            is RequestGate.Decision.Allow -> d.credential
+            RequestGate.Decision.NotPaired -> throw NotPairedSecurely()
+            RequestGate.Decision.KeyChanged -> throw KeyChanged()   // after a key change nothing more is sent until re-pair
+        }
+        val conn = SecureHttp.open(c.policy(), c.pcId, c.host, c.port, path, false, null, connectMs, readMs).connection
+        // Same snapshot `c` supplies address, pin and token: a re-pair between two reads can never mix them.
+        conn.setRequestProperty("X-BingeMote-Token", c.token)
+        return conn
+    }
+
+    internal fun isKeyMismatch(e: Throwable?): Boolean {
+        var x = e; var n = 0
+        while (x != null && n++ < 8) { if (x is PinMismatchException) return true; x = x.cause }
+        return false
+    }
+    private fun mapFailure(e: Exception): Exception = if (e is KeyChanged) e else if (isKeyMismatch(e)) KeyChanged() else Unreachable(NO_PC)
 
     /** The mouse screen's live connection: while it is open, move/scroll/zoom/button go
      * out as fire-and-forget frames on it and the HTTP request below never happens. */
@@ -44,15 +80,14 @@ object HelperClient {
         Thread(r, "bingemote-io").apply { isDaemon = true }
     }
 
-    private fun post(host: String, port: Int, path: String, body: JSONObject, token: String?, timeoutMs: Int = 5000) {
-        val c = URL("http://$host:$port$path").openConnection() as HttpURLConnection
+    private fun post(host: String, port: Int, path: String, body: JSONObject, token: String, timeoutMs: Int = 5000) {
+        val c = secureOpen(host, port, path, token, timeoutMs, timeoutMs)
         try {
             c.connectTimeout = timeoutMs
             c.readTimeout = timeoutMs
             c.requestMethod = "POST"
             c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json")
-            if (token != null) c.setRequestProperty("X-BingeMote-Token", token)
             val bytes = body.toString().toByteArray(Charsets.UTF_8)
             c.outputStream.use { os: OutputStream -> os.write(bytes) }
             when (c.responseCode) {
@@ -65,7 +100,7 @@ object HelperClient {
         catch (e: java.net.SocketTimeoutException) { throw ConnectTimeout(NO_PC) }
         catch (e: java.net.ConnectException) { throw ConnectTimeout(NO_PC) }
         catch (e: java.net.UnknownHostException) { throw ConnectTimeout(NO_PC) }
-        catch (e: Exception) { throw Unreachable(NO_PC) }
+        catch (e: Exception) { throw mapFailure(e) }
         finally { releaseQuietly(c) }
     }
 
@@ -75,23 +110,57 @@ object HelperClient {
         post(host, port, "/ping", JSONObject(), token, 1500); true
     } catch (e: Exception) { false }
 
+    /**
+     * DHCP rediscovery probe for a SECURE pairing: the candidate address must first prove the
+     * stored key with a handshake-only probe (no application bytes ever cross an unproven
+     * address, and a mismatch there never marks the PC key-changed), then answer /ping on a
+     * pinned connection with the stored token. RequestGate is deliberately not consulted: its
+     * same-address check exists to catch stale callers on ordinary requests, and here the
+     * address move is the whole point. Identity comes only from the stored record, never from
+     * discovery data.
+     */
+    fun probePaired(c: PairedCredential, host: String, port: Int): Boolean {
+        if (KeyChangeState.isChanged(c.pcId)) return false
+        if (SecureHttp.probe(c.policy(), c.pcId, host, port, 1500) != SecureHttp.ProbeResult.MATCH) return false
+        // The second connection must not latch the saved pcId either: the address is still
+        // unverified, so a key flip between probe and ping means this was never the saved PC.
+        // (PinningTrustManager's markOnMismatch defaults to true - right for verified
+        // endpoints, wrong here.)
+        val tm = PinningTrustManager(c.policy(), c.pcId, false, markOnMismatch = false)
+        val link = try { SecureHttp.open(c.policy(), c.pcId, host, port, "/ping", false, tm, 1500, 1500) }
+            catch (e: Exception) { return false }
+        val conn = link.connection
+        return try {
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.setRequestProperty("X-BingeMote-Token", c.token)
+            conn.outputStream.use { os: OutputStream -> os.write("{}".toByteArray(Charsets.UTF_8)) }
+            link.responseCode() in 200..299
+        } catch (e: Exception) { false }
+        finally { releaseQuietly(conn) }
+    }
+
     private fun get(host: String, port: Int, path: String, token: String, timeoutMs: Int = 5000): JSONObject {
-        val c = URL("http://$host:$port$path").openConnection() as HttpURLConnection
+        val c = secureOpen(host, port, path, token, timeoutMs, timeoutMs)
         try {
             c.connectTimeout = timeoutMs
             c.readTimeout = timeoutMs
-            c.setRequestProperty("X-BingeMote-Token", token)
             when (c.responseCode) {
                 in 200..299 -> return JSONObject(c.inputStream.use { it.readBytes().toString(Charsets.UTF_8) })
+                // The setup check's 503 means "the PC could not verify VLC settings" - distinct
+                // from a network failure, never a green Done, never an unpair.
+                503 -> if (path == "/vlc/setup-status") throw PcSetupUnknown("The PC could not verify VLC settings.") else throw failure(c)
                 else -> throw failure(c)
             }
         } catch (e: BadToken) { throw e }
+        catch (e: PcSetupUnknown) { throw e }
         catch (e: Unreachable) { throw e }
         catch (e: ConnectTimeout) { throw e }
         catch (e: java.net.SocketTimeoutException) { throw ConnectTimeout(NO_PC) }
         catch (e: java.net.ConnectException) { throw ConnectTimeout(NO_PC) }
         catch (e: java.net.UnknownHostException) { throw ConnectTimeout(NO_PC) }
-        catch (e: Exception) { throw Unreachable(NO_PC) }
+        catch (e: Exception) { throw mapFailure(e) }
         finally { releaseQuietly(c) }
     }
 
@@ -111,6 +180,64 @@ object HelperClient {
         if (code == 404) return MissingRoute()
         return Unreachable("BingeMote PC answered with error $code.")
     }
+
+    /** Lifts a key-change latch when the stored address answers a handshake-only probe with the stored key again.
+     *  Sends no application bytes. A PC whose key really changed never matches, so it stays latched until re-pair. */
+    fun healKeyChange(expectedPcId: String): Boolean {
+        val c = pairingSource() ?: return false
+        if (c.pcId != expectedPcId) return false   // the pairing changed under the caller: never touch another PC's latch
+        if (!KeyChangeState.isChanged(c.pcId)) return false
+        if (SecureHttp.probe(c.policy(), c.pcId, c.host, c.port, 1500) != SecureHttp.ProbeResult.MATCH) return false
+        if (pairingSource()?.pcId != expectedPcId) return false   // re-check after the probe, right before clearing
+        KeyChangeState.clear(c.pcId)
+        return true
+    }
+
+    /** One answer from the PC's VLC relay: VLC's JSON text, or a typed failure. The VLC password never leaves the PC. */
+    private fun relayCall(path: String, body: JSONObject, connectMs: Int, readMs: Int): String {
+        val c = credential()
+        val conn = secureOpen(c.host, c.port, path, c.token, connectMs, readMs)
+        try {
+            conn.connectTimeout = connectMs
+            conn.readTimeout = readMs
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.outputStream.use { os: OutputStream -> os.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            if (code == 200) {
+                val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(8192)
+                conn.inputStream.use { ins ->
+                    var n = ins.read(buf); var total = 0
+                    while (n >= 0) { total += n; if (total > 2 * 1024 * 1024) throw java.io.IOException("too large"); out.write(buf, 0, n); n = ins.read(buf) }
+                }
+                return out.toByteArray().toString(Charsets.UTF_8)
+            }
+            if (code == 401 || code == 403) throw BadToken("The PC rejected the pairing token.")
+            if (code == 404) throw MissingRoute()
+            if (code == 504) throw Vlc.ConnectTimeout("VLC did not answer in time.")
+            if (code == 502 || code == 503) throw Vlc.Unreachable("Could not reach VLC.")
+            throw Vlc.VlcError("The PC answered with error $code.")
+        } catch (e: BadToken) { throw e }
+        catch (e: Unreachable) { throw e }
+        catch (e: Vlc.Unreachable) { throw e }
+        catch (e: Vlc.ConnectTimeout) { throw e }
+        catch (e: Vlc.VlcError) { throw e }
+        catch (e: java.net.SocketTimeoutException) { throw Unreachable(NO_PC) }
+        catch (e: java.net.ConnectException) { throw Unreachable(NO_PC) }
+        catch (e: java.net.UnknownHostException) { throw Unreachable(NO_PC) }
+        catch (e: Exception) { throw mapFailure(e) }
+        finally { releaseQuietly(conn) }
+    }
+
+    /** A VLC web-interface request ([page] is status.json or browse.json) sent through the PC over pinned TLS. */
+    fun vlcRelay(page: String, query: String, connectMs: Int, readMs: Int): String =
+        relayCall("/vlc/relay", JSONObject().put("page", page).put("query", query), connectMs, readMs)
+
+    /** Play a movie held on this phone: the PC fetches it over the stream server's pinned key and VLC gets a loopback address. */
+    fun playStream(url: String, pinHex: String, subs: List<String>, connectMs: Int = 4000, readMs: Int = 6000): String =
+        relayCall("/vlc/play-stream",
+            JSONObject().put("url", url).put("pin", pinHex).put("subs", org.json.JSONArray(subs)), connectMs, readMs)
 
     /** Let OkHttp pool the socket (keep-alive); disconnect() forced a fresh TCP handshake on every
      * mouse batch, which is what made the pointer lurch. Consuming the response lets the pool reuse it. */
@@ -133,13 +260,12 @@ object HelperClient {
 
     /** Subtitle-only bounded transport. Cleanup closes rather than draining an untrusted body. */
     private fun subtitleRequest(host: String, port: Int, token: String, path: String, body: JSONObject? = null, timeoutMs: Int = 6000): JSONObject {
-        val c = URL("http://$host:$port$path").openConnection() as HttpURLConnection
+        val c = secureOpen(host, port, path, token, minOf(timeoutMs, 5000), timeoutMs)
         val deadline = java.util.concurrent.Executors.newSingleThreadScheduledExecutor()
         val stopper = deadline.schedule({ c.disconnect() }, timeoutMs.toLong(), java.util.concurrent.TimeUnit.MILLISECONDS)
         try {
             c.connectTimeout = minOf(timeoutMs, 5000); c.readTimeout = timeoutMs
             c.instanceFollowRedirects = false
-            c.setRequestProperty("X-BingeMote-Token",token)
             if (body != null) {
                 c.requestMethod = "POST"; c.doOutput = true; c.setRequestProperty("Content-Type","application/json")
                 val bytes = body.toString().toByteArray(Charsets.UTF_8); c.setFixedLengthStreamingMode(bytes.size)
@@ -235,15 +361,14 @@ object HelperClient {
     }
 
     /** post() that returns the response body (/movies/play answers carry the resume question). */
-    private fun postForBody(host: String, port: Int, path: String, body: JSONObject, token: String?, timeoutMs: Int = 5000): String {
-        val c = URL("http://$host:$port$path").openConnection() as HttpURLConnection
+    private fun postForBody(host: String, port: Int, path: String, body: JSONObject, token: String, timeoutMs: Int = 5000): String {
+        val c = secureOpen(host, port, path, token, timeoutMs, timeoutMs)
         try {
             c.connectTimeout = timeoutMs
             c.readTimeout = timeoutMs
             c.requestMethod = "POST"
             c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json")
-            if (token != null) c.setRequestProperty("X-BingeMote-Token", token)
             c.outputStream.use { os: OutputStream -> os.write(body.toString().toByteArray(Charsets.UTF_8)) }
             val text = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)
                 ?.use { s: InputStream -> s.readBytes().toString(Charsets.UTF_8) } ?: ""
@@ -257,7 +382,7 @@ object HelperClient {
         catch (e: java.net.SocketTimeoutException) { throw ConnectTimeout(NO_PC) }
         catch (e: java.net.ConnectException) { throw ConnectTimeout(NO_PC) }
         catch (e: java.net.UnknownHostException) { throw ConnectTimeout(NO_PC) }
-        catch (e: Exception) { throw Unreachable(NO_PC) }
+        catch (e: Exception) { throw mapFailure(e) }
         finally { releaseQuietly(c) }
     }
 
@@ -302,25 +427,39 @@ object HelperClient {
         return PairResult(o.getString("token"), o.optString("name", "PC"), pw, o.optBoolean("vlcPending", false))
     }
 
-    fun pair(host: String, port: Int, code: String): PairResult {
-        val c = URL("http://$host:$port/pair").openConnection() as HttpURLConnection
+    fun pair(host: String, port: Int, code: String): PairResult = throw NotPairedSecurely()
+
+    /** Secure first pairing over HTTPS: the key seen on THIS response is the one proven by [proof]. pcId is the local identity the key is remembered under. */
+    class SecurePairResult(val result: PairResult, val proof: SecureHttp.BoundPin, val pcId: String)
+
+    fun pairSecure(host: String, port: Int, code: String, pcId: String = PairedCredential.newPcId()): SecurePairResult {
+        val link = SecureHttp.open(PinPolicy(emptyMap()), pcId, host, port, "/pair", true)
+        val c = link.connection
         try {
-            c.connectTimeout = 4000; c.readTimeout = 4000
             c.requestMethod = "POST"; c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json")
             c.outputStream.use { it.write(JSONObject().put("code", code.trim()).toString().toByteArray(Charsets.UTF_8)) }
-            val text = (if (c.responseCode in 200..299) c.inputStream else c.errorStream)?.use { s: InputStream ->
-                s.readBytes().toString(Charsets.UTF_8)
-            } ?: ""
-            when (c.responseCode) {
-                200 -> return parsePairJson(text)
-                401, 403 -> throw BadPairCode("Wrong code. Check the code on the PC and try again.")
-                429 -> throw BadPairCode("Too many tries. Restart BingeMote PC on the computer to pair again.")
-                else -> throw Unreachable("Pairing failed (error ${c.responseCode}).")
+            val rc = link.responseCode()
+            val bound = link.readBound() ?: throw Unreachable("The PC could not be verified. Pair again.")
+            val text = bound.body
+            if (rc == 200) {
+                // The token is taken from the body this link read and bound to its key; nothing else can supply it.
+                var parsed: PairResult? = null
+                val proof = bound.pin { body -> parsePairJson(body).also { parsed = it }.token }
+                return SecurePairResult(parsed!!, proof, pcId)
             }
+            val detail = try { JSONObject(text).optString("detail") } catch (e: Exception) { "" }
+            val fallback = when (rc) {
+                401, 403 -> "Wrong code. Check the code on the PC and try again."
+                410 -> "That code expired - press Pair again in the BingeMote window on the PC."
+                429 -> "Too many tries. Press Pair again in the BingeMote window on the PC."
+                409 -> "That PC already has too many phones paired. Remove one in the BingeMote window first."
+                else -> "Pairing failed (error $rc)."
+            }
+            throw BadPairCode(if (detail.isNotBlank()) detail else fallback)
         } catch (e: BadPairCode) { throw e }
         catch (e: Unreachable) { throw e }
-        catch (e: Exception) { throw Unreachable(NO_PC) }
+        catch (e: Exception) { throw mapFailure(e) }
         finally { releaseQuietly(c) }
     }
 
@@ -338,27 +477,26 @@ object HelperClient {
      *  served exactly once per paired phone. null = the grant is spent or the helper is
      *  too old to know the endpoint. Throws Unreachable when the PC cannot be reached. */
     fun adoptVlcPassword(host: String, port: Int, token: String, requestId: String): String? {
-        val o = postJson("http://$host:$port/vlc/adopt", token, JSONObject().put("requestId", requestId)) ?: return null
+        val o = postJson(host, port, "/vlc/adopt", token, JSONObject().put("requestId", requestId)) ?: return null
         return o.optString("password", "").ifBlank { null }
     }
 
     /** Confirm the password is stored: spends the one-shot grant for good. */
     fun ackVlcAdoption(host: String, port: Int, token: String, requestId: String): Boolean =
-        postJson("http://$host:$port/vlc/adopt", token, JSONObject().put("requestId", requestId).put("ack", true)) != null
+        postJson(host, port, "/vlc/adopt", token, JSONObject().put("requestId", requestId).put("ack", true)) != null
 
     /** POST a JSON body with the pairing token; null on any refusal (401/404/409/410) or error. */
-    private fun postJson(url: String, token: String, body: JSONObject): JSONObject? {
-        val c = URL(url).openConnection() as HttpURLConnection
+    private fun postJson(host: String, port: Int, path: String, token: String, body: JSONObject): JSONObject? {
+        val c = try { secureOpen(host, port, path, token) } catch (e: Exception) { return null }
         try {
             c.connectTimeout = 4000; c.readTimeout = 4000
             c.requestMethod = "POST"; c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json")
-            c.setRequestProperty("X-BingeMote-Token", token)
             c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
             if (c.responseCode !in 200..299) return null
             val text = c.inputStream.use { s: InputStream -> s.readBytes().toString(Charsets.UTF_8) }
             return JSONObject(text)
-        } catch (e: Exception) { return null }
+        } catch (e: Exception) { if (e is KeyChanged || isKeyMismatch(e)) throw KeyChanged(); return null }
         finally { releaseQuietly(c) }
     }
 
@@ -445,12 +583,11 @@ object HelperClient {
 
     /** Windows system volume, 0-100, and mute. Throws Unreachable when the helper does not answer. */
     fun volumeGet(host: String, port: Int, token: String): Pair<Int, Boolean> {
-        val c = URL("http://$host:$port/volume/get").openConnection() as HttpURLConnection
+        val c = secureOpen(host, port, "/volume/get", token, 1500, 5000)
         try {
             c.connectTimeout = 1500; c.readTimeout = 5000
             c.requestMethod = "POST"; c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json")
-            c.setRequestProperty("X-BingeMote-Token", token)
             // Connect explicitly so a dead PC (connect timeout) is told apart from an error answer.
             try { c.connect() } catch (e: java.net.SocketTimeoutException) { throw ConnectTimeout(NO_PC) }
             c.outputStream.use { it.write("{}".toByteArray(Charsets.UTF_8)) }
@@ -462,7 +599,7 @@ object HelperClient {
         } catch (e: Unreachable) { throw e }
         catch (e: ConnectTimeout) { throw e }
         catch (e: BadToken) { throw e }
-        catch (e: Exception) { throw Unreachable(NO_PC) }
+        catch (e: Exception) { throw mapFailure(e) }
         finally { releaseQuietly(c) }
     }
 

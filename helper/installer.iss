@@ -38,25 +38,66 @@ Type: files; Name: "{userprograms}\BingeMote Helper.lnk"
 Type: files; Name: "{userdesktop}\BingeMote Helper.lnk"
 
 [Run]
-; The installer is already elevated, so it owns the firewall rule and the listen
-; permission: no surprise admin prompt on first run. Old 1.x rule name removed too.
-Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""BingeMote Helper"""; Flags: runhidden waituntilterminated
-Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""BingeMote"""; Flags: runhidden waituntilterminated
-Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""BingeMote"" dir=in action=allow protocol=TCP localport=8488 profile=private"; Flags: runhidden waituntilterminated
-Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""BingeMote"" dir=in action=allow protocol=UDP localport=8489 profile=private"; Flags: runhidden waituntilterminated
-Filename: "netsh"; Parameters: "http delete urlacl url=http://+:8488/"; Flags: runhidden waituntilterminated
-; HTTP.sys URL reservation for interactively signed-in users (S-1-5-4) instead of
-; Everyone. Partial hardening only: HTTP.sys will register the helper's URL for any
-; interactive user and BingeMote no longer grants it to non-interactive identities, but
-; another interactive user can still register the same URL, and raw TCP binding of the
-; port is unaffected. INTERACTIVE, not the installing account's SID, because a standard
-; user elevating with admin credentials still runs the helper as themselves.
-Filename: "netsh"; Parameters: "http add urlacl url=http://+:8488/ sddl=D:(A;;GX;;;S-1-5-4)"; Flags: runhidden waituntilterminated
+; Firewall rules, the HTTPS listen permission and the TLS identity are all created by the
+; product's own --install-firewall step below (create-only, new names, port 8490). This
+; installer no longer deletes or adds any firewall rule or http:// reservation: the
+; pre-1.10 "BingeMote" rules and the http://+:8488/ reservation are left exactly as found.
+; One-time secure setup (TLS identity, port bindings, HTTPS listen permission): the same
+; elevated product step the first-run prompt would launch, so install asks for admin once
+; and the app never needs a surprise prompt. Idempotent - same-path upgrades never run the
+; old uninstaller (their log entries merge into the next real uninstall), so this simply
+; re-verifies Ready or rebinds the existing identity.
+; (Run from [Code] CurStepChanged(ssPostInstall) below, same hidden elevated step, so its distinct exit code 12 "setup finished but VLC's own firewall rules are not all in place" can be shown. Setup, then the watchdog step, then the silent relaunch run from this one Code step so the order is fixed.)
+; The relaunch task (--install-watchdog) and the silent-update relaunch are NOT [Run] entries any more: Inno ran [Run] entries
+; BEFORE the CurStepChanged(ssPostInstall) setup below, so the relaunched app started before TLS setup existed
+; (run 46146303386). They run from the same Code step, after setup, in that order.
 Filename: "{app}\BingeMote.exe"; Description: "Open BingeMote"; Flags: nowait postinstall skipifsilent
-; After a silent update, reopen the app for him as the signed-in user (not elevated).
-Filename: "{app}\BingeMote.exe"; Flags: nowait skipifnotsilent runasoriginaluser
 
 [UninstallRun]
-Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""BingeMote Watchdog"" /F"; Flags: runhidden waituntilterminated skipifdoesntexist; RunOnceId: "delwatchdog"
-Filename: "netsh"; Parameters: "advfirewall firewall delete rule name=""BingeMote"""; Flags: runhidden waituntilterminated; RunOnceId: "delrule"
-Filename: "netsh"; Parameters: "http delete urlacl url=http://+:8488/"; Flags: runhidden waituntilterminated; RunOnceId: "delacl"
+Filename: "{sys}\cmd.exe"; Parameters: "/c exit 0"; Flags: runhidden waituntilterminated; RunOnceId: "delwatchdog"
+; Inno runs only the NEWEST entry per RunOnceId at uninstall, so these same-id inert entries
+; shadow the blind deletes that 1.9.x installs left in the merged uninstall log. Nothing is
+; deleted by name any more, including the legacy fixed-name "BingeMote Watchdog" task, which is
+; never read, changed or removed by this installer (its fate is an open product decision).
+Filename: "{sys}\cmd.exe"; Parameters: "/c exit 0"; Flags: runhidden waituntilterminated; RunOnceId: "delrule"
+Filename: "{sys}\cmd.exe"; Parameters: "/c exit 0"; Flags: runhidden waituntilterminated; RunOnceId: "delacl"
+
+[Code]
+// TLS transport cleanup runs as the newest install's own compiled logic, while the exe
+// still exists. A merged-log [UninstallRun] entry would instead be inherited from every
+// appended install and fire unordered against the newest state.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Code: Integer;
+begin
+  if CurUninstallStep = usUninstall then
+    if FileExists(ExpandConstant('{app}\BingeMote.exe')) then
+      Exec(ExpandConstant('{app}\BingeMote.exe'), '--uninstall-tls', '', SW_HIDE, ewWaitUntilTerminated, Code);
+end;
+
+// The product's elevated one-time setup. Exit 0 = done. Exit 12 = the main setup finished but VLC is
+// installed and its own firewall rules are not all in place: say so here (suppressed in a silent
+// install; then the product also leaves a notice that the next normal launch shows once, and the
+// details are always in helper.log). Other results keep the old behavior: nothing is shown here.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Code: Integer;
+begin
+  if CurStep = ssPostInstall then
+  begin
+    if not Exec(ExpandConstant('{app}\BingeMote.exe'), '--install-firewall', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+      SuppressibleMsgBox('Setup could not start BingeMote''s one-time setup step: ' + SysErrorMessage(Code), mbError, MB_OK, IDOK)
+    else
+    begin
+      if Code = 12 then
+        SuppressibleMsgBox('Setup finished, but VLC''s own firewall rules are not all in place, so your phone may not reach VLC on this network. The details are in helper.log in %LOCALAPPDATA%\BingeMote. Everything else is set up.', mbInformation, MB_OK, IDOK);
+    end;
+    // Relaunch task for the installing user only (limited token, admin-only write), new name, create-only.
+    // Skips with a log line when the installing account is not the signed-in user. Result is read back by the product itself.
+    if not Exec(ExpandConstant('{app}\BingeMote.exe'), '--install-watchdog', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+      SuppressibleMsgBox('Setup could not start BingeMote''s relaunch step: ' + SysErrorMessage(Code), mbError, MB_OK, IDOK);
+    // After a silent update, reopen the app for him as the signed-in user (not elevated), now that setup is complete.
+    if WizardSilent then
+      ExecAsOriginalUser(ExpandConstant('{app}\BingeMote.exe'), '', '', SW_SHOWNORMAL, ewNoWait, Code);
+  end;
+end;

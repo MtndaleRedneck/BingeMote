@@ -52,9 +52,38 @@ class AutomaticOnlySetupTest {
         assertEquals(version.visibleBounds.centerY(), success.visibleBounds.centerY())
         assertTrue(success.visibleBounds.left > version.visibleBounds.right)
         device.takeScreenshot(java.io.File(ctx.getExternalFilesDir(null), "bm-updates-success.png"))
-        assertTrue(device.wait(Until.gone(By.text("You're up to date.")), 7000))
-        assertTrue(device.hasObject(By.text("Version " + BuildConfig.VERSION_NAME)))
+        // Expiry proven on PIXELS, not the a11y tree: the framework tree can keep a
+        // visible-to-user ghost node long after the message leaves composition
+        // (run 46097348603: pixels empty at failure time, the uix dump at failure AND
+        // the later recurrence dump still listed the node). The message region's ink
+        // must vanish within the same 7s, same meaning: it must actually leave the
+        // screen. Ink is self-calibrating - background = 5th-percentile luminance of
+        // the region, ink = pixels more than 40 above it. Real frames from that run:
+        // success 2138 ink pixels, expired 0.
+        val msgBounds = Rect(success.visibleBounds)
+        val probe = java.io.File(ctx.cacheDir, "expiry-probe.png")
+        // Positive baseline, measured at runtime - never assumed from prior
+        // calibration: the painted message must put real ink in its own region, so a
+        // blank or mis-located bounds can never pass the zero-ink expiry check
+        // vacuously. Floor 500 ink pixels: the real painted frame measures 2138 in
+        // this region (run 46097348603), a blank region measures 0.
+        val baselineInk = regionInk(device, probe, msgBounds)
+        assertNotNull("success frame unreadable for the baseline ink measure", baselineInk)
+        assertTrue("painted message region must contain text ink (real frame 2138, floor 500)",
+            baselineInk!! >= 500)
+        val goneBy = System.currentTimeMillis() + 7000
+        var gone = false
+        while (System.currentTimeMillis() < goneBy) {
+            device.waitForIdle()
+            val ink = regionInk(device, probe, msgBounds)
+            if (ink != null && ink == 0) { gone = true; break }
+            Thread.sleep(250)
+        }
+        // The expired baseline is painted BEFORE the proof asserts: on a failure the
+        // frame is exactly the evidence needed, so it must exist either way.
         device.takeScreenshot(java.io.File(ctx.getExternalFilesDir(null), "bm-updates-expired.png"))
+        assertTrue(device.hasObject(By.text("Version " + BuildConfig.VERSION_NAME)))
+        assertTrue("'You're up to date.' must expire from the screen within 7s", gone)
     }
 
     @Test fun cancelReturnsToSettingsAndBottomBackIsAbsent() {
@@ -164,13 +193,38 @@ class AutomaticOnlySetupTest {
         // it again with the same condition loop, pin both facts, then return to the
         // field. Scrolling cannot clear the selection; only the setText below can
         // (SetupScreen.kt address onValueChange clears chosen).
-        val pinBy = System.currentTimeMillis() + 10000
-        while (!device.hasObject(By.text(PAIR_CODE_LABEL)) && System.currentTimeMillis() < pinBy) {
-            device.wait(Until.hasObject(By.text(PAIR_CODE_LABEL)), 700)
-            if (!device.hasObject(By.text(PAIR_CODE_LABEL))) {
-                device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5,
-                    device.displayWidth / 2, device.displayHeight / 2, 20)
+        // Bounded search in BOTH directions (a swipe can fling past the card, so one-way scrolling cannot be
+        // trusted to reach it), same condition, same 10 s budget; the assert below is unchanged. On failure
+        // capture the real screen and hierarchy so the cause is read from evidence, not guessed (run 46145000387
+        // failed here with no capture).
+        // Targeted reach (run 46151536096: the swipe loop above ended with the page at the top and the Pair card's
+        // code field below the fold; the hierarchy shows ONE scrollable android.widget.ScrollView spanning the page).
+        // Scroll that container itself with UiObject2.scroll (its own gesture, inside its bounds), re-finding it
+        // fresh each pass, until the label is present. At most 8 passes of one half-page scroll, 700 ms render wait
+        // each; every pass is traced. The assert below is unchanged.
+        val pinTrace = StringBuilder()
+        var pinPass = 0
+        while (!device.hasObject(By.text(PAIR_CODE_LABEL)) && pinPass < 8) {
+            try {
+                val sc = device.findObject(By.scrollable(true))
+                if (sc == null) { pinTrace.append("pass#").append(pinPass).append(": no scrollable container\n") }
+                else {
+                    val more = sc.scroll(androidx.test.uiautomator.Direction.DOWN, 0.5f)
+                    pinTrace.append("pass#").append(pinPass).append(": container=").append(sc.visibleBounds)
+                        .append(" scroll(DOWN,0.5)=").append(more).append('\n')
+                }
+            } catch (e: androidx.test.uiautomator.StaleObjectException) {
+                pinTrace.append("pass#").append(pinPass).append(": stale container, re-find\n")
             }
+            device.waitForIdle()
+            device.wait(Until.hasObject(By.text(PAIR_CODE_LABEL)), 700)
+            pinPass++
+        }
+        pinTrace.append("label present=").append(device.hasObject(By.text(PAIR_CODE_LABEL))).append(" after ").append(pinPass).append(" passes\n")
+        if (!device.hasObject(By.text(PAIR_CODE_LABEL))) {
+            device.takeScreenshot(java.io.File(ctx.getExternalFilesDir(null), "bm-setup-pin-fail.png"))
+            device.dumpWindowHierarchy(java.io.File(ctx.getExternalFilesDir(null), "bm-setup-pin-fail.xml"))
+            try { java.io.File(ctx.getExternalFilesDir(null), "bm-setup-pin-fail.trace.txt").writeText(pinTrace.toString()) } catch (e: Exception) {}
         }
         assertTrue("pair-code entry not present immediately before the address clears the selection",
             device.hasObject(By.text(PAIR_CODE_LABEL)))
@@ -185,33 +239,114 @@ class AutomaticOnlySetupTest {
         val typed = "192.0.2.20"
         var before: SetupView? = null
         var nudges = 0
-        while (nudges <= 8) {
+        // Bounds-aware reach (run 46148367239: the read showed the address label and button inside Ve but the pair-code label
+        // below the fold, and eight fixed 15% swipes never reached it). Each pass reads the tree, derives the distance from the
+        // real bounds and the one permitted direction, and records what it saw and did, so a failure message carries the
+        // trace (which swipe changed what). A swipe that would push the address label or button tile out of Ve is refused:
+        // that is reported as a layout fact (the two cannot share the viewport), never swiped anyway.
+        val trace = StringBuilder()
+        val dp = InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
+        while (nudges <= 10) {
             before = readSetup()
-            if (before != null && before.preconditionProblem() == null) break
-            if (before?.f == null)
-                device.swipe(device.displayWidth / 2, device.displayHeight * 45 / 100,
-                    device.displayWidth / 2, device.displayHeight * 70 / 100, 20)
-            else
-                device.swipe(device.displayWidth / 2, device.displayHeight * 70 / 100,
-                    device.displayWidth / 2, device.displayHeight * 55 / 100, 20)
+            trace.append("read#").append(nudges).append(": ")
+                .append(if (before == null) "no snapshot" else before.describe()).append(" problem=")
+                .append(if (before == null) "n/a" else before.preconditionProblem()?.substringBefore(": complete=")).append('\n')
+            if (before != null && before.preconditionProblem() == null) {
+                // Run 46154390375: read#0 satisfied the precondition, then the very next read (the final gate) found the
+                // pair-code label gone, and the saved hierarchy mixed scrolled and unscrolled positions, so the page
+                // was still moving or the tree was mid-update (cause not observed).
+                val b0: SetupView = before
+                // Motion trace: 4 fresh reads 250 ms apart. The state is accepted only if every read satisfies the
+                // precondition with the same address-label and pair-code-label bounds as read#N; each sample's
+                // address-label top and pair-code-label presence is traced so a moving page is visible in the failure.
+                device.waitForIdle()
+                var stable = true
+                val samples = StringBuilder()
+                repeat(4) { k ->
+                    Thread.sleep(250)
+                    val again = readSetup()
+                    val same = again != null && again.preconditionProblem() == null &&
+                        again.f?.rect == b0.f?.rect && again.l.firstOrNull()?.rect == b0.l.firstOrNull()?.rect
+                    samples.append(" s").append(k).append("=").append(if (again == null) "none" else "Ftop:" + again.f?.rect?.top + ",L:" + (again.l.firstOrNull() != null) + ",ok:" + same)
+                    if (!same) stable = false
+                }
+                trace.append("settle-check#").append(nudges).append(": stable=").append(stable).append(samples).append('\n')
+                if (stable) break
+                nudges++; continue
+            }
+            // Run 46156779127: read#0 came ~0.5 s after the swipe back to the top; the Compose tree was mid-update
+            // (logcat "Null child 10/11", saved hierarchy mixes two scroll positions), so complete=false. An incomplete
+            // walk proves nothing, so re-read (bounded by the same 10-pass budget); acceptance below still needs a
+            // complete walk, the 4-sample check and the unchanged final gate.
+            if (before == null || !before.complete || before.ve == null || before.ve.isEmpty) {
+                device.waitForIdle(); Thread.sleep(300); nudges++; continue
+            }
+            val vr = before.ve
+            val margin = Math.round(48 * dp)
+            val f0 = before.f; val t0 = before.tile; val l0 = before.l.firstOrNull()
+            var dy = 0   // positive = scroll content UP (finger moves up, reveals what is below)
+            if (f0 == null && l0 != null) dy = -Math.round(vr.height() * 0.25f)       // label below visible, address above: go up
+            else if (f0 == null) dy = -Math.round(vr.height() * 0.25f)                  // address not visible: go up toward the top
+            else if (l0 == null) dy = Math.round(vr.height() * 0.2f)                    // label below the fold: go down
+            else if (l0.rect.bottom >= vr.bottom - 1) dy = l0.rect.bottom - vr.bottom + margin
+            else if (l0.rect.top <= vr.top + 1) dy = l0.rect.top - vr.top - margin
+            else if (t0 != null && t0.bottom > vr.bottom) dy = t0.bottom - vr.bottom + margin
+            else if (f0.rect.top <= vr.top + 1) dy = f0.rect.top - vr.top - margin
+            // Headroom: scrolling down by dy moves the address label up by dy; keep it strictly inside with a margin.
+            if (dy > 0 && f0 != null) {
+                val room = f0.rect.top - vr.top - margin
+                if (room <= 0) { trace.append("REFUSED: no headroom to scroll down (address label top=").append(f0.rect.top)
+                    .append(" Ve top=").append(vr.top).append(")\n"); break }
+                if (dy > room) dy = room
+            }
+            if (dy == 0) { trace.append("no direction derived from bounds\n"); break }
+            val x = device.displayWidth / 2
+            val y0 = if (dy > 0) vr.bottom - margin * 2 else vr.top + margin * 2
+            val y1 = y0 - dy
+            val steps = Math.max(40, Math.abs(dy) / 6)
+            trace.append("swipe#").append(nudges).append(": dy=").append(dy).append(" y ").append(y0).append("->").append(y1)
+                .append(" steps=").append(steps).append('\n')
+            device.swipe(x, y0, x, y1, steps)
             device.waitForIdle()
+            Thread.sleep(500)
             nudges++
         }
         val finalRead = readSetup()
         val preWhy = if (finalRead == null) "no accessibility snapshot" else finalRead.preconditionProblem()
         if (preWhy != null) {
-            fail("same-viewport precondition not established before typing (fail closed): $preWhy")
+            run {
+                try { device.dumpWindowHierarchy(java.io.File(ctx.getExternalFilesDir(null), "bm-setup-viewport-trace.xml")) } catch (e: Exception) {}
+                try { java.io.File(ctx.getExternalFilesDir(null), "bm-setup-viewport-trace.txt").writeText(trace.toString()) } catch (e: Exception) {}
+                device.takeScreenshot(java.io.File(ctx.getExternalFilesDir(null), "bm-setup-viewport-fail.png"))
+            }
+            fail("same-viewport precondition not established before typing (fail closed): $preWhy | trace: ${trace.toString().take(3500)}")
         }
         val pre = finalRead!!
-        val fields = device.findObjects(By.clazz("android.widget.EditText"))
-        val addressField = fields.minBy { it.visibleBounds.top }
-        addressField.text = typed
+        // findObjects nodes can go stale between the query and the bounds read when a
+        // recomposition lands in between (run 46097348603: StaleObjectException on
+        // getVisibleBounds right here). Re-query fresh on stale - same discipline as
+        // this file's single-tree reads - worst case 3 attempts.
+        var addressField: androidx.test.uiautomator.UiObject2? = null
+        var fieldAttempts = 0
+        while (addressField == null && fieldAttempts < 3) {
+            fieldAttempts++
+            try {
+                val f = device.findObjects(By.clazz("android.widget.EditText")).minBy { it.visibleBounds.top }
+                f.text = typed
+                addressField = f
+            } catch (s: androidx.test.uiautomator.StaleObjectException) { device.waitForIdle() }
+        }
+        assertNotNull("address field unreadable across 3 fresh queries", addressField)
         // ACTION_SET_TEXT applies asynchronously through the IME/accessibility path, so a
         // read on the very next frame can race the state update (saw one CI run read back
         // empty while the identical tree passed in its sibling run). Poll briefly instead.
         val textDeadline = System.currentTimeMillis() + 3000
-        while (addressField.text != "192.0.2.20" && System.currentTimeMillis() < textDeadline) Thread.sleep(100)
-        assertEquals("192.0.2.20", addressField.text)
+        var readBack: String? = null
+        while (readBack != "192.0.2.20" && System.currentTimeMillis() < textDeadline) {
+            readBack = try { addressField!!.text } catch (s: androidx.test.uiautomator.StaleObjectException) { break }
+            if (readBack != "192.0.2.20") Thread.sleep(100)
+        }
+        assertEquals("192.0.2.20", readBack)
         // Same async timing class as the setText read-back above: typing the address
         // clears the selection, which removes the pair card, but the accessibility
         // SetText -> onValueChange -> recomposition chain is several asynchronous hops
@@ -321,18 +456,60 @@ class AutomaticOnlySetupTest {
             .putExtra("screen", "setup").putExtra("vlcpending", "true"))
         assertTrue(device.wait(Until.hasObject(By.text(SETUP_TITLE)), 10000))
         assertTrue(device.hasObject(By.text("Or type the PC's address:")))
+        // Done sits at the very bottom of the scroll (paired card below the pair
+        // section). Run 46097348603 proved the flow correct and the budget short:
+        // Done entered the tree one settle after the 7th swipe (failure pixels show
+        // it on screen; the recurrence dump lists it). Check again after each
+        // settle, and allow up to 12 nudges on a hot emulator - same worst-case CI
+        // budget style as this file's other transition waits, all negative asserts
+        // still run every iteration.
         var foundDone = false
-        repeat(7) {
+        var doneNudges = 0
+        while (!foundDone && doneNudges < 12) {
             assertFalse(device.hasObject(By.text("VLC password")))
             assertFalse(device.hasObject(By.text("Turn on VLC's web remote")))
             assertFalse(device.hasObject(By.text("Set the password by hand instead")))
             assertFalse(device.hasObject(By.text("Hide the manual setup")))
-            if (device.hasObject(By.text("Done"))) foundDone = true
+            if (device.hasObject(By.text("Done"))) { foundDone = true; break }
             device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5,
                 device.displayWidth / 2, device.displayHeight / 4, 25)
-            Thread.sleep(300)
+            device.waitForIdle()
+            // Run 46159588834: after 12 back-to-back swipes the failure-time hierarchy still showed the top of the page
+            // (no Done) while the same-moment screenshot showed Done on screen, and the paired capture 4177 ms later
+            // listed Done. The tree lags a scroll and converges once input stops, so poll for it (returns as soon as
+            // it is present) instead of one 300 ms look followed by the next swipe. Still fails if Done never appears.
+            if (device.wait(Until.hasObject(By.text("Done")), 5000)) foundDone = true
+            doneNudges++
         }
         assertTrue("Automatic deferred setup still needs a Done action", foundDone)
+        // The loop ends as soon as Done is found, so when Done is reached by swiping, the negatives above last ran on a page
+        // without Done. Re-assert them now, on the page where Done is present (the tree has just shown it, so it has caught up).
+        device.waitForIdle()
+        assertFalse(device.hasObject(By.text("VLC password")))
+        assertFalse(device.hasObject(By.text("Turn on VLC's web remote")))
+        assertFalse(device.hasObject(By.text("Set the password by hand instead")))
+        assertFalse(device.hasObject(By.text("Hide the manual setup")))
+    }
+
+    /** Text ink in a screen region, self-calibrating: background = 5th-percentile
+     *  luminance of the region, ink = pixels more than 40 above the background.
+     *  Null when the frame cannot be captured, decoded, or the bounds fall outside
+     *  the frame - the caller fails loud, never vacuously. */
+    private fun regionInk(device: UiDevice, probe: java.io.File, bounds: Rect): Int? {
+        if (!device.takeScreenshot(probe)) return null
+        val bmp = android.graphics.BitmapFactory.decodeFile(probe.absolutePath) ?: return null
+        val w = bounds.width(); val h = bounds.height()
+        if (w <= 0 || h <= 0 || bounds.left < 0 || bounds.top < 0 ||
+            bounds.right > bmp.width || bounds.bottom > bmp.height) { bmp.recycle(); return null }
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, bounds.left, bounds.top, w, h)
+        bmp.recycle()
+        val lums = IntArray(px.size) { i ->
+            val c = px[i]
+            (299 * (c shr 16 and 0xFF) + 587 * (c shr 8 and 0xFF) + 114 * (c and 0xFF)) / 1000
+        }
+        val bg = lums.sorted()[lums.size / 20]
+        return lums.count { it > bg + 40 }
     }
 
     // ---- single-tree reads (one getRootInActiveWindow walk per call; nothing is cached between calls) ----

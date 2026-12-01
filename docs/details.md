@@ -5,14 +5,16 @@ Runs on Android 12 or newer and 64-bit Windows 10/11.
 ## Architecture
 
 ```
-Android app  --(VLC HTTP, port 8080, Basic auth)-->  VLC on the PC
-Android app  --(BingeMote PC HTTP, port 8488, token)-->  BingeMote PC (mouse/keyboard)
+Android app  --(BingeMote PC HTTPS, port 8490, token, relays VLC control)-->  BingeMote PC  --(127.0.0.1 only)-->  VLC
+VLC on the PC  <--(loopback relay, pinned HTTPS)--  Android app's movie stream (phone-held movies)
+Android app  --(BingeMote PC HTTPS, port 8490, token)-->  BingeMote PC (mouse/keyboard)
 Android app  --(UDP broadcast, port 8489)          -->  BingeMote PC discovery
 ```
 
-Both HTTP APIs are plain HTTP on the LAN. VLC's interface is HTTP-only; BingeMote PC follows
-suit. Pairing tokens and typed input are visible to a device able to observe LAN traffic.
-Use only on a trusted private network, and never forward these ports to the internet.
+VLC's own web interface listens on this PC only (127.0.0.1) and its password never leaves the PC: the
+phone controls VLC through the BingeMote PC connection (HTTPS with a pinned key). Movies held on the phone
+are served over HTTPS with a key kept in the phone's Android Keystore; the PC pins that key. Use only
+on a trusted private network, and never forward these ports to the internet.
 
 ## The Android app
 
@@ -21,7 +23,7 @@ Kotlin + Jetpack Compose, single module, minSdk 31.
 - `Vlc.kt` - VLC's built-in HTTP interface client. Polls `status.json` once a second while
   open; commands are the standard `command=...&val=...` requests. Volume uses VLC's raw
   scale (256 = 100%). The volume buttons control Windows system volume and mute through BingeMote PC; VLC volume is the fallback when it is unreachable, capped at 100%.
-- `HelperClient.kt` - the BingeMote PC HTTP API plus UDP broadcast discovery
+- `HelperClient.kt` - the BingeMote PC API plus UDP broadcast discovery
   (`BINGEMOTE_DISCOVER_V1` / `BINGEMOTE_HERE_V1`).
 - `RemoteState.kt` - holds the latest VLC status, fan-out of commands, mute bookkeeping
   (tap-to-mute restores the previous volume on unmute), and reconnect + rediscovery.
@@ -32,7 +34,7 @@ Kotlin + Jetpack Compose, single module, minSdk 31.
   check, verifies package name, version bump and the signing certificate, and hands the
   file to Android's installer. Silent on any network failure; no auto-install.
 - Screens: `MainScreen` (remote), `MoviesScreen` (folder browser + D-pad), `MouseScreen`
-  (touchpad gesture machine), `SettingsScreen`, `SetupScreen` (first-run pairing).
+  (touchpad gesture machine), `SettingsScreen`, `SetupScreen` (first-run pairing), `YourPCScreen`.
 
 ### VLC quirks worth knowing
 
@@ -45,27 +47,37 @@ Kotlin + Jetpack Compose, single module, minSdk 31.
 
 ## BingeMote PC (Windows)
 
-.NET 8, Windows Forms, single self-contained exe (installed as "BingeMote.exe"; the code
+.NET 10, Windows Forms, single self-contained exe (installed as "BingeMote.exe"; the code
 still calls itself BingeMoteHelper internally). The "BingeMote PC" label lives only on the
 release downloads, to tell them apart from the phone app.
 
-- HTTP on 8488: `/ping`, `/pair`, `/mouse/move`, `/mouse/button`, `/mouse/scroll`,
+- HTTPS on 8490: `/ping`, `/pair`, `/mouse/move`, `/mouse/button`, `/mouse/scroll`,
   `/mouse/zoom`, `/key`, `/type`. Every request except `/pair` needs
   `X-BingeMote-Token`. Only private addresses (loopback, RFC1918, link-local) are served.
-- Pairing: the PC window shows a 6-digit code. `/pair` trades it (single use, 10-minute
+- Pairing: the PC window shows a 4-digit code. `/pair` trades it (single use, 10-minute
   expiry, 5 strikes locks until restart) for a random 256-bit token. Each phone gets its
   own token, so several phones can stay paired at once (capped at 8); the tokens live in
-  `%LOCALAPPDATA%\BingeMoteHelper\config.json` (per-user directory), and a 1.x
+  `%LOCALAPPDATA%\BingeMote\config.json` (per-user directory; an older `BingeMoteHelper` folder is moved there on first launch), and a 1.x
   single-token config migrates on first launch.
 - Input playback is `SendInput`, serialized behind one lock so two phones tapping at the
   same instant cannot interleave a gesture: relative mouse moves, button down/up, wheel
   for scroll, Ctrl+wheel for zoom, unicode key events for typed text.
-- Firewall: the installer (admin) adds the Private-profile rule (TCP 8488, UDP 8489) and
-  the HTTP listen permission during install, and removes both on uninstall; the 1.x rule
-  ("BingeMote Helper") is removed in favor of "BingeMote". Run outside the installer, the
-  exe does the same setup itself on first run with one UAC prompt, verifies both with
-  `netsh`, and writes a marker file so it never asks again. A launch that finds the rule already present just
-  writes the marker - no prompt.
+- Firewall: setup (one UAC prompt, run by the installer or by the exe on first run) adds new,
+  uniquely named inbound allow rules with `New-NetFirewallRule`: TCP 8490 and UDP 8489, in two
+  variants (one accepts any device on the network, the other only devices on this PC's own
+  subnet, `LocalSubnet4`; Windows applies the one for your network type). When VLC is installed it
+  also adds rules for `vlc.exe`. VLC itself now listens on this PC only (127.0.0.1), so those
+  rules are not used for control. BingeMote never changes your Windows network type.
+  Setup never deletes or rewrites a rule it did not create, including rules from older
+  versions (an older "BingeMote VLC" rule is left as it is). Every rule it creates is
+  recorded in a journal, and uninstall removes only those, and only if each still matches
+  what was recorded. Nothing re-runs setup between installs, so if you install VLC or change VLC's web
+  port or location after setup, run the BingeMote installer again: a missing VLC rule is added, and a
+  VLC rule BingeMote created and recorded is updated in place, but only if it is still exactly what
+  was recorded (a rule that changed since is left alone and logged). If any VLC rule is not in
+  place afterwards, a warning says so at the end of setup or at the next normal launch. Both
+  devices must be on the same Wi-Fi, and some guest and hotel networks block device-to-device
+  traffic ("client isolation"); BingeMote cannot change that.
 - Autostart is an `HKCU\...\Run` entry ("BingeMote"; the 1.x "BingeMoteHelper" entry is
   removed); it lives in the tray.
 
@@ -88,6 +100,6 @@ Android and PC release separately: `android-vX.Y.Z` (latest) ships
 
 ## Network security
 
-BingeMote requires pairing and accepts private-network addresses only. Several phones can pair with the same PC - each phone pairs once with its own code. Traffic is unencrypted HTTP, including typed text and the token. Use only on a trusted network. Do not forward these ports to the internet.
+BingeMote requires pairing and accepts private-network addresses only. Several phones can pair with the same PC - each phone pairs once with its own code. The BingeMote PC connection is HTTPS and the token travels inside it. VLC's web interface listens on the PC only and is reached through the BingeMote connection. Use only on a trusted network. Do not forward these ports to the internet.
 
-Uninstalling BingeMote removes the program, its start-with-Windows entry, the firewall rule and the listen permission. If you ran the plain exe instead of the installer, remove the last two by hand as administrator: `netsh advfirewall firewall delete rule name="BingeMote"` (on PCs that had 1.x, also `name="BingeMote Helper"`) and `netsh http delete urlacl url=http://+:8488/`.
+Uninstalling BingeMote removes the program, its start-with-Windows entry, and the firewall rules, listen permission and watchdog task that setup recorded in its journal, each only when it still matches what was recorded. Anything that no longer matches, or that setup did not create (rules or startup entries from older versions), is left in place and noted in the helper log. The plain exe has no uninstaller of its own: if you ran it without the installer, the rules, listen permission and task that setup created stay until the installer's uninstaller runs the same journal-based cleanup.

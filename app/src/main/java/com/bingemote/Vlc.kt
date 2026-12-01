@@ -2,9 +2,6 @@ package com.bingemote
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.InputStream
-import java.net.HttpURLConnection
-import java.net.URL
 import java.net.URLEncoder
 
 /** One subtitle track from VLC's stream list. [id] is the stream number VLC's subtitle_track command takes. */
@@ -54,51 +51,38 @@ object Vlc {
 
     private fun encode(v: String) = URLEncoder.encode(v, "UTF-8")
 
-    private fun get(url: String, password: String, timeoutMs: Int = 4000, connectMs: Int = timeoutMs): String {
-        val c = URL(url).openConnection() as HttpURLConnection
-        try {
-            c.connectTimeout = connectMs
-            c.readTimeout = timeoutMs
-            val creds = android.util.Base64.encodeToString(":$password".toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP)
-            c.setRequestProperty("Authorization", "Basic $creds")
-            // Connect explicitly, so a dead VLC (connect timeout) is told apart from VLC
-            // answering with an error - Movies only switches to the PC app on the former.
-            try { c.connect() } catch (e: java.net.SocketTimeoutException) { throw ConnectTimeout("VLC did not answer in time.") }
-            when (c.responseCode) {
-                200 -> return c.inputStream.use { it.readText(2 * 1024 * 1024) }
-                401 -> throw BadAuth("VLC rejected the password.")
-                else -> throw VlcError("VLC answered with error ${c.responseCode}.")
-            }
-        } catch (e: BadAuth) { throw e }
+    /** One VLC web-interface request, sent through the PC's helper over the pinned TLS channel. The phone never
+     *  opens a connection to VLC's own port and never holds the VLC password. */
+    private fun relayGet(page: String, query: String, timeoutMs: Int = 4000, connectMs: Int = timeoutMs): String {
+        return viaHelper { transport(page, query, connectMs, timeoutMs) }
+    }
+
+    private fun <T> viaHelper(block: () -> T): T {
+        try { return block() }
+        catch (e: BadAuth) { throw e }
         catch (e: VlcError) { throw e }
         catch (e: ConnectTimeout) { throw e }
         catch (e: Unreachable) { throw e }
+        catch (e: HelperClient.Unreachable) { throw Unreachable(e.msg) }
+        catch (e: HelperClient.BadToken) { throw Unreachable("The PC rejected the pairing token.") }
         catch (e: Exception) { throw Unreachable(e.message ?: "Could not reach VLC.") }
-        finally { releaseQuietly(c) }
     }
 
-    /** Let OkHttp pool the socket for the next poll; disconnect() would force a fresh TCP handshake every second. */
-    private fun releaseQuietly(c: HttpURLConnection) {
-        try { c.inputStream.use { it.readBytes() } } catch (_: Exception) {
-            try { c.errorStream?.use { it.readBytes() } } catch (_: Exception) {}
-        }
-    }
+    /** Hands a phone-hosted stream to the PC (replaceable by tests). */
+    @Volatile internal var streamTransport: (url: String, subs: List<String>) -> String =
+        { url, subs -> HelperClient.playStream(url, com.bingemote.stream.StreamTls.pinHex(), subs) }
 
-    private fun InputStream.readText(max: Int): String {
-        val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(8192); var n = read(buf); var t = 0
-        while (n >= 0) { t += n; if (t > max) throw java.io.IOException("too large"); out.write(buf, 0, n); n = read(buf) }
-        return out.toByteArray().toString(Charsets.UTF_8)
-    }
+    /** The one way requests leave the phone (replaceable by tests). */
+    @Volatile internal var transport: (page: String, query: String, connectMs: Int, readMs: Int) -> String =
+        { page, query, connectMs, readMs -> HelperClient.vlcRelay(page, query, connectMs, readMs) }
 
-    private fun statusUrl(host: String, port: Int) = "http://$host:$port/requests/status.json"
-    private fun browseUrl(host: String, port: Int) = "http://$host:$port/requests/browse.json"
-
+    // host, port and password are kept in the signatures so callers do not change; they are not used any more.
     fun status(host: String, port: Int, password: String): VlcStatus =
-        parseStatus(JSONObject(get(statusUrl(host, port), password, connectMs = 1500)))
+        parseStatus(JSONObject(relayGet("status.json", "", connectMs = 1500)))
 
     /** Fire a playback command, e.g. command=pl_pause. */
     fun command(host: String, port: Int, password: String, command: String) {
-        get("${statusUrl(host, port)}?$command", password)
+        relayGet("status.json", command)
     }
 
     fun togglePause(host: String, port: Int, pw: String) = command(host, port, pw, "command=pl_pause")
@@ -125,6 +109,12 @@ object Vlc {
     /** Play with sidecar subtitles riding as item options (in_play passes each option= to
      *  playlist.add). Network subtitles use input-slave. */
     fun playUri(host: String, port: Int, pw: String, uri: String, subUrls: List<String>) {
+        // A movie held on this phone is an https URL of the phone's own stream server: the PC fetches it over the
+        // server's pinned key and hands VLC a loopback address, so no media or token crosses the LAN in the clear.
+        if (uri.startsWith("https://", ignoreCase = true)) {
+            viaHelper { streamTransport(uri, subUrls) }
+            return
+        }
         var cmd = "command=in_play&input=${encode(uri)}"
         for (sub in subUrls) cmd += "&option=${encode(":input-slave=$sub")}"
         command(host, port, pw, cmd)
@@ -135,7 +125,7 @@ object Vlc {
         // VLC treats dir= as a plain filesystem path; a file:/// URI must go in uri=
         // or VLC answers with an HTML error page instead of JSON.
         val param = if (dir.startsWith("file:", ignoreCase = true)) "uri" else "dir"
-        val raw = get("${browseUrl(host, port)}?$param=${encode(dir)}", password)
+        val raw = relayGet("browse.json", "$param=${encode(dir)}")
         val root = JSONObject(raw)
         val el: Any? = root.opt("element")
         val arr: JSONArray = when (el) {

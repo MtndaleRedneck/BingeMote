@@ -1,3 +1,13 @@
+## v1.10.0 - (date stamped at publish)
+
+The helper now talks to your phone over an encrypted, pinned connection, and your VLC setup is kept safe across updates and untidy shutdowns.
+
+Pairs with BingeMote Android v1.18.0 - update both sides.
+
+**Changed**
+- BingeMote no longer asks you to mark your Wi-Fi as Private and never changes your Windows network type. Setup adds firewall rules that let your phone connect, limited to your own subnet on some networks. VLC's web port now listens on this PC only, and the phone controls VLC through BingeMote over the pinned encrypted channel. Movies held on your phone are also sent encrypted. Your phone and PC must be on the same Wi-Fi; some guest or hotel Wi-Fi blocks device-to-device traffic and nothing here can change that.
+- If you install VLC or change VLC's web port after setup, run the BingeMote installer again to add or update the VLC rules. If any VLC rule is not in place, BingeMote warns you once.
+
 ## v1.9.1 - November 26, 2026
 
 The "This is my home Wi-Fi" fix now shows up.
