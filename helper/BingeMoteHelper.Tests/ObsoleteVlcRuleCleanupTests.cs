@@ -15,7 +15,7 @@ public class ObsoleteVlcRuleCleanupTests
     [Fact]
     public void NothingElseIsACleanupCandidate()
     {
-        Assert.False(FirewallSetup.IsObsoleteVlcRuleName("BingeMote VLC")); // pre-journal legacy rule: never read, never removed
+        Assert.False(FirewallSetup.IsObsoleteVlcRuleName("BingeMote VLC")); // pre-journal legacy rule: removed by name via IsLegacyVlcRuleCandidate, not the journal path
         Assert.False(FirewallSetup.IsObsoleteVlcRuleName(Program.RuleTcpPrivate));
         Assert.False(FirewallSetup.IsObsoleteVlcRuleName(Program.RuleUdpPrivate));
         Assert.False(FirewallSetup.IsObsoleteVlcRuleName(Program.RuleTcpPublic));
@@ -32,5 +32,34 @@ public class ObsoleteVlcRuleCleanupTests
         Assert.Contains("BingeMote VLC Private", FirewallSetup.JournalableNames);
         Assert.Contains("BingeMote VLC Public LocalSubnet", FirewallSetup.JournalableNames);
         Assert.DoesNotContain(FirewallSetup.ExpectedRules, r => r.Name == "BingeMote VLC Private" || r.Name == "BingeMote VLC Public LocalSubnet");
+    }
+}
+
+public class LegacyVlcRuleCleanupTests
+{
+    [Fact]
+    public void ExactlyTheLegacyShapeIsACandidate()
+    {
+        Assert.True(FirewallSetup.IsLegacyVlcRuleCandidate("BingeMote VLC", "Inbound", "Allow", "C:\\Program Files\\VideoLAN\\VLC\\vlc.exe"));
+        Assert.True(FirewallSetup.IsLegacyVlcRuleCandidate("BingeMote VLC", "Inbound", "Allow", "C:\\tools\\VLC.EXE")); // case-insensitive program match
+    }
+
+    [Fact]
+    public void AnythingElseIsLeftAlone()
+    {
+        Assert.False(FirewallSetup.IsLegacyVlcRuleCandidate("BingeMote VLC", "Outbound", "Allow", "C:\\Program Files\\VideoLAN\\VLC\\vlc.exe"));
+        Assert.False(FirewallSetup.IsLegacyVlcRuleCandidate("BingeMote VLC", "Inbound", "Block", "C:\\Program Files\\VideoLAN\\VLC\\vlc.exe"));
+        Assert.False(FirewallSetup.IsLegacyVlcRuleCandidate("BingeMote VLC", "Inbound", "Allow", "%ProgramFiles%\\VideoLAN\\VLC\\vlc.exe")); // variable references do not count
+        Assert.False(FirewallSetup.IsLegacyVlcRuleCandidate("BingeMote VLC", "Inbound", "Allow", "C:\\Windows\\System32\\svchost.exe"));
+        Assert.False(FirewallSetup.IsLegacyVlcRuleCandidate("BingeMote VLC Private", "Inbound", "Allow", "C:\\Program Files\\VideoLAN\\VLC\\vlc.exe")); // journaled name: the journal path owns it
+        Assert.False(FirewallSetup.IsLegacyVlcRuleCandidate("BingeMote VLC ", "Inbound", "Allow", "C:\\Program Files\\VideoLAN\\VLC\\vlc.exe")); // trailing space: no fuzzy match
+        Assert.False(FirewallSetup.IsLegacyVlcRuleCandidate("BingeMote VLC", "Inbound", "Allow", ""));
+    }
+
+    [Fact]
+    public void LegacyNameIsNotAJournalCandidateAndNotAnExpectedRule()
+    {
+        Assert.DoesNotContain(FirewallSetup.JournalableNames, n => n == "BingeMote VLC"); // pre-journal: nothing to journal
+        Assert.DoesNotContain(FirewallSetup.ExpectedRules, r => r.Name == "BingeMote VLC"); // and this build never creates it
     }
 }
