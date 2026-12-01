@@ -87,7 +87,7 @@ internal static class FirewallSetup
                         + ". Uncertain: " + string.Join("; ", uncertainRules.Select(u => u.DisplayName + " key " + u.Key + " (" + u.Outcome + ")"))
                         + ". These are recorded here only; setup and uninstall will never delete them automatically (possible orphan rules).");
             }
-            // VLC's web interface is loopback-only (VlcSetup writes http-host 127.0.0.1 and requires exact loopback on readback), so VLC needs no inbound firewall rules and setup creates none. Setups before 1.10.0 journaled two VLC rules ("BingeMote VLC Private" and "BingeMote VLC Public LocalSubnet"): remove exactly those, through the same read-verify-delete provenance path uninstall uses - a rule that no longer reads back exactly as journaled stays, logged, and keeps its journal entry. The pre-journal legacy rule named "BingeMote VLC" (older builds) is neither read nor removed, as before.
+            // VLC's web interface is loopback-only (VlcSetup writes http-host 127.0.0.1 and requires exact loopback on readback), so VLC needs no inbound firewall rules and setup creates none. Setups before 1.10.0 journaled two VLC rules ("BingeMote VLC Private" and "BingeMote VLC Public LocalSubnet"): remove exactly those, through the same read-verify-delete provenance path uninstall uses - a rule that no longer reads back exactly as journaled stays, logged, and keeps its journal entry. The pre-journal legacy rule named exactly "BingeMote VLC" (older builds, never journaled) is removed by name under its own read-verify-delete check: it must read back as exactly one inbound allow rule for a vlc.exe program path, and it must read back Absent after removal; anything else stays, logged.
             CleanupObsoleteVlcRules();
             // Report, never touch: any broad vlc.exe rules from elsewhere (all networks, or
             // all programs) are listed for the helper log. BingeMote only adds its own
@@ -173,7 +173,7 @@ internal static class FirewallSetup
         var answer = MessageBox.Show(
             "One Windows permission, then setup is done.\n\n" +
             "BingeMote needs to let your phone reach this PC over Wi-Fi. Windows will now ask for administrator permission once - it is used only to set up the firewall rules, the Windows listen permission and the secure pairing identity. Click Yes.\n\n" +
-            "BingeMote adds Windows firewall rules that allow your phone to connect to BingeMote on this PC (TCP port 8490 and UDP port 8489) and removes the VLC firewall rules that BingeMote versions before 1.10.0 added, because VLC now listens on this PC only. Depending on the type of network Windows says you are on, a rule accepts any device on that network or only devices on this PC's own subnet. It does not change your network type. Your phone and PC must be on the same Wi-Fi. Other Windows firewall rules on this PC may allow more or less, and some Wi-Fi (guest or hotel networks) blocks device-to-device traffic no matter what; BingeMote cannot change that.",
+            "BingeMote adds Windows firewall rules that allow your phone to connect to BingeMote on this PC (TCP port 8490 and UDP port 8489) and removes the VLC firewall rules that earlier BingeMote versions added, because VLC now listens on this PC only. Depending on the type of network Windows says you are on, a rule accepts any device on that network or only devices on this PC's own subnet. It does not change your network type. Your phone and PC must be on the same Wi-Fi. Other Windows firewall rules on this PC may allow more or less, and some Wi-Fi (guest or hotel networks) blocks device-to-device traffic no matter what; BingeMote cannot change that.",
             "BingeMote setup",
             MessageBoxButtons.OKCancel,
             MessageBoxIcon.Information);
@@ -618,6 +618,16 @@ internal static class FirewallSetup
     internal static bool IsObsoleteVlcRuleName(string displayName) =>
         displayName == Program.RuleVlcPrivate || displayName == Program.RuleVlcPublic;
 
+    /// <summary>Display name of the VLC firewall rule added by builds older than the lifecycle journal. Never journaled, so the journal-proven path cannot see it; removed by name instead, under the shape check in IsLegacyVlcRuleCandidate.</summary>
+    internal const string LegacyVlcRuleName = "BingeMote VLC";
+
+    /// <summary>True only for the exact shape the legacy installers created: DisplayName exactly "BingeMote VLC", a single inbound allow rule whose program path names vlc.exe. Anything else (another direction or action, a different program, a near-miss name) is not ours to remove and stays. Pure classification, unit-tested without PowerShell.</summary>
+    internal static bool IsLegacyVlcRuleCandidate(string displayName, string direction, string action, string program) =>
+        displayName == LegacyVlcRuleName
+        && direction == "Inbound"
+        && action == "Allow"
+        && program.Contains("vlc.exe", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Removes the VLC firewall rules pre-1.10.0 setups journaled, one by one under the same provenance check as uninstall: the rule must read back as exactly one rule under its journaled key with the journaled DisplayName and property line, then Remove-NetFirewallRule -Name key, then read back Absent before the journal entry is dropped. Anything else stays, is logged, and keeps its entry. No journal, or an unreadable one: nothing is removed. Runs inside setup, so existing installs lose the obsolete openings on their next update, not only on uninstall.</summary>
     private static void CleanupObsoleteVlcRules()
     {
@@ -646,6 +656,56 @@ internal static class FirewallSetup
         remaining.AddRange(keep);
         if (!LifecycleJournalStore.Replace(new LifecycleJournal(lj.Version, remaining, lj.UrlAcl, lj.Watchdog, lj.Uncertain, lj.UrlAclUncertain)))
             Program.Log("firewall setup: obsolete VLC rules were removed but the journal could not be rewritten; their old entries remain and will be re-checked by the same provenance read next time.");
+
+        CleanupLegacyVlcRule();
+    }
+
+    /// <summary>Removes the pre-journal legacy "BingeMote VLC" rule by display name: reads every rule with that DisplayName, removes it only when exactly one reads back and IsLegacyVlcRuleCandidate proves it is the inbound vlc.exe allowance the legacy installers created, then requires the display name to read back Absent before calling it removed. Zero, duplicate, foreign or changed rules stay, logged. Same administrator-boundary limit as the journaled path: read-then-delete is not atomic.</summary>
+    private static void CleanupLegacyVlcRule()
+    {
+        const string readScript =
+            "$rs = Get-NetFirewallRule -DisplayName '" + LegacyVlcRuleName + "' -ErrorAction SilentlyContinue; " +
+            "if (-not $rs) { 'ABSENT' } elseif ($rs.Count -gt 1) { 'DUP' } else { $app = $rs | Get-NetFirewallApplicationFilter; 'ONE|' + $rs.Name + '|' + $rs.Direction + '|' + $rs.Action + '|' + $app.Program }";
+        string line;
+        try
+        {
+            var psi = new ProcessStartInfo("powershell", "-NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(readScript)))
+            { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
+            using var p = Process.Start(psi)!;
+            var read = p.StandardOutput.ReadToEndAsync();
+            if (!p.WaitForExit(60000)) { try { p.Kill(); } catch { } Program.Log("firewall setup: legacy VLC rule read timed out; left in place."); return; }
+            line = read.GetAwaiter().GetResult().Trim();
+        }
+        catch { Program.Log("firewall setup: legacy VLC rule read failed; left in place."); return; }
+        if (line == "ABSENT") return;
+        if (!line.StartsWith("ONE|")) { Program.Log("firewall setup: legacy VLC rule '" + LegacyVlcRuleName + "' left (" + (line == "DUP" ? "multiple rules with that name" : "unreadable") + ")."); return; }
+        var f = line.Split('|');
+        if (f.Length != 5 || !IsLegacyVlcRuleCandidate(LegacyVlcRuleName, f[2], f[3], f[4]))
+        {
+            Program.Log("firewall setup: a rule named '" + LegacyVlcRuleName + "' does not match the legacy inbound vlc.exe allowance shape; left untouched.");
+            return;
+        }
+        if (Run("powershell", "-NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(
+                "$ErrorActionPreference='Stop'; Remove-NetFirewallRule -Name '" + f[1] + "'"))) == 0
+            && ReadLegacyByName() == "ABSENT")   // exit 0 alone is not removal: the name must read back Absent
+            Program.Log("firewall setup: removed legacy VLC firewall rule '" + LegacyVlcRuleName + "' (VLC is loopback-only now).");
+        else
+            Program.Log("firewall setup: legacy VLC rule '" + LegacyVlcRuleName + "' removal failed or did not read back Absent; left.");
+    }
+
+    private static string ReadLegacyByName()
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("powershell", "-NoProfile -NonInteractive -EncodedCommand " + Convert.ToBase64String(Encoding.Unicode.GetBytes(
+                "if (Get-NetFirewallRule -DisplayName '" + LegacyVlcRuleName + "' -ErrorAction SilentlyContinue) { 'PRESENT' } else { 'ABSENT' }")))
+            { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
+            using var p = Process.Start(psi)!;
+            var read = p.StandardOutput.ReadToEndAsync();
+            if (!p.WaitForExit(60000)) { try { p.Kill(); } catch { } return "PRESENT"; }
+            return read.GetAwaiter().GetResult().Trim();
+        }
+        catch { return "PRESENT"; }   // cannot prove Absent: treat as present, never as removed
     }
 
     /// <summary>Removes only the firewall rules this build journaled, by their actual unique Name key: the rule must read back as exactly one rule under that key with the journaled DisplayName and the journaled full property line, then Remove-NetFirewallRule -Name key. Anything else (changed, duplicated, unreadable) is left and logged, and stays in the journal. Documented limit: read-then-delete is not atomic, so an administrator changing the rule between the read and the delete is not excluded; this is a provenance check within the administrator boundary, not an identity guarantee and not a race fix. The watchdog task is handled the same way by its journaled DACL.</summary>

@@ -68,7 +68,8 @@ release downloads, to tell them apart from the phone app.
   subnet, `LocalSubnet4`; Windows applies the one for your network type). VLC listens on this PC
   only (127.0.0.1) and needs no inbound rules, so setup creates none for `vlc.exe`; the VLC rules
   that versions before 1.10.0 journaled are removed by this setup through the same journal-proven
-  check uninstall uses. BingeMote never changes your Windows network type.
+  check uninstall uses, and the even older pre-journal rule named exactly "BingeMote VLC" is removed
+  by name when it reads back as exactly one inbound allow rule for a vlc.exe path (anything else stays). BingeMote never changes your Windows network type.
   Setup never deletes or rewrites any other rule it did not create, including rules from older
   versions (an older "BingeMote VLC" rule is left as it is). Every rule it creates is
   recorded in a journal, and uninstall removes only those, and only if each still matches
