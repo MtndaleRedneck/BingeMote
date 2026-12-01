@@ -33,7 +33,7 @@ class StreamServerAndroidTest {
         android.util.Log.i("StreamAudit", "APP_PID=${android.os.Process.myPid()}")
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         file = File(context.cacheDir, "synthetic-movie.bin").apply { writeBytes(bytes) }
-        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0)
+        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, secure = false)
         server.start()
         movieUrl = server.addMovie(Uri.fromFile(file), "synthetic-movie.bin")
     }
@@ -63,7 +63,7 @@ class StreamServerAndroidTest {
         val writers = java.util.concurrent.CopyOnWriteArrayList<android.os.ParcelFileDescriptor>()
         val opened = java.util.concurrent.atomic.AtomicInteger()
         server.stop()
-        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, openDescriptor = { _, _ ->
+        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, secure = false, openDescriptor = { _, _ ->
             android.os.ParcelFileDescriptor.createPipe().also { writers.add(it[1]); opened.incrementAndGet() }[0]
         })
         server.start()
@@ -110,7 +110,7 @@ class StreamServerAndroidTest {
         val stale = File(context.cacheDir, "stream-old-dead.part").apply { writeText("old") }
         val unrelated = File(context.cacheDir, "unrelated.txt").apply { writeText("keep") }
         server.stop()
-        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0)
+        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, secure = false)
         server.start()
         assertTrue(!stale.exists()); assertTrue(unrelated.exists()); unrelated.delete()
     }
@@ -341,7 +341,7 @@ class StreamServerAndroidTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val writers = java.util.concurrent.CopyOnWriteArrayList<android.os.ParcelFileDescriptor>()
         server.stop()
-        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, openDescriptor = { _, _ ->
+        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, secure = false, openDescriptor = { _, _ ->
             android.os.ParcelFileDescriptor.createPipe().also { writers.add(it[1]) }[0]
         })
         server.providerDeadlineMs = 1500
@@ -375,7 +375,7 @@ class StreamServerAndroidTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val writers = java.util.concurrent.CopyOnWriteArrayList<android.os.ParcelFileDescriptor>()
         server.stop()
-        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, openDescriptor = { _, _ ->
+        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, secure = false, openDescriptor = { _, _ ->
             android.os.ParcelFileDescriptor.createPipe().also { writers.add(it[1]) }[0]
         })
         server.providerDeadlineMs = 1500
@@ -415,7 +415,7 @@ class StreamServerAndroidTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val writers = java.util.concurrent.CopyOnWriteArrayList<android.os.ParcelFileDescriptor>()
         server.stop()
-        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, openDescriptor = { _, _ ->
+        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, secure = false, openDescriptor = { _, _ ->
             android.os.ParcelFileDescriptor.createPipe().also { writers.add(it[1]) }[0]
         })
         server.providerDeadlineMs = 1500
@@ -466,7 +466,7 @@ class StreamServerAndroidTest {
     @Test fun providerBudgetSurvivesRestart_newSessionRefusesUntilPermitsReturn() {
         assertTrue(StreamServer.providerBudget.tryAcquire(8))
         server.stop()
-        server = StreamServer(InstrumentationRegistry.getInstrumentation().targetContext, InetAddress.getByName("127.0.0.1"), 0)
+        server = StreamServer(InstrumentationRegistry.getInstrumentation().targetContext, InetAddress.getByName("127.0.0.1"), 0, secure = false)
         server.start()
         try {
             val url = server.addMovie(Uri.fromFile(file), "fresh")
@@ -487,7 +487,7 @@ class StreamServerAndroidTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val writers = java.util.concurrent.CopyOnWriteArrayList<android.os.ParcelFileDescriptor>()
         server.stop()
-        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, openDescriptor = { _, _ ->
+        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, secure = false, openDescriptor = { _, _ ->
             android.os.ParcelFileDescriptor.createPipe().also { writers.add(it[1]) }[0]
         })
         server.providerDeadlineMs = 60_000 // no abandonment in this test
@@ -518,7 +518,7 @@ class StreamServerAndroidTest {
         repeat(6) { iter ->
             val writers = java.util.concurrent.CopyOnWriteArrayList<android.os.ParcelFileDescriptor>()
             server.stop()
-            server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, openDescriptor = { _, _ ->
+            server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, secure = false, openDescriptor = { _, _ ->
                 android.os.ParcelFileDescriptor.createPipe().also { writers.add(it[1]) }[0]
             }, providerSize = { _, _ -> payload.size.toLong() })
             server.providerDeadlineMs = 50 + iter * 60L // fire around the copy window
@@ -563,7 +563,7 @@ class StreamServerAndroidTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val writers = java.util.concurrent.CopyOnWriteArrayList<android.os.ParcelFileDescriptor>()
         server.stop()
-        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, openDescriptor = { _, _ ->
+        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, secure = false, openDescriptor = { _, _ ->
             android.os.ParcelFileDescriptor.createPipe().also { writers.add(it[1]) }[0]
         }, providerSize = { _, _ -> 8192L })
         server.start()
@@ -599,7 +599,7 @@ class StreamServerAndroidTest {
         val payload = ByteArray(64 * 1024) { (it % 239).toByte() }
         val writers = java.util.concurrent.CopyOnWriteArrayList<android.os.ParcelFileDescriptor>()
         server.stop()
-        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, openDescriptor = { _, _ ->
+        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, secure = false, openDescriptor = { _, _ ->
             android.os.ParcelFileDescriptor.createPipe().also { writers.add(it[1]) }[0]
         }, providerSize = { _, _ -> 0L })
         server.start()
@@ -636,7 +636,7 @@ class StreamServerAndroidTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val writers = java.util.concurrent.CopyOnWriteArrayList<android.os.ParcelFileDescriptor>()
         server.stop()
-        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, openDescriptor = { _, _ ->
+        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, secure = false, openDescriptor = { _, _ ->
             android.os.ParcelFileDescriptor.createPipe().also { writers.add(it[1]) }[0]
         })
         server.providerDeadlineMs = 60_000 // no abandonment: the provider is "never" heard from
@@ -668,7 +668,7 @@ class StreamServerAndroidTest {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val writers = java.util.concurrent.CopyOnWriteArrayList<android.os.ParcelFileDescriptor>()
         server.stop()
-        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, openDescriptor = { _, _ ->
+        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, secure = false, openDescriptor = { _, _ ->
             android.os.ParcelFileDescriptor.createPipe().also { writers.add(it[1]) }[0]
         })
         server.providerDeadlineMs = 1000
@@ -682,7 +682,7 @@ class StreamServerAndroidTest {
             server.stop()
             stalled.join(5000)
             // Fresh session on the same port family: normal serving works.
-            server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0)
+            server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, secure = false)
             server.start()
             val fresh = server.addMovie(Uri.fromFile(file), "fresh")
             val (code, _, body) = get(fresh)
@@ -705,7 +705,7 @@ class StreamServerAndroidTest {
         val releaseClose = java.util.concurrent.CountDownLatch(1)
         server.stop()
         val baseline = StreamServer.providerBudget.availablePermits()
-        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, openDescriptor = { _, _ ->
+        server = StreamServer(context, InetAddress.getByName("127.0.0.1"), 0, secure = false, openDescriptor = { _, _ ->
             opened.incrementAndGet()
             val p = android.os.ParcelFileDescriptor.createPipe().also { writers.add(it[1]) }[0]
             object : android.os.ParcelFileDescriptor(p) {

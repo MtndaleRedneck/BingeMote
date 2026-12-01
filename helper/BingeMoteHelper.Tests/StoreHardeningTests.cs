@@ -400,9 +400,9 @@ public class PasswordDecisionTests : IDisposable
         // over pre-pw; current-pw landed since - VLC's exit rewrite or a hand edit). Staging a
         // value over the current that is still on disk is a DEFERRAL and stands owed (I2Wip10,
         // TW56); staleness is exactly the case where the current is no longer the staged-over one.
-        WriteVlcrc("extraintf=http", "http-password=pre-pw", "http-host=0.0.0.0");
+        WriteVlcrc("extraintf=http", "http-password=pre-pw", "http-host=127.0.0.1");
         Assert.True(VlcSetup.StagePending("old-pw"));
-        WriteVlcrc("extraintf=http", "http-password=current-pw", "http-host=0.0.0.0");
+        WriteVlcrc("extraintf=http", "http-password=current-pw", "http-host=127.0.0.1");
         var bytes = File.ReadAllBytes(VlcrcPath);
         var d = VlcSetup.ResolvePasswordDecision();
         Assert.Equal("current-pw", d.Serve);
@@ -415,7 +415,7 @@ public class PasswordDecisionTests : IDisposable
     [Fact]
     public void MatchingPendingIsClearedWithoutRewrite()
     {
-        WriteVlcrc("extraintf=http", "http-password=same-pw", "http-host=0.0.0.0");
+        WriteVlcrc("extraintf=http", "http-password=same-pw", "http-host=127.0.0.1");
         var bytes = File.ReadAllBytes(VlcrcPath);
         Assert.True(VlcSetup.StagePending("same-pw"));
         Assert.Equal("same-pw", VlcSetup.EffectivePassword());
@@ -494,9 +494,9 @@ public class VlcrcAtomicWriteTests : IDisposable
     [Fact]
     public void ChangedContentAbortsTheReplaceAndServesTheDiscoveredState()
     {
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=A", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=A", "http-host=127.0.0.1" });
         VlcSetup.BeforeReplaceGuardForTests = () =>
-            File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=OTHER", "http-host=0.0.0.0" });
+            File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=OTHER", "http-host=127.0.0.1" });
         try
         {
             var json = VlcSetup.WriteVlcrc("B");
@@ -528,7 +528,7 @@ public class VlcrcAtomicWriteTests : IDisposable
     [Fact]
     public void NoOpPathClearsPendingWithoutTouchingTheFile()
     {
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=pw", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=pw", "http-host=127.0.0.1" });
         var bytes = File.ReadAllBytes(VlcrcPath);
         Assert.True(VlcSetup.StagePending("pw"));
         Assert.True(OkOf(VlcSetup.WriteVlcrc("pw")));
@@ -654,7 +654,7 @@ public class VlcrcConcurrentWriteTests : IDisposable
         // I2 companion: internal writers serialize under ConfigSaveLock - both writes commit
         // legitimately at their turn, each ok:true is truthful at its commit (last writer wins;
         // no owed obligation is involved, so no busy-refusal applies).
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=base", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=base", "http-host=127.0.0.1" });
         string? jA = null, jB = null; Exception? eA = null, eB = null;
         var tA = new Thread(() => { try { jA = VlcSetup.WriteVlcrc("pw-A"); } catch (Exception ex) { eA = ex; } });
         var tB = new Thread(() => { try { jB = VlcSetup.WriteVlcrc("pw-B"); } catch (Exception ex) { eB = ex; } });
@@ -677,7 +677,7 @@ public class VlcrcConcurrentWriteTests : IDisposable
         // The write must re-decide and serve the discovered value - never an overwrite, never
         // a bare failure.
         VlcSetup.BeforeNewFileMoveForTests = () =>
-            File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+            File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         string json;
         try { json = VlcSetup.WriteVlcrc("pw-mine"); }
         finally { VlcSetup.BeforeNewFileMoveForTests = null; }
@@ -822,7 +822,7 @@ public class PairTransactionTests : IDisposable
     [Fact]
     public void ServeCurrentPlanStagesNothing()
     {
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=live-pw", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=live-pw", "http-host=127.0.0.1" });
         var plan = VlcSetup.PlanPassword();
         Assert.Equal("live-pw", plan.Value);
         Assert.False(plan.IsFreshCandidate);
@@ -884,9 +884,9 @@ public class I2Wip10BlockerTests : IDisposable
     [Fact]
     public void ApplyOverAChangedFileServesTheDiscoveredValueNotThePlan()
     {
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=A", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=A", "http-host=127.0.0.1" });
         VlcSetup.BeforeReplaceGuardForTests = () =>
-            File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=OTHER", "http-host=0.0.0.0" });
+            File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=OTHER", "http-host=127.0.0.1" });
         (string value, bool verifiedInEffect) applied;
         try { applied = VlcSetup.ApplyPlannedPassword("B"); }
         finally { VlcSetup.BeforeReplaceGuardForTests = null; }
@@ -899,9 +899,9 @@ public class I2Wip10BlockerTests : IDisposable
     [Fact]
     public void ReadOrCreateServesTheDiscoveredValueAfterAConcurrentChange()
     {
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=orig", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=orig", "http-host=127.0.0.1" });
         VlcSetup.BeforeReplaceGuardForTests = () =>
-            File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=OTHER", "http-host=0.0.0.0" });
+            File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=OTHER", "http-host=127.0.0.1" });
         string served;
         try { served = VlcSetup.ReadOrCreatePassword(); }
         finally { VlcSetup.BeforeReplaceGuardForTests = null; }
@@ -942,7 +942,7 @@ public class I2Wip10BlockerTests : IDisposable
         VlcSetup.BeforeNewFileMoveForTests = () =>
         {
             if (Interlocked.Exchange(ref fired, 1) == 0)
-                File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+                File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         };
         string served;
         try { served = VlcSetup.ReadOrCreatePassword(); }
@@ -1018,7 +1018,7 @@ public class I2Wip10BlockerTests : IDisposable
     {
         // I2Wip10 marker lifecycle: Y staged over X; X is unchanged at decision time, so the
         // obligation stands (never stale-cleared) and the retry applies it once VLC closes.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         Assert.True(VlcSetup.StagePending("Y"));
         Assert.Equal("X", Program.PendingVlcStagedOverDurable);
         Assert.False(Program.PendingVlcStagedOverUncertainDurable);
@@ -1036,9 +1036,9 @@ public class I2Wip10BlockerTests : IDisposable
     public void ExternalChangeAfterThePlanningReadIsStaleNeverOwed()
     {
         // I2 D2: Z lands AFTER Y was staged over X - Y must never gain Z as a consent baseline.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         Assert.True(VlcSetup.StagePending("Y"));
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=127.0.0.1" });
         var d = VlcSetup.ResolvePasswordDecision();
         Assert.Equal("Z", d.Serve);
         Assert.Equal("Y", d.StalePending);
@@ -1052,9 +1052,9 @@ public class I2Wip10BlockerTests : IDisposable
     public void ConvergeOnTheSameOwedValueKeepsTheOriginalBaseline()
     {
         // I2 D2: re-staging the SAME owed value after an external change must not re-baseline.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         Assert.True(VlcSetup.StagePending("Y")); // staged over X
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=127.0.0.1" });
         Assert.True(VlcSetup.StagePending("Y")); // converge: baseline stays X
         Assert.Equal("X", Program.PendingVlcStagedOverDurable);
         var d = VlcSetup.ResolvePasswordDecision();
@@ -1068,11 +1068,11 @@ public class I2Wip10BlockerTests : IDisposable
         // a sharing violation, deterministic - no OS exception-type guessing). Later an
         // arbitrary current appears: the pending STANDS - never cleared (could strand the phone
         // holding it), never applied over that current - and the status reports the obligation.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=locked", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=locked", "http-host=127.0.0.1" });
         using (new FileStream(VlcrcPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             Assert.True(VlcSetup.StagePending("Y"));
         Assert.True(Program.PendingVlcStagedOverUncertainDurable);
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=127.0.0.1" });
         var d = VlcSetup.ResolvePasswordDecision();
         Assert.Equal("Z", d.Serve); // the truth in effect is served
         Assert.Null(d.StalePending); // ...but the pending is NOT cleared
@@ -1087,7 +1087,7 @@ public class I2Wip10BlockerTests : IDisposable
     [Fact]
     public void FailedSaveStagesNothingAndLeavesNoMarker()
     {
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         if (File.Exists(Program.ConfigPath)) File.Delete(Program.ConfigPath);
         Directory.CreateDirectory(Program.ConfigPath); // saves now fail
         string? stage = null;
@@ -1104,7 +1104,7 @@ public class I2Wip10BlockerTests : IDisposable
     {
         // The marker moves in the SAME E2 unit: a failed clear restores the value AND its
         // baseline together - never a value with another baseline's provenance.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         Assert.True(VlcSetup.StagePending("W")); // W staged over X
         if (File.Exists(Program.ConfigPath)) File.Delete(Program.ConfigPath);
         Directory.CreateDirectory(Program.ConfigPath); // saves now fail
@@ -1134,7 +1134,7 @@ public class I2Wip10BlockerTests : IDisposable
         // (vlcrc held read-share: the planning read succeeds, the replace cannot land). The
         // emergency re-stage converges on the same value and KEEPS the planning-read baseline -
         // never a re-captured later state.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=old", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=old", "http-host=127.0.0.1" });
         Assert.True(VlcSetup.StagePending("new-pw")); // staged over "old"
         using var held = new FileStream(VlcrcPath, FileMode.Open, FileAccess.Read, FileShare.Read);
         var applied = VlcSetup.ApplyPlannedPassword("new-pw");
@@ -1151,7 +1151,7 @@ public class I2Wip10BlockerTests : IDisposable
     {
         // Persistence/rehydration: the durable config carries value + baseline; a restart
         // re-derives the owed deferral and completes it when VLC is already closed.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         Assert.True(VlcSetup.StagePending("Y")); // over X, saved durably
         VlcSetup.ResetPendingForTests(); // simulate the mirror lost to a restart (the config file stands)
         Program.LoadConfig();
@@ -1172,7 +1172,7 @@ public class I2Wip10BlockerTests : IDisposable
         try { Program.LoadConfig(); }
         finally { VlcSetup.VlcRunningForTests = null; }
         Assert.True(Program.PendingVlcStagedOverUncertainDurable);
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=127.0.0.1" });
         var d = VlcSetup.ResolvePasswordDecision();
         Assert.Null(d.StalePending);
         Assert.True(d.PendingUnresolved);
@@ -1210,9 +1210,9 @@ public class I2Wip10BlockerTests : IDisposable
         // it) NOR reply with C (a credential neither on disk nor owed - the phone would hold a
         // pending=true reply against a PC with no pending): an explicit failure, which the
         // pair route maps to a retryable 503.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         Assert.True(VlcSetup.StagePending("C"));
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=127.0.0.1" });
         FileStream? held = null;
         VlcSetup.BeforeReplaceGuardForTests = () =>
             held = new FileStream(VlcrcPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None); // the verified serve's strict read fails
@@ -1232,9 +1232,9 @@ public class I2Wip10BlockerTests : IDisposable
         // I2 N2, transient failure: the verified serve's read fails once; the emergency
         // re-decide succeeds. The reply carries the VERIFIED discovered current - never the
         // stale plan - and nothing is staged.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         Assert.True(VlcSetup.StagePending("C"));
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=127.0.0.1" });
         VlcSetup.BeforeReplaceGuardForTests = () => throw new IOException("simulated transient failure at the verified serve");
         (string value, bool verifiedInEffect) applied;
         try { applied = VlcSetup.ApplyPlannedPassword("C"); }
@@ -1252,10 +1252,10 @@ public class I2Wip10BlockerTests : IDisposable
         // and the write's planning read. The autonomous apply must not write Y over Z - the
         // carried decision baseline mismatches the planning read, so it re-decides: Y is stale
         // over Z and cleared unapplied; Z stands.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         Assert.True(VlcSetup.StagePending("Y"));
         VlcSetup.BeforePlanningReadForTests = () =>
-            File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=0.0.0.0" });
+            File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=127.0.0.1" });
         try { VlcSetup.RetryPending(); }
         finally { VlcSetup.BeforePlanningReadForTests = null; }
         Assert.Equal("Z", File.ReadAllLines(VlcrcPath).First(l => l.StartsWith("http-password="))["http-password=".Length..]);
@@ -1269,7 +1269,7 @@ public class I2Wip10BlockerTests : IDisposable
         // Contrast (I2): an EXPLICIT fresh write carries no prior decision - its own strict
         // planning read is the consent baseline, so the current it proves is staged-over as
         // the proven state (never certain-absent, never a stale recapture).
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=127.0.0.1" });
         VlcSetup.VlcRunningForTests = () => true;
         string json;
         try { json = VlcSetup.WriteVlcrc("Q"); }
@@ -1286,7 +1286,7 @@ public class I2Wip10BlockerTests : IDisposable
         // I2 N1 transaction failure: the atomic replace rolls back on a failed save - the OLD
         // unresolved record comes back whole (value + baseline + uncertain flag); the new
         // value is nowhere. Old and new obligations are never both absent.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         using (new FileStream(VlcrcPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             Assert.True(VlcSetup.StagePending("Y")); // uncertain baseline
         if (File.Exists(Program.ConfigPath)) File.Delete(Program.ConfigPath);
@@ -1310,9 +1310,9 @@ public class I2Wip10BlockerTests : IDisposable
         // stale and cleared); then Z DISAPPEARS before the verified serve's re-decide.
         // Nothing serves - but the proven-stale C is still never re-staged: explicit failure
         // (the route maps it to a retryable 503), never a nowhere credential.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         Assert.True(VlcSetup.StagePending("C"));
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=127.0.0.1" });
         VlcSetup.BeforeReplaceGuardForTests = () => File.Delete(VlcrcPath); // the discovered current disappears
         try { Assert.Throws<VlcSetup.VlcrcUnreadableException>(() => VlcSetup.ApplyPlannedPassword("C")); }
         finally { VlcSetup.BeforeReplaceGuardForTests = null; }
@@ -1328,7 +1328,7 @@ public class I2Wip10BlockerTests : IDisposable
         // The old record stands - UNRESOLVED (uncertain baseline, different from the new
         // current): autonomous retries never write it over Q; the route's ok stays truthful
         // (Q IS in effect); the next explicit request resolves the record.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         using (new FileStream(VlcrcPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             Assert.True(VlcSetup.StagePending("Y")); // uncertain baseline, saves still working
         if (File.Exists(Program.ConfigPath)) File.Delete(Program.ConfigPath);
@@ -1358,7 +1358,7 @@ public class I2Wip10BlockerTests : IDisposable
         // value (the compare-guarded emergency stage finds the same live record), so the reply
         // carries the token (the phone never loses its pairing), the DURABLY OWED value, and
         // vlcPending - and the owed value completes on the next retry pass.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         Assert.True(VlcSetup.StagePending("C")); // C durably owed over X
         VlcSetup.BeforePlanningReadForTests = () => throw new IOException("simulated planning-read failure after the pair commit");
         string json;
@@ -1386,7 +1386,7 @@ public class I2Wip10BlockerTests : IDisposable
         // record's value NEVER does. vlcPending stays true (S10 formula: a live obligation
         // stands) so the phone confirms through its status check; the record stands for
         // explicit resolution (I2 N1), never dropped, never applied over the unproven current.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         using (new FileStream(VlcrcPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             Assert.True(VlcSetup.StagePending("UNC-owed-value")); // uncertain baseline
         Assert.True(VlcSetup.ResolvePasswordDecision().PendingUnresolved);
@@ -1412,9 +1412,9 @@ public class I2Wip10BlockerTests : IDisposable
         // reply still carries the token but NO password (nothing verified, nothing owed) -
         // vlcPending true sends the phone through its status/adopt checks instead of storing
         // a nowhere credential.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         Assert.True(VlcSetup.StagePending("C"));
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=127.0.0.1" });
         VlcSetup.BeforeReplaceGuardForTests = () => File.Delete(VlcrcPath);
         string json;
         try { json = HttpServer.FinishPairReply("tok-route2", "C"); }
@@ -1435,7 +1435,7 @@ public class I2Wip10BlockerTests : IDisposable
         // I2 N1 no-op path: the requested value is ALREADY in effect; the unresolvable record
         // (uncertain baseline, different from the verified current) is cleared after the
         // strict verification, and the request reports truthful success.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         using (new FileStream(VlcrcPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             Assert.True(VlcSetup.StagePending("Y")); // uncertain baseline
         Assert.True(VlcSetup.ResolvePasswordDecision().PendingUnresolved);
@@ -1450,7 +1450,7 @@ public class I2Wip10BlockerTests : IDisposable
     {
         // I2 N1 caller intent: ReadOrCreate's idempotent host repair is NOT an explicit phone
         // request - it must never clear the unresolved record. It serves the in-effect current.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         using (new FileStream(VlcrcPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             Assert.True(VlcSetup.StagePending("Y")); // uncertain baseline
         var served = VlcSetup.ReadOrCreatePassword();
@@ -1467,7 +1467,7 @@ public class I2Wip10BlockerTests : IDisposable
         // while its baseline is uncertain and the proven current is X. The defer stage
         // re-baselines on this request's proven planning read (not the unprovable converge)
         // - and the owed apply can then complete when VLC closes.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         using (new FileStream(VlcrcPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             Assert.True(VlcSetup.StagePending("Y")); // uncertain baseline
         VlcSetup.VlcRunningForTests = () => true;
@@ -1491,7 +1491,7 @@ public class I2Wip10BlockerTests : IDisposable
         // would busy every later request forever. The explicit request clears the unresolved
         // record and defers with the planning read's PROVEN baseline - and because that
         // baseline is proven, the owed apply completes when VLC closes.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         using (new FileStream(VlcrcPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             Assert.True(VlcSetup.StagePending("Y")); // uncertain baseline (the stage-time read fails)
         Assert.True(Program.PendingVlcStagedOverUncertainDurable);
@@ -1516,7 +1516,7 @@ public class I2Wip10BlockerTests : IDisposable
         // I2 bounded resolution, immediate path (VLC closed): while the vlcrc stays unreadable
         // the uncertain pending neither applies nor clears; once reads recover with a different
         // current it stands unresolved; the explicit new request resolves it and writes.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         using (new FileStream(VlcrcPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
             Assert.True(VlcSetup.StagePending("Y")); // uncertain baseline
         using (var held = new FileStream(VlcrcPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
@@ -1540,7 +1540,7 @@ public class I2Wip10BlockerTests : IDisposable
         try { Program.LoadConfig(); }
         finally { VlcSetup.VlcRunningForTests = null; }
         Assert.True(Program.PendingVlcStagedOverUncertainDurable);
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Z", "http-host=127.0.0.1" });
         var d = VlcSetup.ResolvePasswordDecision();
         Assert.Null(d.StalePending);
         Assert.True(d.PendingUnresolved);
@@ -1554,7 +1554,7 @@ public class I2Wip10BlockerTests : IDisposable
         // I2 in-effect separation: Y is owed over the unchanged current X. While the deferral
         // stands, VLC still accepts X - control serving Y would 401 until the apply. The owed
         // Y stays attested as pending; after the apply, Y is the value in effect.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         Assert.True(VlcSetup.StagePending("Y"));
         Assert.Equal("X", VlcSetup.EffectivePassword()); // what VLC accepts right now
         Assert.Equal((false, true), VlcSetup.StatusSnapshot()); // Y still owed and attested
@@ -1657,7 +1657,7 @@ public class OwedPendingProtectionTests : IDisposable
     [Fact]
     public void NoOpWriteNeverClearsAnUnrelatedOwedPending()
     {
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Q", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=Q", "http-host=127.0.0.1" });
         Assert.True(VlcSetup.StagePending("P-owed"));
         var json = VlcSetup.WriteVlcrc("Q"); // Q is already in effect: a truthful no-op
         Assert.True(OkOf(json));
@@ -1754,7 +1754,7 @@ public class StatusSnapshotTests : IDisposable
     {
         // Branch 3 clears an applied-equal record only when a decision runs; a status read is
         // READ-ONLY and must still not report it as a waiting write.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=P", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=P", "http-host=127.0.0.1" });
         Assert.True(VlcSetup.StagePending("P"));
         var (configured, pending) = VlcSetup.StatusSnapshot();
         Assert.False(pending);
@@ -1821,7 +1821,7 @@ public class StatusSnapshotTests : IDisposable
         // live obligation: pending, NOT configured - configured is never true while a live
         // obligation waits, even though phones holding X can control VLC right now. The read
         // mutates nothing: Y's record still awaits its decision.
-        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=0.0.0.0" });
+        File.WriteAllLines(VlcrcPath, new[] { "extraintf=http", "http-password=X", "http-host=127.0.0.1" });
         Assert.True(VlcSetup.StagePending("Y"));
         Assert.Equal((false, true), VlcSetup.StatusSnapshot());
         Assert.True(VlcSetup.Pending); // untouched by the read

@@ -861,7 +861,7 @@ try {
         $vlcrcText = Get-Content $vlcrc -Raw
         Assert ($vlcrcText -match "http-password=$pendingPw") "vlcrc has the pending password"
         Assert ($vlcrcText -match 'extraintf=http') "vlcrc enables the web interface"
-        Assert ($vlcrcText -match 'http-host=0.0.0.0') "vlcrc listens on the LAN"
+        Assert ($vlcrcText -match 'http-host=127.0.0.1') "vlcrc listens on this PC only (the helper relays for the phone)"
         Start-Sleep -Seconds 1
         $cfgText = Get-Content $cfg -Raw
         Assert (-not ($cfgText -match '"pendingVlcPassword":"')) "the completed pending write is cleared from config.json"

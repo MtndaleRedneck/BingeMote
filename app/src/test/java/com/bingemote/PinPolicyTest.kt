@@ -125,4 +125,12 @@ class PinPolicyTest {
         assertFalse(KeyChangeState.isChanged(null))
         KeyChangeState.resetForTests()
     }
+
+    @Test fun clearLiftsOnlyThatPc() {
+        KeyChangeState.resetForTests()
+        KeyChangeState.mark("pcA"); KeyChangeState.mark("pcB")
+        KeyChangeState.clear("pcA")
+        assertFalse(KeyChangeState.isChanged("pcA"))
+        assertTrue(KeyChangeState.isChanged("pcB"))
+    }
 }

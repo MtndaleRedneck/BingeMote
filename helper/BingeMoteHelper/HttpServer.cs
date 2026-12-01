@@ -227,6 +227,55 @@ internal sealed class HttpServer : IDisposable
                     }
                     return;
 
+                // VLC control through the pinned TLS helper channel: the phone no longer talks to VLC's own
+                // plain-HTTP port. Only allow-listed requests are forwarded to VLC on 127.0.0.1.
+                case "/vlc/relay":
+                    if (!Authorized(req)) { Reply(res, 401, "{\"error\":\"bad token\"}"); return; }
+                    if (req.HttpMethod != "POST") { Reply(res, 405, "{}"); return; }
+                    {
+                        using var doc = JsonDocument.Parse(ReadBody(req));
+                        var root = doc.RootElement;
+                        string? Str(string name) => root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+                        var chk = VlcRelay.Validate(Str("page"), Str("query"), out var why);
+                        if (chk == null) { Reply(res, 400, JsonSerializer.Serialize(new { error = "not allowed", detail = why })); return; }
+                        var (vport, vpw) = VlcLoopbackTarget();
+                        var answer = await VlcRelay.Forward(vport, vpw, chk);
+                        Reply(res, answer.status, answer.body);
+                    }
+                    return;
+
+                // Play a movie that lives on the phone: the phone's stream server is https with its own pinned key;
+                // the PC fetches it over that key and VLC only ever gets a loopback address.
+                case "/vlc/play-stream":
+                    if (!Authorized(req)) { Reply(res, 401, "{\"error\":\"bad token\"}"); return; }
+                    if (req.HttpMethod != "POST") { Reply(res, 405, "{}"); return; }
+                    {
+                        using var doc = JsonDocument.Parse(ReadBody(req));
+                        var root = doc.RootElement;
+                        string? Str(string name) => root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+                        var peer = req.RemoteEndPoint.Address;
+                        var movie = Str("url") is { } mu ? MediaRelay.CheckPhoneUrl(mu, peer) : null;
+                        var pin = MediaRelay.ParsePin(Str("pin"));
+                        if (movie == null || pin == null || movie.AbsolutePath.Contains("/sub/")) { Reply(res, 400, "{\"error\":\"bad stream\"}"); return; }
+                        var subUris = new List<Uri>();
+                        if (root.TryGetProperty("subs", out var subsEl))
+                        {
+                            if (subsEl.ValueKind != JsonValueKind.Array || subsEl.GetArrayLength() > 8) { Reply(res, 400, "{\"error\":\"bad subtitles\"}"); return; }
+                            foreach (var se in subsEl.EnumerateArray())
+                            {
+                                var su = se.ValueKind == JsonValueKind.String ? MediaRelay.CheckPhoneUrl(se.GetString() ?? "", peer) : null;
+                                if (su == null || !su.AbsolutePath.Contains("/sub/") || su.Port != movie.Port || su.Host != movie.Host) { Reply(res, 400, "{\"error\":\"bad subtitles\"}"); return; }
+                                subUris.Add(su);
+                            }
+                        }
+                        var query = "command=in_play&input=" + Uri.EscapeDataString(MediaRelay.Register(movie, pin));
+                        foreach (var su in subUris) query += "&option=" + Uri.EscapeDataString(":input-slave=" + MediaRelay.Register(su, pin));
+                        var (vport, vpw) = VlcLoopbackTarget();
+                        var answer = await VlcRelay.Forward(vport, vpw, new VlcRelay.Checked("status.json", query));
+                        Reply(res, answer.status, answer.body);
+                    }
+                    return;
+
                 case "/subtitles/media":
                     if (!Authorized(req)) { Reply(res,401,"{}"); return; }
                     if (req.HttpMethod != "GET") { Reply(res,405,"{}"); return; }
@@ -781,6 +830,9 @@ internal sealed class HttpServer : IDisposable
     {
         Reply(res, 503, JsonSerializer.Serialize(new { error = "no audio device", detail = ex.Message }));
     }
+
+    private static (int port, string password) VlcLoopbackTarget() =>
+        (int.TryParse(VlcSetup.ReadVlcrcValue("http-port"), out var p) && p is > 0 and <= 65535 ? p : 8080, VlcSetup.EffectivePassword() ?? "");
 
     private static string ReadBody(HttpListenerRequest req)
     {

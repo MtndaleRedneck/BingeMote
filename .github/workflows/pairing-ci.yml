@@ -1,0 +1,88 @@
+name: Pairing CI
+on:
+  push:
+    branches: [tmp/pairing-ci]
+permissions:
+  contents: read
+jobs:
+  android:
+    if: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@d9c87d481d55275bb5441eef3fe0e46805f9ef70 # v3.5.0
+      - run: ./gradlew --no-daemon testDebugUnitTest
+      - name: Build the signed release APK
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: bingemote
+        run: |
+          set -euo pipefail
+          trap 'rm -f "$RUNNER_TEMP/release.keystore"' EXIT
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          export KEYSTORE_FILE="$RUNNER_TEMP/release.keystore"
+          ./gradlew --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk BingeMote-Android-1.18.1.apk
+      - name: Same signing key as the live app, right version
+        run: |
+          set -euo pipefail
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          curl -sfL -o old.apk https://github.com/MtndaleRedneck/BingeMote/releases/download/android-v1.17.1/BingeMote-Android-1.17.1.apk
+          new=$("$BT/apksigner" verify --print-certs BingeMote-Android-1.18.1.apk | grep 'certificate SHA-256 digest' | head -1)
+          old=$("$BT/apksigner" verify --print-certs old.apk | grep 'certificate SHA-256 digest' | head -1)
+          echo "signer match: $([ "$new" = "$old" ] && echo yes || echo NO)"
+          [ -n "$new" ] && [ "$new" = "$old" ]
+          "$BT/aapt2" dump badging BingeMote-Android-1.18.1.apk | head -1
+          "$BT/aapt2" dump badging BingeMote-Android-1.18.1.apk | head -1 | grep -q "versionCode='48' versionName='1.18.1'"
+      - name: Put it on TestLab
+        env:
+          TESTLAB_PAT: ${{ secrets.TESTLAB_PAT }}
+        run: |
+          set -euo pipefail
+          AUTH="Authorization: Bearer $TESTLAB_PAT"; REPO=MtndaleRedneck/TestLab; TAG=android-v1.18.1
+          jq -n --arg t "$TAG" --arg n "BingeMote Android 1.18.1" --rawfile b .relnotes/android.md '{tag_name:$t,name:$n,body:$b,draft:false,prerelease:false}' > rel.json
+          RES=$(curl -s -H "$AUTH" https://api.github.com/repos/$REPO/releases/tags/$TAG)
+          if [ "$(echo "$RES" | jq -r .id)" = "null" ]; then RES=$(curl -sf -X POST -H "$AUTH" https://api.github.com/repos/$REPO/releases -d @rel.json); fi
+          for a in $(echo "$RES" | jq -r '.assets[]|select(.name=="BingeMote-Android-1.18.1.apk")|.id'); do curl -sf -X DELETE -H "$AUTH" https://api.github.com/repos/$REPO/releases/assets/$a; done
+          UP=$(echo "$RES" | jq -r .upload_url | sed 's/{?name,label}//')
+          curl -sf -X POST -H "$AUTH" -H 'Content-Type: application/vnd.android.package-archive' --data-binary @BingeMote-Android-1.18.1.apk "$UP?name=BingeMote-Android-1.18.1.apk" | jq -r '"uploaded \(.name) \(.size)"'
+          echo "release: $(echo "$RES" | jq -r .html_url)"
+          sha256sum BingeMote-Android-1.18.1.apk
+  helper:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.x
+      - run: dotnet test helper/BingeMoteHelper.Tests/BingeMoteHelper.Tests.csproj -c Release --filter 'FullyQualifiedName!~RealVlc'
+      - run: dotnet publish helper/BingeMoteHelper/BingeMoteHelper.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o helper/out
+      - name: Build the installer
+        run: |
+          choco install innosetup --no-progress -y
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=1.10.1" helper/installer.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
+          Move-Item helper/Output/BingeMote-PC-1.10.1.exe .
+      - name: Put it on TestLab
+        env:
+          TESTLAB_PAT: ${{ secrets.TESTLAB_PAT }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $h = @{ Authorization = "Bearer $env:TESTLAB_PAT" }
+          $notes = Get-Content .relnotes/pc.md -Raw
+          $body = @{ tag_name='pc-v1.10.1'; name='BingeMote PC 1.10.1'; body=$notes; draft=$false; prerelease=$false } | ConvertTo-Json
+          try { $rel = Invoke-RestMethod -Headers $h 'https://api.github.com/repos/MtndaleRedneck/TestLab/releases/tags/pc-v1.10.1' } catch { $rel = $null }
+          if (-not $rel) { $rel = Invoke-RestMethod -Method Post -Headers $h -Body $body -ContentType 'application/json; charset=utf-8' 'https://api.github.com/repos/MtndaleRedneck/TestLab/releases' }
+          foreach ($x in $rel.assets) { if ($x.name -eq 'BingeMote-PC-1.10.1.exe') { Invoke-RestMethod -Method Delete -Headers $h "https://api.github.com/repos/MtndaleRedneck/TestLab/releases/assets/$($x.id)" | Out-Null } }
+          $up = $rel.upload_url -replace '\{\?name,label\}',''
+          $a = Invoke-RestMethod -Method Post -Headers $h -ContentType 'application/octet-stream' -InFile 'BingeMote-PC-1.10.1.exe' "${up}?name=BingeMote-PC-1.10.1.exe"
+          Write-Output "uploaded $($a.name) $($a.size)"
+          Write-Output "release: $($rel.html_url)"
+          (Get-FileHash BingeMote-PC-1.10.1.exe -Algorithm SHA256).Hash

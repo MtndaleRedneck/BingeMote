@@ -216,7 +216,9 @@ class RemoteState(
             // Generation re-check at THIS outcome's publish moment: a re-pair/forget/rediscovery
             // completing while the volume call was in flight makes every result above stale.
             if (store.pairingGeneration != gen0) return
-            keyChanged = KeyChangeState.isChanged(snap.pcId)   // from the cycle's own snapshot, never cleared by a good poll
+            // A latch set by a passing LAN impostor heals when a handshake-only probe sees the stored key again.
+            if (KeyChangeState.isChanged(snap.pcId)) withContext(Dispatchers.IO) { runCatching { snap.pcId?.let { HelperClient.healKeyChange(it) } } }
+            keyChanged = KeyChangeState.isChanged(snap.pcId)   // from the cycle's own snapshot; only a proven stored key lifts it
             if (volBadToken) unpaired = true
             if (volKeyChanged) keyChanged = true
             if (vm != null) {

@@ -235,7 +235,7 @@ internal static class FirewallSetup
         var answer = MessageBox.Show(
             "One Windows permission, then setup is done.\n\n" +
             "BingeMote needs to let your phone reach this PC over Wi-Fi. Windows will now ask for administrator permission once - it is used only to set up the firewall rules, the Windows listen permission and the secure pairing identity. Click Yes.\n\n" +
-            "BingeMote adds rules for networks Windows calls Private (any device on that network) and for networks Windows calls Public (only devices on this PC's own subnet), for itself and, if VLC is installed, for VLC's web port. It does not change your network type. Your phone and PC must be on the same Wi-Fi. Other Windows firewall rules on this PC may allow more or less, and some Wi-Fi (guest or hotel networks) blocks device-to-device traffic no matter what; BingeMote cannot change that.",
+            "BingeMote adds Windows firewall rules that allow your phone to connect to BingeMote on this PC (TCP port 8490 and UDP port 8489) and, if VLC is installed, rules for VLC. Depending on the type of network Windows says you are on, a rule accepts any device on that network or only devices on this PC's own subnet. It does not change your network type. Your phone and PC must be on the same Wi-Fi. Other Windows firewall rules on this PC may allow more or less, and some Wi-Fi (guest or hotel networks) blocks device-to-device traffic no matter what; BingeMote cannot change that.",
             "BingeMote setup",
             MessageBoxButtons.OKCancel,
             MessageBoxIcon.Information);

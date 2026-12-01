@@ -5,13 +5,15 @@ Runs on Android 12 or newer and 64-bit Windows 10/11.
 ## Architecture
 
 ```
-Android app  --(VLC HTTP, VLC's web port (default 8080), Basic auth)-->  VLC on the PC
+Android app  --(BingeMote PC HTTPS, port 8490, token, relays VLC control)-->  BingeMote PC  --(127.0.0.1 only)-->  VLC
+VLC on the PC  <--(loopback relay, pinned HTTPS)--  Android app's movie stream (phone-held movies)
 Android app  --(BingeMote PC HTTPS, port 8490, token)-->  BingeMote PC (mouse/keyboard)
 Android app  --(UDP broadcast, port 8489)          -->  BingeMote PC discovery
 ```
 
-VLC's own web interface is plain HTTP (its password is sent with each request), so its traffic
-is visible to a device able to observe LAN traffic. The BingeMote PC connection is HTTPS. Use only
+VLC's own web interface listens on this PC only (127.0.0.1) and its password never leaves the PC: the
+phone controls VLC through the BingeMote PC connection (HTTPS with a pinned key). Movies held on the phone
+are served over HTTPS with a key kept in the phone's Android Keystore; the PC pins that key. Use only
 on a trusted private network, and never forward these ports to the internet.
 
 ## The Android app
@@ -61,11 +63,11 @@ release downloads, to tell them apart from the phone app.
   same instant cannot interleave a gesture: relative mouse moves, button down/up, wheel
   for scroll, Ctrl+wheel for zoom, unicode key events for typed text.
 - Firewall: setup (one UAC prompt, run by the installer or by the exe on first run) adds new,
-  uniquely named inbound allow rules with `New-NetFirewallRule`: TCP 8490 and UDP 8489 for
-  Private networks (any device) and for Public networks (this PC's own subnet only,
-  `LocalSubnet4`). When VLC is installed it also adds a rule for `vlc.exe` on Private networks
-  and a rule for `vlc.exe` + TCP + VLC's web port (vlcrc `http-port`, default 8080) on Public
-  networks, subnet only. BingeMote never changes your Windows network type (Private/Public).
+  uniquely named inbound allow rules with `New-NetFirewallRule`: TCP 8490 and UDP 8489, in two
+  variants (one accepts any device on the network, the other only devices on this PC's own
+  subnet, `LocalSubnet4`; Windows applies the one for your network type). When VLC is installed it
+  also adds rules for `vlc.exe`. VLC itself now listens on this PC only (127.0.0.1), so those
+  rules are not used for control. BingeMote never changes your Windows network type.
   Setup never deletes or rewrites a rule it did not create, including rules from older
   versions (an older "BingeMote VLC" rule is left as it is). Every rule it creates is
   recorded in a journal, and uninstall removes only those, and only if each still matches
@@ -98,6 +100,6 @@ Android and PC release separately: `android-vX.Y.Z` (latest) ships
 
 ## Network security
 
-BingeMote requires pairing and accepts private-network addresses only. Several phones can pair with the same PC - each phone pairs once with its own code. The BingeMote PC connection is HTTPS and the token travels inside it. VLC's own web interface is plain HTTP with its password. Use only on a trusted network. Do not forward these ports to the internet.
+BingeMote requires pairing and accepts private-network addresses only. Several phones can pair with the same PC - each phone pairs once with its own code. The BingeMote PC connection is HTTPS and the token travels inside it. VLC's web interface listens on the PC only and is reached through the BingeMote connection. Use only on a trusted network. Do not forward these ports to the internet.
 
 Uninstalling BingeMote removes the program, its start-with-Windows entry, and the firewall rules, listen permission and watchdog task that setup recorded in its journal, each only when it still matches what was recorded. Anything that no longer matches, or that setup did not create (rules or startup entries from older versions), is left in place and noted in the helper log. The plain exe has no uninstaller of its own: if you ran it without the installer, the rules, listen permission and task that setup created stay until the installer's uninstaller runs the same journal-based cleanup.
