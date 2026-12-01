@@ -1,0 +1,204 @@
+using System.Net;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
+using BingeMoteHelper;
+using Xunit;
+
+namespace BingeMoteHelper.Tests;
+
+public class VlcRelayTests
+{
+    [Theory]
+    [InlineData("status.json", "", "")]
+    [InlineData("status.json", "command=pl_pause", "command=pl_pause")]
+    [InlineData("status.json", "command=fullscreen", "command=fullscreen")]
+    [InlineData("status.json", "command=seek&val=%2B10s", "command=seek&val=%2B10s")]
+    [InlineData("status.json", "command=seek&val=120", "command=seek&val=120")]
+    [InlineData("status.json", "command=volume&val=256", "command=volume&val=256")]
+    [InlineData("status.json", "command=subtitle_track&val=-1", "command=subtitle_track&val=-1")]
+    public void AppRequestsPass(string page, string query, string expected)
+    {
+        var c = VlcRelay.Validate(page, query, out _);
+        Assert.NotNull(c);
+        Assert.Equal(expected, c!.Query);
+    }
+
+    [Fact]
+    public void LocalFilePlayPassesAndIsRebuilt()
+    {
+        var uri = "file:///C:/Movies/My%20Film.mkv";
+        var c = VlcRelay.Validate("status.json", "command=in_play&input=" + Uri.EscapeDataString(uri), out _);
+        Assert.NotNull(c);
+        Assert.Equal("command=in_play&input=" + Uri.EscapeDataString(uri), c!.Query);
+    }
+
+    [Theory]
+    [InlineData("status.json", "command=pl_empty")]
+    [InlineData("status.json", "command=in_play&input=http%3A%2F%2Fexample.com%2Fa.mkv")]
+    [InlineData("status.json", "command=in_play&input=file%3A%2F%2F%2FC%3A%2Fa.exe")]
+    [InlineData("status.json", "command=in_play&input=file%3A%2F%2F%2FC%3A%2Fa.mkv&option=%3Asout%3Dx")]
+    [InlineData("status.json", "command=pl_pause&extra=1")]
+    [InlineData("status.json", "command=seek&val=abc")]
+    [InlineData("status.json", "command=seek")]
+    [InlineData("status.json", "command=pl_pause&command=pl_pause")]
+    [InlineData("playlist.json", "")]
+    [InlineData("../status.json", "")]
+    [InlineData("browse.json", "dir=C%3A%5C&uri=file%3A%2F%2F%2FC%3A")]
+    [InlineData("browse.json", "")]
+    [InlineData(null, "")]
+    public void EverythingElseIsRefused(string? page, string query)
+    {
+        Assert.Null(VlcRelay.Validate(page, query, out var why));
+        Assert.False(string.IsNullOrEmpty(why));
+    }
+
+    [Fact]
+    public void BrowsePassesWithOneKey()
+    {
+        Assert.NotNull(VlcRelay.Validate("browse.json", "dir=C%3A%5CMovies", out _));
+        Assert.NotNull(VlcRelay.Validate("browse.json", "uri=file%3A%2F%2F%2FC%3A%2FMovies", out _));
+        Assert.Null(VlcRelay.Validate("browse.json", "uri=smb%3A%2F%2Fhost%2Fshare", out _));
+        Assert.Null(VlcRelay.Validate("browse.json", "dir=%5C%5Cattacker%5Cshare", out _));
+        Assert.Null(VlcRelay.Validate("browse.json", "dir=%2F%2Fattacker%2Fshare", out _));
+        Assert.Null(VlcRelay.Validate("browse.json", "uri=file%3A%2F%2F%2F%5C%5Cattacker%5Cshare", out _));
+        Assert.False(VlcRelay.IsLocalVideoUri("file:///\\\\attacker\\share\\a.mkv"));
+        Assert.Null(VlcRelay.Validate("browse.json", "uri=http%3A%2F%2F127.0.0.1%3A9%2F", out _));
+        Assert.Null(VlcRelay.Validate("browse.json", "dir=http%3A%2F%2F127.0.0.1%3A9%2F", out _));
+    }
+
+    [Theory]
+    [InlineData("https://192.168.1.50:40000/s/abc123/1", true)]
+    [InlineData("https://192.168.1.50:40000/s/abc123/1/sub/2", true)]
+    [InlineData("http://192.168.1.50:40000/s/abc123/1", false)]      // plain http is no longer accepted
+    [InlineData("https://192.168.1.51:40000/s/abc123/1", false)]     // not the phone's own address
+    [InlineData("https://192.168.1.50:80/s/abc123/1", false)]        // low port
+    [InlineData("https://192.168.1.50:40000/s/abc123/1?x=1", false)]
+    [InlineData("https://192.168.1.50:40000/other", false)]
+    [InlineData("https://user@192.168.1.50:40000/s/abc123/1", false)]
+    public void PhoneUrlShape(string url, bool ok)
+    {
+        var u = MediaRelay.CheckPhoneUrl(url, IPAddress.Parse("192.168.1.50"));
+        Assert.Equal(ok, u != null);
+    }
+
+    [Fact]
+    public void PublicAddressIsRefused()
+    {
+        Assert.Null(MediaRelay.CheckPhoneUrl("https://8.8.8.8:40000/s/abc/1", IPAddress.Parse("8.8.8.8")));
+    }
+
+    [Fact]
+    public void PinParsing()
+    {
+        Assert.Null(MediaRelay.ParsePin(null));
+        Assert.Null(MediaRelay.ParsePin("abcd"));
+        Assert.Null(MediaRelay.ParsePin(new string('z', 64)));
+        Assert.NotNull(MediaRelay.ParsePin(new string('a', 64)));
+    }
+
+    // A fake phone: TLS server with a self-signed key serving 256 bytes with Range support.
+    private static (TcpListener l, byte[] pin, X509Certificate2 cert) StartFakePhone(byte[] data)
+    {
+        using var ec = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var req = new CertificateRequest("CN=phone", ec, HashAlgorithmName.SHA256);
+        var cert0 = req.CreateSelfSigned(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1));
+        var cert = new X509Certificate2(cert0.Export(X509ContentType.Pfx));
+        var pin = SHA256.HashData(cert.PublicKey.ExportSubjectPublicKeyInfo());
+        var l = new TcpListener(IPAddress.Loopback, 0); l.Start();
+        _ = Task.Run(async () =>
+        {
+            while (true)
+            {
+                TcpClient c;
+                try { c = await l.AcceptTcpClientAsync(); } catch { return; }
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        using var _c = c;
+                        using var ssl = new SslStream(c.GetStream());
+                        await ssl.AuthenticateAsServerAsync(cert);
+                        var buf = new byte[4096]; var n = await ssl.ReadAsync(buf);
+                        var head = Encoding.ASCII.GetString(buf, 0, n);
+                        var from = 0; var to = data.Length - 1; var status = "200 OK"; string extra = "";
+                        var m = System.Text.RegularExpressions.Regex.Match(head, @"Range: bytes=(\d+)-(\d*)", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+                        if (m.Success)
+                        {
+                            from = int.Parse(m.Groups[1].Value);
+                            if (m.Groups[2].Value.Length > 0) to = int.Parse(m.Groups[2].Value);
+                            status = "206 Partial Content"; extra = $"Content-Range: bytes {from}-{to}/{data.Length}\r\n";
+                        }
+                        var body = data[from..(to + 1)];
+                        await ssl.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: video/mp4\r\nContent-Length: {body.Length}\r\n{extra}Connection: close\r\n\r\n"));
+                        await ssl.WriteAsync(body);
+                        await ssl.FlushAsync();
+                    }
+                    catch { }
+                });
+            }
+        });
+        return (l, pin, cert);
+    }
+
+    private static async Task<(string head, byte[] body)> LocalGet(string url, string? range)
+    {
+        var u = new Uri(url);
+        using var tc = new TcpClient(); await tc.ConnectAsync(IPAddress.Loopback, u.Port);
+        var s = tc.GetStream();
+        await s.WriteAsync(Encoding.ASCII.GetBytes($"GET {u.AbsolutePath} HTTP/1.1\r\nHost: x\r\n" + (range != null ? $"Range: {range}\r\n" : "") + "\r\n"));
+        using var ms = new MemoryStream(); await s.CopyToAsync(ms);
+        var all = ms.ToArray(); var text = Encoding.ASCII.GetString(all);
+        var end = text.IndexOf("\r\n\r\n", StringComparison.Ordinal);
+        return (end < 0 ? text : text[..end], end < 0 ? Array.Empty<byte>() : all[(end + 4)..]);
+    }
+
+    [Fact]
+    public async Task RelayServesThroughThePinnedKeyAndSeeks()
+    {
+        var data = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
+        var (l, pin, cert) = StartFakePhone(data);
+        try
+        {
+            var port = ((IPEndPoint)l.LocalEndpoint).Port;
+            var local = MediaRelay.Register(new Uri($"https://127.0.0.1:{port}/s/tok/1"), pin);
+            Assert.StartsWith("http://127.0.0.1:", local);
+            var full = await LocalGet(local, null);
+            Assert.StartsWith("HTTP/1.1 200", full.head);
+            Assert.Equal(data, full.body);
+            var part = await LocalGet(local, "bytes=100-109");
+            Assert.StartsWith("HTTP/1.1 206", part.head);
+            Assert.Contains("Content-Range: bytes 100-109/256", part.head);
+            Assert.Equal(data[100..110], part.body);
+        }
+        finally { l.Stop(); cert.Dispose(); }
+    }
+
+    [Fact]
+    public async Task WrongKeyGetsNoBytes()
+    {
+        var data = Enumerable.Range(0, 256).Select(i => (byte)i).ToArray();
+        var (l, _, cert) = StartFakePhone(data);
+        try
+        {
+            var port = ((IPEndPoint)l.LocalEndpoint).Port;
+            var wrongPin = SHA256.HashData(Encoding.ASCII.GetBytes("someone else"));
+            var local = MediaRelay.Register(new Uri($"https://127.0.0.1:{port}/s/tok/1"), wrongPin);
+            var r = await LocalGet(local, null);
+            Assert.Empty(r.body);
+            Assert.DoesNotContain("200", r.head.Split("\r\n")[0]);
+        }
+        finally { l.Stop(); cert.Dispose(); }
+    }
+
+    [Fact]
+    public async Task UnknownLocalPathIs404()
+    {
+        var local = MediaRelay.Register(new Uri("https://127.0.0.1:65000/s/tok/1"), new byte[32]);
+        var bad = new Uri(new Uri(local), "/m/" + new string('0', 32)).ToString();
+        var r = await LocalGet(bad, null);
+        Assert.StartsWith("HTTP/1.1 404", r.head);
+    }
+}

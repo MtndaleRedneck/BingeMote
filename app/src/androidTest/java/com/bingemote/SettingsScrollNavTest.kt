@@ -22,9 +22,15 @@ class SettingsScrollNavTest {
     private val device = UiDevice.getInstance(inst)
 
     private fun onScreen(text: String): Boolean {
-        val o = device.findObject(By.text(text)) ?: return false
-        val b = o.visibleBounds
-        return b.top >= 0 && b.bottom <= device.displayHeight && b.height() > 0
+        repeat(3) {
+            try {
+                val o = device.findObject(By.text(text)) ?: return false
+                val b = o.visibleBounds
+                return b.top >= 0 && b.bottom <= device.displayHeight && b.height() > 0
+            } catch (e: androidx.test.uiautomator.StaleObjectException) { /* node recycled mid-read: re-find */ }
+        }
+        // Unreadable after 3 fresh reads is neither on nor off screen: fail, never report "absent" (negative callers).
+        throw AssertionError("node for '$text' stayed stale across 3 fresh reads; on-screen state unknown")
     }
     private fun shot(name: String) =
         device.takeScreenshot(File(ctx.getExternalFilesDir(null), "bm-$name.png"))

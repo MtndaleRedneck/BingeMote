@@ -61,7 +61,7 @@ class StreamServiceRefusalAndroidTest {
         StreamService.testEvents.clear()
         val bound = runBlocking { StreamCoordinator.bind(ctx) }
         try {
-            assertTrue("a normal start in the same process serves", bound.server.baseUrl.startsWith("http://"))
+            assertTrue("a normal start in the same process serves", bound.server.baseUrl.startsWith("https://"))
             assertTrue("the normal instance built its server", StreamService.testEvents.contains("server-built"))
         } finally {
             StreamCoordinator.release(ctx, bound)

@@ -11,12 +11,14 @@ import java.security.SecureRandom
 import java.util.concurrent.Executors
 
 /**
- * Serves the original movie file (no re-encode) to the PC player over plain HTTP.
+ * Serves the original movie file (no re-encode) to the PC over HTTPS (pinned key).
  *
- * URL shape: http://<wifi-ip>:<port>/s/<sessionToken>/<id>[/sub/<n>]
+ * URL shape: https://<wifi-ip>:<port>/s/<sessionToken>/<id>[/sub/<n>]
  *  - Session token is random per serving session and dies with it; the pairing
  *    token is never used here (libVLC can't set custom headers, so the token
  *    rides in the path).
+ *  - In production the server is HTTPS with the phone's own Keystore key; the PC pins that key's hash
+ *    (sent over the already pinned helper channel) and hands VLC a loopback address.
  *  - Range requests get proper 206 + Content-Range so libVLC can seek.
  *  - SAF content URIs are served directly via openFileDescriptor; if a provider
  *    hands back a non-seekable (pipe) descriptor we fall back to copying the file
@@ -35,6 +37,9 @@ class StreamServer(private val context: Context, private val wifiAddr: InetAddre
             }
         }.getOrNull()
     },
+    /** True in production: the server speaks TLS with the phone's own key (see [StreamTls]); the PC pins that key.
+     *  False only for tests that exercise the byte-serving logic over plain sockets. */
+    private val secure: Boolean = true,
 ) {
 
     data class Entry(val uri: Uri, val displayName: String, val subtitles: List<Uri>)
@@ -196,7 +201,7 @@ class StreamServer(private val context: Context, private val wifiAddr: InetAddre
             if (commitGate.compareAndSet(0, 1)) block() else null
     }
 
-    val baseUrl: String get() = "http://${wifiAddr.hostAddress}:${socket?.localPort ?: port}/s/$token"
+    val baseUrl: String get() = "${if (secure) "https" else "http"}://${wifiAddr.hostAddress}:${socket?.localPort ?: port}/s/$token"
 
     private val nextId = java.util.concurrent.atomic.AtomicInteger(0)
 
@@ -209,7 +214,7 @@ class StreamServer(private val context: Context, private val wifiAddr: InetAddre
     fun start() {
         activeTokens.add(token)
         cleanCache(context)
-        val srv = ServerSocket(port, 8, wifiAddr)
+        val srv = if (secure) StreamTls.serverSocketFactory().createServerSocket(port, 8, wifiAddr) else ServerSocket(port, 8, wifiAddr)
         socket = srv
         running = true
         watchdog.scheduleWithFixedDelay({ try {

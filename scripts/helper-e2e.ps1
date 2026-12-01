@@ -5,13 +5,72 @@ $ErrorActionPreference = 'Stop'
 $exe = "helper/out/BingeMote.exe"
 if (-not (Test-Path $exe)) { throw "helper exe missing at $exe" }
 
+# The plaintext baseline leg speaks http; once the one-time secure setup has run the
+# helper serves HTTPS only, and every later call goes over TLS. The identity is the
+# product's self-signed pairing key: on loopback CI checks reachability and auth codes,
+# not certificate trust (the Android side pins the key; that is what the app tests prove).
+$script:Scheme = 'http'
+$script:Port = 8488   # the 1.9.x baseline (plain http); switched to 8490 once the candidate under test is installed
 function Invoke-Helper($path, $body, $token) {
     $headers = @{}
     if ($token) { $headers['X-BingeMote-Token'] = $token }
-    $r = Invoke-WebRequest -Uri "http://127.0.0.1:8488$path" -Method Post -Body $body -Headers $headers -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck
+    $tls = @{}
+    if ($script:Scheme -eq 'https') { $tls['SkipCertificateCheck'] = $true }
+    $r = Invoke-WebRequest -Uri "${script:Scheme}://127.0.0.1:${script:Port}$path" -Method Post -Body $body -Headers $headers -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck @tls
     return @{ code = [int]$r.StatusCode; body = $r.Content }
 }
+# --- Firewall object readback (effective objects, not netsh text) ---------------------------
+$script:BingeRules = @(
+    @{ Name='BingeMote TLS 8490 Private';              Profile='Private'; Proto='TCP'; Port='8490'; Remote='Any' },
+    @{ Name='BingeMote Discovery 8489 Private';        Profile='Private'; Proto='UDP'; Port='8489'; Remote='Any' },
+    @{ Name='BingeMote TLS 8490 Public LocalSubnet';   Profile='Public';  Proto='TCP'; Port='8490'; Remote='LocalSubnet4' },
+    @{ Name='BingeMote Discovery 8489 Public LocalSubnet'; Profile='Public'; Proto='UDP'; Port='8489'; Remote='LocalSubnet4' }
+)
+function Get-RuleObject([string]$name) {
+    $rs = @(Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue)
+    return ,$rs
+}
+function Format-RuleObject($x) {
+    $p = $x | Get-NetFirewallPortFilter; $a = $x | Get-NetFirewallAddressFilter; $ap = $x | Get-NetFirewallApplicationFilter; $sv = $x | Get-NetFirewallServiceFilter
+    return "$($x.DisplayName)|enabled=$($x.Enabled)|$($x.Direction)|$($x.Action)|profile=$($x.Profile)|$($p.Protocol)|lport=$($p.LocalPort -join ',')|rport=$($p.RemotePort -join ',')|remote=$($a.RemoteAddress -join ',')|local=$($a.LocalAddress -join ',')|program=$($ap.Program)|service=$($sv.Service)|edge=$($x.EdgeTraversalPolicy)"
+}
+# Exactly one object per expected name with exactly the expected scope.
+function Assert-BingeRulesExact([string]$when) {
+    foreach ($e in $script:BingeRules) {
+        $rs = Get-RuleObject $e.Name
+        Assert ($rs.Count -eq 1) "${when}: exactly one firewall rule named '$($e.Name)' (found $($rs.Count))"
+        $line = Format-RuleObject $rs[0]
+        Write-Host "readback: $line"
+        $want = "enabled=True|Inbound|Allow|profile=$($e.Profile)|$($e.Proto)|lport=$($e.Port)|rport=Any|remote=$($e.Remote)|local=Any|program=Any|service=Any|edge=Block"
+        Assert ($line.ToLower().Contains(('|' + $want).ToLower())) "${when}: '$($e.Name)' has exactly the expected scope ($want)"
+    }
+}
+# Informational, never deletes: every enabled inbound allow rule that can reach 8489/8490 or is named BingeMote, with its scope.
+function Write-BroaderRuleInventory([string]$when) {
+    Write-Host "== inbound allow rules reaching 8489/8490 or named BingeMote ($when) =="
+    foreach ($x in @(Get-NetFirewallRule -Direction Inbound -Action Allow -Enabled True -ErrorAction SilentlyContinue)) {
+        $p = $x | Get-NetFirewallPortFilter
+        $hit = ($x.DisplayName -like '*BingeMote*') -or (@($p.LocalPort) -contains '8489') -or (@($p.LocalPort) -contains '8490')
+        if ($hit) { Write-Host ("inventory: " + (Format-RuleObject $x)) }
+    }
+}
+function Get-LegacyRuleText { return ((netsh advfirewall firewall show rule name="BingeMote" verbose 2>&1) | Out-String).Trim() }
+function Get-LegacyHttpBlock { return [regex]::Match(((netsh http show urlacl) | Out-String), '(?s)Reserved URL\s*:\s*http://\+:8488/.*?(?=Reserved URL|$)').Value.Trim() }
 function Assert($cond, $msg) { if (-not $cond) { throw "ASSERT FAILED: $msg" } ; Write-Host "ok: $msg" }
+
+# --- Lifecycle helpers: watchdog task state and absence of journaled rules ---
+$script:WdName = 'BingeMote Watchdog (installed)'
+function Get-LegacyWatchdogXml { $o = (schtasks /Query /TN 'BingeMote Watchdog' /XML 2>&1 | Out-String).Trim(); if ($LASTEXITCODE -ne 0) { return '' } ; return $o }
+function Get-ComHresult($err) { $x = $err.Exception; while ($x.InnerException) { $x = $x.InnerException }; return [int]$x.HResult }
+# $null means ONLY "the task does not exist" (HRESULT 0x80070002/0x80070003); any other COM failure is an error, never absence.
+function Get-TaskSddl([string]$name) {
+    $svc = New-Object -ComObject Schedule.Service; $svc.Connect()
+    try { return [string]($svc.GetFolder('\').GetTask($name).GetSecurityDescriptor(4)) }
+    catch { $h = Get-ComHresult $_; if ($h -eq -2147024894 -or $h -eq -2147024893) { return $null }; throw ('task read failed, not absence: HRESULT ' + ('{0:X8}' -f $h) + ' ' + $_.Exception.Message) }
+}
+function Assert-BingeRulesAbsent([string]$when) {
+    foreach ($e in $script:BingeRules) { $rs = Get-RuleObject $e.Name; Assert ($rs.Count -eq 0) "${when}: firewall rule '$($e.Name)' is gone (found $($rs.Count))" }
+}
 
 function Redact-Secrets([string]$text) {
     # Never emit live auth material (pair token, VLC password) into CI logs; the
@@ -23,21 +82,23 @@ function Redact-Secrets([string]$text) {
 function Invoke-HelperGet($path, $token) {
     $headers = @{}
     if ($token) { $headers['X-BingeMote-Token'] = $token }
-    $r = Invoke-WebRequest -Uri "http://127.0.0.1:8488$path" -Method Get -Headers $headers -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck
+    $tls = @{}
+    if ($script:Scheme -eq 'https') { $tls['SkipCertificateCheck'] = $true }
+    $r = Invoke-WebRequest -Uri "${script:Scheme}://127.0.0.1:${script:Port}$path" -Method Get -Headers $headers -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck @tls
     return @{ code = [int]$r.StatusCode; body = $r.Content }
 }
 
 if ($env:BINGEMOTE_SHIPPING_ONLY -ne '1') {
-# --- Part 0: the real upgrade path: install the actual 1.7.12 build (already scoped
+# --- Part 0: the real upgrade path: install the actual 1.9.1 build (already scoped
 # to interactive users), silent-upgrade to this build, pair the instance the installer
 # launches, run the blocked-input notice checks on that installed instance, then
 # uninstall and verify ---
-Write-Host "== real 1.7.12 -> 1.7.13 upgrade =="
+Write-Host "== real 1.9.1 -> this-build upgrade =="
 # Set before any install so the app the installer relaunches inherits the fixed pair
 # code (the pair-code hook exists only in this CI build, never in shipping bytes).
 $env:BINGEMOTE_PAIR_CODE = '4242'
 $old = Get-ChildItem "helper/Output-old/BingeMote-PC-*.exe" | Select-Object -First 1
-if (-not $old) { throw "1.7.12 baseline installer missing in helper/Output-old" }
+if (-not $old) { throw "1.9.1 baseline installer missing in helper/Output-old" }
 New-Item -ItemType Directory -Force helper/e2e-diag | Out-Null
 # Capture Inno's own install log for both legs: a bare exit code (e.g. 5) does
 # not say WHY setup aborted, and the log is the only record of that.
@@ -45,14 +106,14 @@ New-Item -ItemType Directory -Force helper/e2e-diag | Out-Null
 if ($LASTEXITCODE -ne 0) {
     Write-Host "--- install-baseline.log (tail) ---"
     if (Test-Path helper/e2e-diag/install-baseline.log) { Get-Content helper/e2e-diag/install-baseline.log -Tail 80 }
-    throw "1.7.12 baseline install failed with exit $LASTEXITCODE"
+    throw "1.9.1 baseline install failed with exit $LASTEXITCODE"
 }
 $acl = (netsh http show urlacl) | Out-String
 $aclBlock = [regex]::Match($acl, '(?s)Reserved URL\s*:\s*http://\+:8488/.*?(?=Reserved URL|$)').Value
-if (-not $aclBlock) { throw "1.7.12 did not add its listen permission" }
-if ($aclBlock -match 'Everyone|S-1-1-0') { throw "1.7.12 baseline grants Everyone (expected interactive-users): $aclBlock" }
-if ($aclBlock -notmatch 'S-1-5-4|INTERACTIVE') { throw "1.7.12 baseline not scoped to interactive users: $aclBlock" }
-Write-Host "ok: 1.7.12 baseline installed with the interactive-users grant"
+if (-not $aclBlock) { throw "1.9.1 did not add its listen permission" }
+if ($aclBlock -match 'Everyone|S-1-1-0') { throw "1.9.1 baseline grants Everyone (expected interactive-users): $aclBlock" }
+if ($aclBlock -notmatch 'S-1-5-4|INTERACTIVE') { throw "1.9.1 baseline not scoped to interactive users: $aclBlock" }
+Write-Host "ok: 1.9.1 baseline installed with the interactive-users grant"
 
 # The silent postinstall relaunch is NOWAIT, so the baseline app is still cold-starting
 # (single-file unpack, WinForms init, listener) when this script continues. Inno's
@@ -74,6 +135,21 @@ foreach ($i in 1..60) {
 }
 if (-not $baselineUp) { throw "baseline helper did not answer /ping with 401 on 8488 after install" }
 Write-Host "ok: baseline helper fully up (authenticated /ping surface) before the upgrade"
+# Legacy state exactly as the 1.9.1 baseline left it: the candidate must leave all of it byte-identical.
+$script:LegacyRuleBefore = Get-LegacyRuleText
+$script:LegacyHttpBefore = Get-LegacyHttpBlock
+Assert ($script:LegacyHttpBefore -ne '') "baseline http://+:8488/ reservation recorded before upgrade"
+Assert ($script:LegacyRuleBefore -match 'BingeMote') "baseline 'BingeMote' firewall rule(s) recorded before upgrade"
+Write-Host "-- legacy rule snapshot --"; Write-Host $script:LegacyRuleBefore
+Write-Host "-- legacy http reservation snapshot --"; Write-Host $script:LegacyHttpBefore
+# Legacy fixed-name watchdog task: whatever the baseline left, or a harness fixture if it left none. The candidate must neither read-modify nor delete it.
+$script:LegacyWdBefore = Get-LegacyWatchdogXml
+if ($script:LegacyWdBefore -eq '') {
+    schtasks /Create /TN 'BingeMote Watchdog' /TR 'cmd.exe /c exit 0' /SC MINUTE /MO 5 | Out-Host
+    $script:LegacyWdBefore = Get-LegacyWatchdogXml
+    Write-Host "legacy watchdog task: baseline left none, harness fixture created"
+}
+Assert ($script:LegacyWdBefore -ne '') "legacy 'BingeMote Watchdog' task recorded before upgrade"
 
 $setup = Get-ChildItem "helper/Output/BingeMote-PC-*.exe" | Select-Object -First 1
 if (-not $setup) { throw "installer exe missing in helper/Output" }
@@ -83,25 +159,129 @@ if ($LASTEXITCODE -ne 0) {
     if (Test-Path helper/e2e-diag/install-upgrade.log) { Get-Content helper/e2e-diag/install-upgrade.log -Tail 80 }
     throw "silent upgrade failed with exit $LASTEXITCODE"
 }
-$rule = netsh advfirewall firewall show rule name="BingeMote"
-if (-not ($rule | Select-String 'BingeMote')) { throw "upgrade did not keep the BingeMote firewall rule" }
+# Legacy objects untouched by the upgrade (no delete-first, no blind deletes, no re-add).
+Assert ((Get-LegacyRuleText) -ceq $script:LegacyRuleBefore) "upgrade left the legacy 'BingeMote' firewall rule(s) byte-identical (name-based readback)"
+Assert ((Get-LegacyHttpBlock) -ceq $script:LegacyHttpBefore) "upgrade left the legacy http://+:8488/ reservation byte-identical"
+Assert-BingeRulesExact 'after upgrade'
+# Explicit unique Name keys, and the documented create-only contract observed on this runner: creating under an existing Name must error and change nothing.
+foreach ($e in $script:BingeRules) {
+    $o = Get-RuleObject $e.Name
+    Assert ($o.Count -eq 1 -and $o[0].Name -cmatch '^BingeMote-[0-9a-f]{32}$') "rule '$($e.Name)' carries a unique key Name (BingeMote-<32 hex>), not its DisplayName"
+}
+$keyProbe = (Get-RuleObject $script:BingeRules[0].Name)[0].Name
+$dupErr = $null
+$dupType = $null
+try { New-NetFirewallRule -Name $keyProbe -DisplayName 'bm-dup-probe-never-created' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 59999 -ErrorAction Stop | Out-Null }
+catch { $dupErr = $_.Exception.Message; $dupType = $_.Exception.GetType().FullName; Write-Host "same-Name create error: type=$dupType id=$($_.FullyQualifiedErrorId) message=$dupErr" }
+if ($null -eq $dupErr) {
+    # Unexpected success: capture the actual identities and fail; nothing is cleaned up.
+    $fx = @(Get-NetFirewallRule -DisplayName 'bm-dup-probe-never-created' -ErrorAction SilentlyContinue | ForEach-Object { 'Name=' + $_.Name })
+    Write-Host ("UNEXPECTED SUCCESS of same-Name create; harness-named rules: " + ($fx -join ',') + "; existing key rule now: " + ((Get-NetFirewallRule -Name $keyProbe -ErrorAction SilentlyContinue | ForEach-Object { $_.DisplayName }) -join ','))
+    # No cleanup on purpose: the existing key rule may have been rewritten, so nothing is removed or repaired here (disposable runner); the job fails with the identities above.
+    throw "ASSERT FAILED: New-NetFirewallRule under an existing Name unexpectedly succeeded (create-only contract not observed); no cleanup attempted"
+}
+Assert ($dupType -match 'CimException' -and $dupErr -match 'already exists') "same-Name create failed with the already-exists error (type=$dupType): $dupErr"
+Assert ((Get-RuleObject 'bm-dup-probe-never-created').Count -eq 0) "the failed same-Name create left no new rule"
+Assert-BingeRulesExact 'after same-Name create attempt (unchanged)'
+Assert ((Get-LegacyWatchdogXml) -ceq $script:LegacyWdBefore) "upgrade left the legacy 'BingeMote Watchdog' task definition identical"
+# Product watchdog (installer step --install-watchdog). On a hosted runner the install session may not be a signed-in user session, so either outcome is recorded and only the two valid ones pass.
+$wdLogPath = Join-Path $env:LOCALAPPDATA 'BingeMote\helper.log'
+$wdLog = if (Test-Path $wdLogPath) { Get-Content $wdLogPath -Raw } else { '' }
+$wdSddl = Get-TaskSddl $script:WdName
+Write-Host '-- helper.log watchdog / scheduled task lines --'; ($wdLog -split "`n" | Where-Object { $_ -match 'watchdog|scheduled task' }) | ForEach-Object { Write-Host ("wdlog: " + $_.TrimEnd()) }
+if ($wdSddl) {
+    Write-Host "watchdog product state: REGISTERED sddl=$wdSddl"
+    Assert ($wdLog.Contains('watchdog registered for the installing user')) "log says the watchdog was registered"
+    # Parse the descriptor instead of matching SDDL text: SDDL renders well-known account SIDs as aliases (the built-in Administrator account's SID prints as "LA"), so a text match on "S-1-5-21-" is not a SID check.
+    $wdMe = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $wdRsd = New-Object Security.AccessControl.RawSecurityDescriptor($wdSddl)
+    $wdAcl = @($wdRsd.DiscretionaryAcl | ForEach-Object { [pscustomobject]@{ Type = [string]$_.AceType; Sid = $_.SecurityIdentifier.Value; Mask = [int]$_.AccessMask } })
+    Write-Host ("watchdog task ACEs: " + (($wdAcl | ForEach-Object { $_.Type + ':' + $_.Sid + ':0x' + ('{0:X}' -f $_.Mask) }) -join ' ; ') + " ; elevated account SID=" + $wdMe)
+    Assert ($wdAcl.Count -eq 3 -and @($wdAcl | Where-Object { $_.Type -eq 'AccessAllowed' }).Count -eq 3) "task DACL has exactly three allow ACEs"
+    Assert (@($wdAcl | Where-Object { $_.Mask -eq 0x1f01ff -and ($_.Sid -eq 'S-1-5-18' -or $_.Sid -eq 'S-1-5-32-544') }).Count -eq 2) "task DACL has exactly SYSTEM and Administrators full control"
+    Assert (@($wdAcl | Where-Object { $_.Mask -eq 0x120089 -and $_.Sid -eq $wdMe }).Count -eq 1) "task DACL has exactly one other ACE: read-only for the target user SID (the elevated account)"
+    $script:WdState = 'REGISTERED'
+} else {
+    Write-Host "watchdog product state: NOT REGISTERED"
+    Assert ($wdLog -match 'watchdog not registered: ') "log gives the exact reason the watchdog was not registered"
+    $script:WdState = 'SKIPPED'
+    Write-Host ("watchdog skip reason line: " + (($wdLog -split "`n" | Where-Object { $_ -match 'watchdog not registered: ' } | Select-Object -Last 1)))
+}
+# Idempotence: a second elevated --install-watchdog changes nothing and creates no second task.
+$wd2 = Start-Process (Join-Path $env:LOCALAPPDATA 'Programs\BingeMote\BingeMote.exe') -ArgumentList '--install-watchdog' -Wait -PassThru
+Write-Host "second --install-watchdog exit: $($wd2.ExitCode)"
+if ($script:WdState -eq 'REGISTERED') { Assert ($wd2.ExitCode -eq 0 -and (Get-TaskSddl $script:WdName) -ceq $wdSddl) "second --install-watchdog exits 0 and leaves the task DACL unchanged" }
+else { Assert ($wd2.ExitCode -eq 5 -and -not (Get-TaskSddl $script:WdName)) "second --install-watchdog skips again (exit 5) and creates nothing" }
+Write-BroaderRuleInventory 'after upgrade'
+# Diagnostics only, on any post-upgrade setup assert failure: the product elevated
+# step's own account of its reservation decision (helper.log, captured BEFORE the
+# re-run appends to it), a fresh elevated re-run's exit code with its appended log
+# tail, and the live netsh state. Nothing is provisioned, repaired or deleted for
+# the success path; the re-run below happens only after a failure is already
+# determined, and the throw still follows.
+function Write-SetupDiagnostics([string]$why) {
+    Write-Host "== setup diagnostics ($why) =="
+    $diagLog = Join-Path $env:LOCALAPPDATA 'BingeMote\helper.log'
+    if (Test-Path $diagLog) { Write-Host "-- helper.log tail (original run) --"; Get-Content $diagLog -Tail 40 | ForEach-Object { Redact-Secrets $_ } } else { Write-Host "no helper.log" }
+    $prov = Start-Process (Join-Path $env:LOCALAPPDATA 'Programs\BingeMote\BingeMote.exe') -ArgumentList '--install-firewall' -Wait -PassThru
+    Write-Host "diagnostic --install-firewall exit: $($prov.ExitCode)"
+    if (Test-Path $diagLog) { Write-Host "-- helper.log tail (after diagnostic re-run) --"; Get-Content $diagLog -Tail 15 | ForEach-Object { Redact-Secrets $_ } }
+    Write-Host "-- netsh http show urlacl --"; netsh http show urlacl
+    Write-Host "-- netsh http show sslcert --"; netsh http show sslcert
+    # Failure-only repro of the exact product add, gated to the absent-reservation case:
+    # captures netsh's own error text that the product's Run() discards. Runs AFTER the
+    # state dumps above so pre-repro state is on record. Cleanup deletes ONLY a
+    # reservation this repro just created itself (previously absent) whose readback is
+    # exactly the expected interactive-users grant - never an unconditional delete,
+    # never a foreign or pre-existing entry, and the original failure still propagates.
+    if ($why -eq 'https reservation missing') {
+        Write-Host "-- diagnostic netsh add urlacl repro (exact product command) --"
+        $reproOut = netsh http add urlacl url=https://+:8490/ 'sddl=D:(A;;GX;;;S-1-5-4)' 2>&1 | Out-String
+        $reproExit = $LASTEXITCODE
+        Write-Host "netsh add exit: $reproExit"
+        Write-Host $reproOut
+        if ($reproExit -eq 0) {
+            $after = (netsh http show urlacl) | Out-String
+            $afterBlock = [regex]::Match($after, '(?s)Reserved URL\s*:\s*https://\+:8490/.*?(?=Reserved URL|$)').Value
+            if ($afterBlock -and $afterBlock -match 'S-1-5-4|INTERACTIVE' -and $afterBlock -notmatch 'Everyone|S-1-1-0') {
+                Write-Host "repro created the previously-absent reservation with the exact expected grant; removing it to restore pre-repro state"
+                netsh http delete urlacl url=https://+:8490/ | Out-Host
+            } else {
+                Write-Host "repro exit 0 but readback is not the exact expected grant; leaving state untouched"
+            }
+        }
+    }
+}
+
+# Install-time secure setup (installer [Run] --install-firewall) must leave the upgraded
+# helper fully provisioned on its own: the HTTPS reservation with the interactive-users
+# scope, the TLS port binding, and a live authenticated HTTPS surface from the instance
+# the installer relaunched. The harness observes all of it and repairs NOTHING on the
+# success path: a broken install-time path is a product regression to catch, not fix quietly.
 $acl = (netsh http show urlacl) | Out-String
 # The grant lives on the SDDL/User lines under the Reserved URL line; match the whole block.
-$aclBlock = [regex]::Match($acl, '(?s)Reserved URL\s*:\s*http://\+:8488/.*?(?=Reserved URL|$)').Value
-if (-not $aclBlock) { throw "upgrade did not add the listen permission" }
-if ($aclBlock -match 'Everyone|S-1-1-0') { throw "listen permission still grants Everyone after the real upgrade: $aclBlock" }
-if ($aclBlock -notmatch 'S-1-5-4|INTERACTIVE') { throw "listen permission not scoped to interactive users after the real upgrade: $aclBlock" }
-Write-Host "ok: real upgrade kept the interactive-users grant"
-
+$aclBlock = [regex]::Match($acl, '(?s)Reserved URL\s*:\s*https://\+:8490/.*?(?=Reserved URL|$)').Value
+if (-not $aclBlock) { Write-SetupDiagnostics 'https reservation missing'; throw "upgrade did not provision the HTTPS listen permission" }
+if ($aclBlock -match 'Everyone|S-1-1-0') { Write-SetupDiagnostics 'https reservation grants Everyone'; throw "listen permission grants Everyone after the real upgrade: $aclBlock" }
+if ($aclBlock -notmatch 'S-1-5-4|INTERACTIVE') { Write-SetupDiagnostics 'https reservation scope unexpected'; throw "listen permission not scoped to interactive users after the real upgrade: $aclBlock" }
+$bindings = (netsh http show sslcert) | Out-String
+if ($bindings -notmatch '0\.0\.0\.0:8490') { Write-SetupDiagnostics 'tls binding missing'; throw "upgrade did not provision the TLS port binding" }
+Write-Host "ok: real upgrade provisioned the HTTPS interactive-users grant and TLS binding on 8490"
+$script:Scheme = 'https'
+$script:Port = 8490
 # Pair the instance the installer relaunched, under the retained installer-created state.
 $up = $false
-foreach ($i in 1..40) {
+foreach ($i in 1..60) {
     try {
-        $c = New-Object Net.Sockets.TcpClient
-        $c.Connect('127.0.0.1', 8488); $c.Close(); $up = $true; break
-    } catch { Start-Sleep -Milliseconds 500 }
+        $probe = Invoke-Helper '/ping' '{}' $null
+        if ($probe.code -eq 401) { $up = $true; break }
+    } catch { }
+    Start-Sleep -Milliseconds 500
 }
-if (-not $up) { throw "installer-launched helper did not start listening on 8488" }
+if (-not $up) {
+    Write-SetupDiagnostics 'readiness wait exhausted'
+    throw "installer-launched helper did not answer HTTPS /ping with 401 on 8490 after install-time secure setup"
+}
 $r = Invoke-Helper '/ping' '{}' $null
 Assert ($r.code -eq 401) "installed instance: ping without token is 401"
 $r = Invoke-Helper '/pair' '{"code":"0000"}' $null
@@ -164,14 +344,28 @@ Get-Process BingeMote -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Seconds 2
 
 $unins = Join-Path $env:LOCALAPPDATA 'Programs\BingeMote\unins000.exe'
-$uninstall = Start-Process $unins -ArgumentList '/VERYSILENT', '/NORESTART' -PassThru
+$uninstall = Start-Process $unins -ArgumentList '/VERYSILENT', '/NORESTART', "/LOG=$PWD\helper\e2e-diag\uninstall-candidate.log" -PassThru
 if (-not $uninstall.WaitForExit(60000)) { Stop-Process -Id $uninstall.Id -Force; throw 'Uninstall exceeded60seconds' }
 Start-Sleep -Seconds 3
-try { $rule = netsh advfirewall firewall show rule name="BingeMote" 2>$null | Out-String } catch { $rule = '' }
-if ($rule -match 'BingeMote') { throw "uninstaller left the firewall rule behind" }
+# Inherited blind actions from the 1.9.1 install must be shadowed (Inno runs only the newest entry per RunOnceId).
+$ulog = Get-Content helper/e2e-diag/uninstall-candidate.log -Raw
+Assert ($ulog -match 'Skipping RunOnceId "delrule"') "uninstall log: inherited 'delrule' entry was skipped (newest same-id entry won)"
+Assert ($ulog -match 'Skipping RunOnceId "delacl"') "uninstall log: inherited 'delacl' entry was skipped (newest same-id entry won)"
+Assert ((Get-LegacyRuleText) -ceq $script:LegacyRuleBefore) "uninstall left the legacy 'BingeMote' firewall rule(s) byte-identical (not deleted by name)"
+Assert ((Get-LegacyHttpBlock) -ceq $script:LegacyHttpBefore) "uninstall left the legacy http://+:8488/ reservation byte-identical (not deleted)"
 try { $acl = netsh http show urlacl 2>$null | Out-String } catch { $acl = '' }
-if ($acl -match ':8488/') { throw "uninstaller left the listen permission behind" }
-Write-Host "ok: uninstaller removed the firewall rule and listen permission"
+if ($acl -match ':8490/') { throw "uninstaller left the 8490 listen permission behind" }
+try { $leftBindings = netsh http show sslcert 2>$null | Out-String } catch { $leftBindings = '' }
+if ($leftBindings -match ':8490') { throw "uninstaller left the 8490 TLS port bindings behind" }
+# The four new rules were created by this build's own install run (journaled), so uninstall removes them; the legacy rule stays.
+Assert-BingeRulesAbsent 'after uninstall (journaled rules removed)'
+Assert ((Get-LegacyWatchdogXml) -ceq $script:LegacyWdBefore) "uninstall left the legacy 'BingeMote Watchdog' task definition identical (inherited delwatchdog skipped)"
+Write-Host ("uninstall log: delwatchdog skip line present = " + [bool]($ulog -match 'Skipping RunOnceId "delwatchdog"') + " (informational: depends on the baseline installer having carried that entry)")
+if ($script:WdState -eq 'REGISTERED') { Assert (-not (Get-TaskSddl $script:WdName)) "uninstall removed the journaled product watchdog task (state was REGISTERED)" }
+else { Assert (-not (Get-TaskSddl $script:WdName)) "no product watchdog task exists after uninstall (state was $($script:WdState); nothing was registered, so nothing was removed: this is NOT a removal proof)" }
+Write-Host "legacy watchdog task survived install, upgrade and uninstall untouched; the harness now removes ITS OWN fixture/baseline task so later phases are deterministic (the product never does)"
+schtasks /Delete /TN 'BingeMote Watchdog' /F | Out-Host
+Write-Host "ok: uninstaller removed the 8490 listen permission, TLS port bindings and journaled rules; legacy objects left in place; product watchdog state was $($script:WdState) (removal is proven only when REGISTERED)"
 # The installed-instance pairing above survives the uninstall (config.json is user data);
 # clear it so the standalone runtime tests below pair fresh and see Phone 1.
 Remove-Item (Join-Path $env:LOCALAPPDATA 'BingeMote\config.json') -Force -ErrorAction SilentlyContinue
@@ -188,17 +382,196 @@ Write-Host "== install-firewall =="
 $fw = Start-Process $exe -ArgumentList '--install-firewall' -Wait -PassThru
 $fwExit = $fw.ExitCode
 Write-Host "install-firewall exit code: $fwExit"
-netsh advfirewall firewall show rule name="BingeMote"
 $aclOut = netsh http show urlacl
-$aclOut | Select-String '8488'
+$aclOut | Select-String '8490'
 if ($fwExit -ne 0) { throw "install-firewall failed with exit $fwExit" }
-if (-not ($aclOut | Select-String ':8488/')) { throw "URL ACL for port 8488 missing after setup" }
+if (-not ($aclOut | Select-String ':8490/')) { throw "URL ACL for port 8490 missing after setup" }
 $aclText2 = ($aclOut | Out-String)
-$aclBlock2 = [regex]::Match($aclText2, '(?s)Reserved URL\s*:\s*http://\+:8488/.*?(?=Reserved URL|$)').Value
+# The elevated step reserves the HTTPS URL on 8490 only; it never touches an http:// reservation.
+$aclBlock2 = [regex]::Match($aclText2, '(?s)Reserved URL\s*:\s*https://\+:8490/.*?(?=Reserved URL|$)').Value
+if (-not $aclBlock2) { throw "helper setup did not add the HTTPS listen permission" }
 if ($aclBlock2 -match 'Everyone|S-1-1-0') { throw "helper setup still grants Everyone: $aclBlock2" }
 if ($aclBlock2 -notmatch 'S-1-5-4|INTERACTIVE') { throw "helper setup did not scope the listen permission to interactive users: $aclBlock2" }
+$script:Scheme = 'https'
+Assert-BingeRulesExact 'after install-firewall'
+Write-BroaderRuleInventory 'after install-firewall'
+# Idempotent re-run: still exactly one object per name.
+$fw2 = Start-Process $exe -ArgumentList '--install-firewall' -Wait -PassThru
+Assert ($fw2.ExitCode -eq 0) "second install-firewall run exits 0"
+Assert-BingeRulesExact 'after second install-firewall'
+# --- VLC rule branch, exercised explicitly (this job installs the pinned VLC before this script; absence is a failure here, never a skip) ---
+$vlcExe = @("$env:ProgramFiles\VideoLAN\VLC\vlc.exe", "${env:ProgramFiles(x86)}\VideoLAN\VLC\vlc.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+Assert ($null -ne $vlcExe) "VLC is installed on this runner, so the VLC firewall-rule branch runs (not skipped)"
+$vlcPrivName = 'BingeMote VLC Private'; $vlcPubName = 'BingeMote VLC Public LocalSubnet'
+foreach ($n in @($vlcPrivName, $vlcPubName)) {
+    $o = Get-RuleObject $n
+    Assert ($o.Count -eq 1 -and $o[0].Enabled.ToString() -eq 'True') "VLC rule '$n' exists once and enabled after setup"
+    Write-Host ("readback: " + (Format-RuleObject $o[0]))
+    $prog = ($o[0] | Get-NetFirewallApplicationFilter).Program
+    Assert ($prog -ieq $vlcExe) "VLC rule '$n' is scoped to vlc.exe ($prog)"
+}
+Assert (((Get-RuleObject $vlcPrivName)[0].Profile.ToString()) -match 'Private') "VLC Private rule is for the Private profile"
+Assert (((Get-RuleObject $vlcPubName)[0].Profile.ToString()) -match 'Public') "VLC Public rule is for the Public profile"
+$noticeFile = Join-Path $env:ProgramData 'BingeMote\vlc-rules-incomplete.txt'
+Assert (-not (Test-Path $noticeFile)) "no VLC-incomplete notice after a clean setup"
+# Fail-closed on a same-named rule with the wrong state: the harness disables its own fixture; setup must refuse and not repair it.
+$pubTcp = $script:BingeRules[2].Name
+Disable-NetFirewallRule -DisplayName $pubTcp
+$diagLog = Join-Path $env:LOCALAPPDATA 'BingeMote\helper.log'
+$logBefore = if (Test-Path $diagLog) { (Get-Content $diagLog -Raw).Length } else { 0 }
+$fw3 = Start-Process $exe -ArgumentList '--install-firewall' -Wait -PassThru
+Assert ($fw3.ExitCode -ne 0) "install-firewall refuses a same-named rule that is not exactly as expected (exit $($fw3.ExitCode))"
+$newLog = (Get-Content $diagLog -Raw).Substring($logBefore)
+Assert ($newLog.Contains("rule '$pubTcp' is Mismatch")) "the refusal is the exact named-rule Mismatch for '$pubTcp', not an unrelated failure"
+Assert ((Get-RuleObject $pubTcp)[0].Enabled.ToString() -eq 'False') "refused setup left the disabled same-named rule untouched"
+foreach ($e in $script:BingeRules) { if ($e.Name -ne $pubTcp) { $o = Get-RuleObject $e.Name; Assert ($o.Count -eq 1 -and $o[0].Enabled.ToString() -eq 'True') "unaffected rule '$($e.Name)' still exactly one and enabled" } }
+Enable-NetFirewallRule -DisplayName $pubTcp
+Assert-BingeRulesExact 'after harness restored its own fixture'
 
-# --- Part 2: run the helper and drive its HTTP API over loopback ---
+# --- Standard-user readability of SetupIsCurrent's reads (fixture hook only; ONE execution path, not every branch) ---
+# Verdicts: READABLE-CURRENT | UNREADABLE | NOT-CURRENT | UNSUPPORTED | UNVERIFIED. Only READABLE-CURRENT is product proof; anything else
+# fails the job at the very end of this script. The password lives only in memory (SecureString/PSCredential): never written, echoed or uploaded.
+Write-Host "== standard-user SetupIsCurrent read (fixture hook --setup-status) =="
+$script:StdVerdict = 'UNVERIFIED'
+$script:StdDetail = 'stage did not complete'
+$stdName = 'bmstd' + (Get-Random -Minimum 10000 -Maximum 99999)
+$stdDir = Join-Path $env:SystemDrive 'bmstd'
+$ctlFile = Join-Path $env:TEMP 'bm-status-admin.txt'
+$stdProc = $null
+try {
+    $plain = (-join ((48..57 + 65..90 + 97..122) | Get-Random -Count 24 | ForEach-Object { [char]$_ })) + 'aA1!'
+    $sec = ConvertTo-SecureString $plain -AsPlainText -Force
+    $plain = $null
+    New-LocalUser -Name $stdName -Password $sec -PasswordNeverExpires -AccountNeverExpires -UserMayNotChangePassword -ErrorAction Stop | Out-Null
+    $usersMembers = @(Get-LocalGroupMember -SID 'S-1-5-32-545' | ForEach-Object { [string]$_.Name })
+    if (@($usersMembers | Where-Object { $_ -like "*\${stdName}" }).Count -eq 0) { Add-LocalGroupMember -SID 'S-1-5-32-545' -Member $stdName -ErrorAction Stop }
+    $usersMembers = @(Get-LocalGroupMember -SID 'S-1-5-32-545' | ForEach-Object { [string]$_.Name })
+    Assert (@($usersMembers | Where-Object { $_ -like "*\${stdName}" }).Count -eq 1) "disposable account is a member of Users"
+    $adminMembers = @(Get-LocalGroupMember -SID 'S-1-5-32-544' | ForEach-Object { [string]$_.Name })
+    Assert (@($adminMembers | Where-Object { $_ -like "*\${stdName}" }).Count -eq 0) "disposable account is not a member of Administrators"
+    New-Item -ItemType Directory -Force -Path $stdDir | Out-Null
+    icacls $stdDir /grant "${stdName}:(OI)(CI)M" | Out-Null
+    Copy-Item (Resolve-Path $exe).Path (Join-Path $stdDir 'BingeMote.exe') -Force
+    # DACL fixture (NOT the product task): the same SDDL shape and registration flags the product uses, registered by this elevated harness for the disposable standard user's SID
+    # under a harness-only name. The product's own SDDL builder is pinned to this exact string by a unit test. The standard user then tries to change it (below).
+    $script:DaclVerdict = 'UNVERIFIED'
+    $stdSid = (Get-LocalUser -Name $stdName).SID.Value
+    $fixXml = @'
+<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+  <Principals><Principal id="Author"><UserId>SIDPLACEHOLDER</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+  <Triggers><TimeTrigger><StartBoundary>2099-01-01T00:00:00</StartBoundary></TimeTrigger></Triggers>
+  <Actions Context="Author"><Exec><Command>cmd.exe</Command><Arguments>/c exit 0</Arguments></Exec></Actions>
+</Task>
+'@
+    $fixXml = $fixXml.Replace('SIDPLACEHOLDER', $stdSid)
+    Set-Content -Path (Join-Path $stdDir 'fixture.xml') -Value $fixXml -Encoding Unicode
+    $fixSddl = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;$stdSid)"
+    $svcA = New-Object -ComObject Schedule.Service; $svcA.Connect(); $fldA = $svcA.GetFolder('\')
+    $fldA.RegisterTask('bm-dacl-fixture', $fixXml, 2, $null, $null, 3, $fixSddl) | Out-Null
+    $fixBeforeSddl = [string]($fldA.GetTask('bm-dacl-fixture').GetSecurityDescriptor(4))
+    # Positive control for the SAME probe operations: an administrator performs disable, update, create-or-update and delete on a separate control task with the same SDDL.
+    # If these fail for a reason other than rights (bad XML, API shape), the standard-user denials above would prove nothing.
+    $fldA.RegisterTask('bm-dacl-control', $fixXml, 2, $null, $null, 3, $fixSddl) | Out-Null
+    $ctrlTask = $fldA.GetTask('bm-dacl-control')
+    $ctrlTask.Enabled = $false
+    $fldA.RegisterTask('bm-dacl-control', $fixXml, 4, $null, $null, 3, $null) | Out-Null
+    $fldA.RegisterTask('bm-dacl-control', $fixXml, 6, $null, $null, 3, $null) | Out-Null
+    $fldA.DeleteTask('bm-dacl-control', 0)
+    Assert ($true) "admin positive control: the same disable/update/create-or-update/delete operations succeed for an administrator on a control task"
+    Write-Host "dacl fixture registered; sddl=$fixBeforeSddl"
+    # admin control: the same hook in the elevated fixture context, so the standard-user result is compared with real state at this point
+    Remove-Item $ctlFile -Force -ErrorAction SilentlyContinue
+    $ctl = Start-Process (Resolve-Path $exe).Path -ArgumentList '--setup-status', $ctlFile -Wait -PassThru
+    $ctlLines = if (Test-Path $ctlFile) { @(Get-Content $ctlFile) } else { @() }
+    Write-Host "-- admin control status (exit $($ctl.ExitCode)) --"; $ctlLines | ForEach-Object { Write-Host "admin: $_" }
+    $child = @'
+$o = 'C:\bmstd\child-result.txt'
+function W($s) { Add-Content -Path $o -Value $s }
+function Dt($e) { $x = $e.Exception; while ($x.InnerException) { $x = $x.InnerException }; return ($x.GetType().FullName + '|0x' + ('{0:X8}' -f [int]$x.HResult) + '|' + (($x.Message -replace '[\r\n]+', ' ').Trim())) }
+$id = [Security.Principal.WindowsIdentity]::GetCurrent()
+W ('identity|' + $id.Name)
+W ('isAdminRole|' + ([Security.Principal.WindowsPrincipal]::new($id)).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))
+W ('hasAdminSid|' + (@($id.Groups | Where-Object { $_.Value -eq 'S-1-5-32-544' }).Count -gt 0))
+W ('whoamiGroups|' + ((whoami /groups /fo csv /nh) -join ';'))
+$p = Start-Process 'C:\bmstd\BingeMote.exe' -ArgumentList '--setup-status', 'C:\bmstd\status-std.txt' -PassThru
+if ($p.WaitForExit(60000)) { W ('hookExit|' + $p.ExitCode) } else { try { $p.Kill() } catch { } ; W 'hookTimeout|True' }
+W ('daclIdentity|' + $id.Name)
+$svc = New-Object -ComObject Schedule.Service; $svc.Connect(); $fld = $svc.GetFolder('\')
+$t = $null
+try { $t = $fld.GetTask('bm-dacl-fixture'); W 'daclRead|ok' } catch { W 'daclRead|denied' }
+try { $x = [string]$t.GetSecurityDescriptor(4); W ('daclReadSd|' + [bool]$x) } catch { W 'daclReadSd|denied' }
+function Get-BmHresult($e) { $x = $e.Exception; while ($x.InnerException) { $x = $x.InnerException }; return [int]$x.HResult }
+W 'probesBegin|True'
+try { $fxml = Get-Content 'C:\bmstd\fixture.xml' -Raw -ErrorAction Stop; W ('daclFixtureXml|ok|' + $fxml.Length) } catch { W ('daclFixtureXml|' + (Dt $_)); $fxml = '' }
+if ($null -eq $t) { W 'daclNoHandle|True' } else { try { $t.Enabled = $false; W 'daclDisable|ALLOWED' } catch { W ('daclDisable|hr' + (Get-BmHresult $_)); W ('daclDetail|disable|' + (Dt $_)) } }
+try { $fld.RegisterTask('bm-dacl-fixture', $fxml, 4, $null, $null, 3, $null) | Out-Null; W 'daclUpdate|ALLOWED' } catch { W ('daclUpdate|hr' + (Get-BmHresult $_)); W ('daclDetail|update|' + (Dt $_)) }
+try { $fld.RegisterTask('bm-dacl-fixture', $fxml, 6, $null, $null, 3, $null) | Out-Null; W 'daclCreateOrUpdate|ALLOWED' } catch { W ('daclCreateOrUpdate|hr' + (Get-BmHresult $_)); W ('daclDetail|createOrUpdate|' + (Dt $_)) }
+try { $fld.DeleteTask('bm-dacl-fixture', 0); W 'daclDelete|ALLOWED' } catch { W ('daclDelete|hr' + (Get-BmHresult $_)); W ('daclDetail|delete|' + (Dt $_)) }
+$so = (schtasks /Delete /TN 'bm-dacl-fixture' /F 2>&1 | Out-String)
+W ('daclSchtasksDelete|exit' + $LASTEXITCODE + '|accessDeniedText=' + ($so -match 'Access is denied'))
+W 'DONE'
+'@
+    Set-Content -Path (Join-Path $stdDir 'child.ps1') -Value $child -Encoding UTF8
+    $ctoks = $null; $cerrs = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $stdDir 'child.ps1'), [ref]$ctoks, [ref]$cerrs)
+    if ($cerrs -and $cerrs.Count -gt 0) { throw ("child script does not parse (line " + $cerrs[0].Extent.StartLineNumber + "): " + $cerrs[0].Message) }
+    $cred = New-Object System.Management.Automation.PSCredential(($env:COMPUTERNAME + '\' + $stdName), $sec)
+    $startErr = $null
+    try {
+        $stdProc = Start-Process -FilePath 'powershell.exe' -Credential $cred -LoadUserProfile -WorkingDirectory $stdDir -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $stdDir 'child-stdout.txt') -RedirectStandardError (Join-Path $stdDir 'child-stderr.txt') `
+            -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $stdDir 'child.ps1'))
+    } catch { $startErr = $_.Exception.Message }
+    if ($stdProc -and -not $stdProc.WaitForExit(120000)) { Stop-Process -Id $stdProc.Id -Force -ErrorAction SilentlyContinue }
+    $childFile = Join-Path $stdDir 'child-result.txt'
+    $statusFile = Join-Path $stdDir 'status-std.txt'
+    $childLines = if (Test-Path $childFile) { @(Get-Content $childFile) } else { @() }
+    $stdLines = if (Test-Path $statusFile) { @(Get-Content $statusFile) } else { @() }
+    foreach ($cf in 'child-stdout.txt', 'child-stderr.txt') { $cp = Join-Path $stdDir $cf; if (Test-Path $cp) { Write-Host "-- $cf --"; Get-Content $cp | ForEach-Object { Write-Host "childio: $_" } } else { Write-Host "-- $cf absent --" } }
+    Write-Host '-- standard-user identity / child record --'; $childLines | ForEach-Object { Write-Host "child: $_" }
+    Write-Host '-- standard-user status --'; $stdLines | ForEach-Object { Write-Host "std: $_" }
+    # DACL verdict: the standard user (the task's own principal) must be unable to disable, update, replace or delete; admin then proves the task is intact.
+    $fixAfter = $null; try { $ft = $fldA.GetTask('bm-dacl-fixture'); $fixAfter = @{ enabled = [bool]$ft.Enabled; sddl = [string]$ft.GetSecurityDescriptor(4) } } catch { Write-Host ('admin re-read of the fixture failed: ' + $_.Exception.Message) }
+    # Only the actual E_ACCESSDENIED (0x80070005 = -2147024891) counts as denial; any other error code (bad XML, null handle, missing task...) is NOT denial.
+    $denyKeys = @('daclDisable|hr-2147024891', 'daclUpdate|hr-2147024891', 'daclCreateOrUpdate|hr-2147024891', 'daclDelete|hr-2147024891')
+    $allDenied = ((@($denyKeys | Where-Object { $childLines -notcontains $_ }).Count -eq 0) -and ($childLines -contains 'daclRead|ok'))
+    $schDelDenied = @($childLines | Where-Object { $_ -match '^daclSchtasksDelete\|exit[1-9]\|accessDeniedText=True$' }).Count -eq 1
+    $intact = ($null -ne $fixAfter) -and $fixAfter.enabled -and ($fixAfter.sddl -ceq $fixBeforeSddl)
+    if ($allDenied -and $schDelDenied -and $intact) { $script:DaclVerdict = 'DENIED-ALL' } else { $script:DaclVerdict = 'NOT-DENIED-OR-UNVERIFIED' }
+    Write-Host ("DACL-VERDICT: " + $script:DaclVerdict + " | readByUser=" + ($childLines -contains 'daclRead|ok') + " allDenied=$allDenied schtasksDeleteDenied=$schDelDenied taskIntact=$intact")
+    $identityProven = ($childLines -contains 'isAdminRole|False') -and ($childLines -contains 'hasAdminSid|False') -and (@($childLines | Where-Object { $_ -like "identity|*\${stdName}" }).Count -eq 1)
+    $ctlCurrent = ($ctlLines -contains 'setupIsCurrent|True') -and ($ctlLines -contains 'lastReadFailed|False') -and (@($ctlLines | Where-Object { $_ -like 'hookError|*' -or $_ -like 'rule|*|Unreadable' }).Count -eq 0)
+    $stdBad = @($stdLines | Where-Object { $_ -like 'rule|*|Unreadable' -or $_ -eq 'lastReadFailed|True' })
+    if ($startErr) { $script:StdVerdict = 'UNSUPPORTED'; $script:StdDetail = "could not start the child as the standard user: $startErr" }
+    elseif (-not ($childLines -contains 'DONE')) { $script:StdVerdict = 'UNVERIFIED'; $script:StdDetail = 'standard-user child did not finish' }
+    elseif (-not $identityProven) { $script:StdVerdict = 'UNVERIFIED'; $script:StdDetail = 'non-admin token not proven (identity, Administrators role or SID check)' }
+    elseif (-not $ctlCurrent) { $script:StdVerdict = 'UNVERIFIED'; $script:StdDetail = 'admin control status is not current/readable, so there is nothing to compare against' }
+    elseif ($stdLines.Count -eq 0 -or @($stdLines | Where-Object { $_ -like 'hookError|*' }).Count -gt 0) { $script:StdVerdict = 'UNVERIFIED'; $script:StdDetail = 'standard-user hook produced no usable status (see child record)' }
+    elseif ($stdBad.Count -gt 0) { $script:StdVerdict = 'UNREADABLE'; $script:StdDetail = ($stdBad -join ' ; ') }
+    elseif (($stdLines -join "`n") -ceq ($ctlLines -join "`n")) { $script:StdVerdict = 'READABLE-CURRENT'; $script:StdDetail = 'standard-user status identical to the admin control and current' }
+    else { $script:StdVerdict = 'NOT-CURRENT'; $script:StdDetail = 'readable but differs from the admin control (compare the admin: and std: lines above)' }
+}
+catch { $script:StdVerdict = 'UNVERIFIED'; $script:StdDetail = "stage error: $($_.Exception.Message)" }
+finally {
+    # kill anything running as/from the account BEFORE removing the account and its directory
+    if ($stdProc) { Stop-Process -Id $stdProc.Id -Force -ErrorAction SilentlyContinue }
+    Get-Process -Name BingeMote -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "${stdDir}\*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+    $acct = Get-LocalUser -Name $stdName -ErrorAction SilentlyContinue
+    if ($acct) { Remove-LocalUser -Name $stdName -ErrorAction SilentlyContinue }
+    Get-CimInstance Win32_UserProfile -ErrorAction SilentlyContinue | Where-Object { $_.LocalPath -like "*\${stdName}" } | Remove-CimInstance -ErrorAction SilentlyContinue
+    Remove-Item -Recurse -Force $stdDir -ErrorAction SilentlyContinue
+    Remove-Item $ctlFile -Force -ErrorAction SilentlyContinue
+    try { $svcC = New-Object -ComObject Schedule.Service; $svcC.Connect(); $svcC.GetFolder('\').DeleteTask('bm-dacl-fixture', 0) } catch { }
+    try { $svcC = New-Object -ComObject Schedule.Service; $svcC.Connect(); $svcC.GetFolder('\').DeleteTask('bm-dacl-control', 0) } catch { }
+    $acctLeft = [bool](Get-LocalUser -Name $stdName -ErrorAction SilentlyContinue)
+    Write-Host ("cleanup: account removed=" + (-not $acctLeft) + ", directory removed=" + (-not (Test-Path $stdDir)))
+}
+Write-Host "STDUSER-VERDICT: $($script:StdVerdict) | $($script:StdDetail)"
+if ($script:StdVerdict -ne 'READABLE-CURRENT') { Write-Host "::error::standard-user SetupIsCurrent read is $($script:StdVerdict): not product proof ($($script:StdDetail))" }
+Assert-BingeRulesExact 'after standard-user stage (unchanged)'
+
+# --- Part 2: run the helper and drive its HTTPS API over loopback ---
 Write-Host "== helper runtime =="
 $env:BINGEMOTE_PAIR_CODE = '4242'
 $p = Start-Process $exe -PassThru
@@ -207,10 +580,10 @@ try {
     foreach ($i in 1..40) {
         try {
             $c = New-Object Net.Sockets.TcpClient
-            $c.Connect('127.0.0.1', 8488); $c.Close(); $up = $true; break
+            $c.Connect('127.0.0.1', 8490); $c.Close(); $up = $true; break
         } catch { Start-Sleep -Milliseconds 500 }
     }
-    if (-not $up) { throw "helper did not start listening on 8488" }
+    if (-not $up) { throw "helper did not start listening on 8490" }
     Write-Host "helper is listening"
 
     $r = Invoke-Helper '/ping' '{}' $null
@@ -347,7 +720,7 @@ try {
     foreach ($i in 1..40) {
         try {
             $c = New-Object Net.Sockets.TcpClient
-            $c.Connect('127.0.0.1', 8488); $c.Close(); $up = $true; break
+            $c.Connect('127.0.0.1', 8490); $c.Close(); $up = $true; break
         } catch { Start-Sleep -Milliseconds 500 }
     }
     if (-not $up) { throw "helper did not restart" }
@@ -370,7 +743,7 @@ try {
     foreach ($i in 1..40) {
         try {
             $c = New-Object Net.Sockets.TcpClient
-            $c.Connect('127.0.0.1', 8488); $c.Close(); $up = $true; break
+            $c.Connect('127.0.0.1', 8490); $c.Close(); $up = $true; break
         } catch { Start-Sleep -Milliseconds 500 }
     }
     if (-not $up) { throw "helper did not restart for second pairing" }
@@ -401,7 +774,7 @@ try {
     foreach ($i in 1..40) {
         try {
             $c = New-Object Net.Sockets.TcpClient
-            $c.Connect('127.0.0.1', 8488); $c.Close(); $up = $true; break
+            $c.Connect('127.0.0.1', 8490); $c.Close(); $up = $true; break
         } catch { Start-Sleep -Milliseconds 500 }
     }
     if (-not $up) { throw "helper did not restart with an unacked adopt" }
@@ -427,7 +800,7 @@ try {
     foreach ($i in 1..40) {
         try {
             $c = New-Object Net.Sockets.TcpClient
-            $c.Connect('127.0.0.1', 8488); $c.Close(); $up = $true; break
+            $c.Connect('127.0.0.1', 8490); $c.Close(); $up = $true; break
         } catch { Start-Sleep -Milliseconds 500 }
     }
     if (-not $up) { throw "helper did not restart on old config" }
@@ -454,7 +827,7 @@ try {
         foreach ($i in 1..40) {
             try {
                 $c = New-Object Net.Sockets.TcpClient
-                $c.Connect('127.0.0.1', 8488); $c.Close(); $up = $true; break
+                $c.Connect('127.0.0.1', 8490); $c.Close(); $up = $true; break
             } catch { Start-Sleep -Milliseconds 500 }
         }
         if (-not $up) { throw "helper did not restart for the pending-write test" }
@@ -479,7 +852,7 @@ try {
         foreach ($i in 1..40) {
             try {
                 $c = New-Object Net.Sockets.TcpClient
-                $c.Connect('127.0.0.1', 8488); $c.Close(); $up = $true; break
+                $c.Connect('127.0.0.1', 8490); $c.Close(); $up = $true; break
             } catch { Start-Sleep -Milliseconds 500 }
         }
         if (-not $up) { throw "helper did not restart after VLC closed" }
@@ -488,7 +861,7 @@ try {
         $vlcrcText = Get-Content $vlcrc -Raw
         Assert ($vlcrcText -match "http-password=$pendingPw") "vlcrc has the pending password"
         Assert ($vlcrcText -match 'extraintf=http') "vlcrc enables the web interface"
-        Assert ($vlcrcText -match 'http-host=0.0.0.0') "vlcrc listens on the LAN"
+        Assert ($vlcrcText -match 'http-host=127.0.0.1') "vlcrc listens on this PC only (the helper relays for the phone)"
         Start-Sleep -Seconds 1
         $cfgText = Get-Content $cfg -Raw
         Assert (-not ($cfgText -match '"pendingVlcPassword":"')) "the completed pending write is cleared from config.json"
@@ -509,7 +882,7 @@ try {
         foreach ($i in 1..40) {
             try {
                 $c = New-Object Net.Sockets.TcpClient
-                $c.Connect('127.0.0.1', 8488); $c.Close(); $up = $true; break
+                $c.Connect('127.0.0.1', 8490); $c.Close(); $up = $true; break
             } catch { Start-Sleep -Milliseconds 500 }
         }
         if (-not $up) { throw "helper did not restart for the re-pair test" }
@@ -595,10 +968,10 @@ try {
     foreach ($i in 1..40) {
         try {
             $c = New-Object Net.Sockets.TcpClient
-            $c.Connect('127.0.0.1', 8488); $c.Close(); $up = $true; break
+            $c.Connect('127.0.0.1', 8490); $c.Close(); $up = $true; break
         } catch { Start-Sleep -Milliseconds 500 }
     }
-    if (-not $up) { throw "taking-over copy did not start listening on 8488" }
+    if (-not $up) { throw "taking-over copy did not start listening on 8490" }
     $r = Invoke-Helper '/ping' '{}' $token
     Assert ($r.code -eq 200) "taking-over copy serves the saved token"
     $p = $p2
@@ -606,7 +979,6 @@ try {
     Write-Host "HELPER E2E PASSED"
 } finally {
     if ($p -and -not $p.HasExited) { Stop-Process -Id $p.Id -Force }
-    netsh advfirewall firewall delete rule name="BingeMote" | Out-Null
 }
 
 # --- Part 3: the exact shipping bytes (no CI hooks): install the published installer
@@ -622,10 +994,12 @@ Write-Host "== shipping-bytes smoke =="
 $unins = Join-Path $env:LOCALAPPDATA 'Programs\BingeMote\unins000.exe'
 
 $ship = Get-ChildItem "helper/Shipping/BingeMote-PC-*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+$script:ShippingSkipped = $false
 if (-not $ship) {
     # Source-only push runs publish no installer, so there is nothing to pin yet.
     # The leg runs on dispatch runs that pass shipping_run_id (+ shipping_sha256).
     Write-Host "skipping shipping-bytes leg: helper/Shipping is empty (no publish run pinned)"
+    $script:ShippingSkipped = $true
 } else {
 # Tested-to-distributed identity is an ASSERTION, not an attestation: the workflow
 # downloads the exact artifact of the pinned publish run, and this run proves it is
@@ -648,6 +1022,7 @@ if ($env:BINGEMOTE_REQUIRE_PRIOR_VERSION) {
     Assert ($prior -and $prior.Name -eq ('BingeMote-PC-' + $env:BINGEMOTE_REQUIRE_PRIOR_VERSION + '.exe')) "required prior installer BingeMote-PC-$($env:BINGEMOTE_REQUIRE_PRIOR_VERSION).exe is missing"
 }
 if ($prior) { $initialInstaller = $prior.FullName; Write-Host "Initial install: exact prior $priorLabel for paired upgrade retention ($($prior.Name))" }
+$script:Port = 8488   # the exact prior release listens on 8488
 $shipInstall = Start-Process $initialInstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=shipping-install.log' -PassThru
 if (-not $shipInstall.WaitForExit(90000)) { Stop-Process -Id $shipInstall.Id -Force; Get-Content shipping-install.log -Tail 40; throw 'Initial installer exceeded90seconds' }
 if ($shipInstall.ExitCode -ne 0) { Get-Content shipping-install.log -Tail 40; throw "shipping install failed: $($shipInstall.ExitCode)" }
@@ -825,6 +1200,7 @@ Start-Sleep -Seconds 2
 $upgrade = Start-Process $ship.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=shipping-upgrade.log' -PassThru
 if (-not $upgrade.WaitForExit(90000)) { Stop-Process -Id $upgrade.Id -Force; Get-Content shipping-upgrade.log -Tail 40; throw 'Upgrade installer exceeded90seconds' }
 if ($upgrade.ExitCode -ne 0) { Get-Content shipping-upgrade.log -Tail 40; throw "exact shipping upgrade failed: $($upgrade.ExitCode)" }
+$script:Port = 8490   # the candidate under test serves on 8490
 # Inspect the actual installed payload extracted by the pinned installer, not
 # compressed setup bytes or a separately built helper. The single-file bundle
 # contains the managed metadata and literals uncompressed (default publish).
@@ -839,7 +1215,7 @@ $payloadBytes = [IO.File]::ReadAllBytes($payload)
 $payloadAscii = [Text.Encoding]::UTF8.GetString($payloadBytes)
 $payloadUtf16 = [Text.Encoding]::Unicode.GetString($payloadBytes)
 $payloadUtf16Odd = [Text.Encoding]::Unicode.GetString($payloadBytes, 1, $payloadBytes.Length - 1)
-foreach ($marker in @('--dialog-shots', '--window-shot', '--osd-shot', '/ci/hold', '/ci/blockstate', 'DialogCapture', 'BlockNoticeProbe', 'BINGEMOTE_WINDOW_SHOT', '--wifi-click-proof', 'BINGEMOTE_CLICK_PROOF', 'ProofClickThrough')) {
+foreach ($marker in @('--dialog-shots', '--window-shot', '--osd-shot', '/ci/hold', '/ci/blockstate', 'DialogCapture', 'BlockNoticeProbe', 'BINGEMOTE_WINDOW_SHOT', '--setup-status', 'setupIsCurrent|', 'hookError|', 'SETUP_STATUS_HOOK', '--wifi-click-proof', 'BINGEMOTE_CLICK_PROOF', 'ProofClickThrough', 'Set-NetConnectionProfile')) {
     Assert (-not $payloadAscii.Contains($marker) -and -not $payloadUtf16.Contains($marker) -and -not $payloadUtf16Odd.Contains($marker)) "test hook leaked into exact shipping payload: $marker"
     Write-Host "exact payload hook absent: $marker"
 }
@@ -849,10 +1225,10 @@ $up = $false
 foreach ($i in 1..40) {
     try {
         $c = New-Object Net.Sockets.TcpClient
-        $c.Connect('127.0.0.1', 8488); $c.Close(); $up = $true; break
+        $c.Connect('127.0.0.1', 8490); $c.Close(); $up = $true; break
     } catch { Start-Sleep -Milliseconds 500 }
 }
-if (-not $up) { throw "shipping install-over: helper did not start listening on 8488" }
+if (-not $up) { throw "shipping install-over: helper did not start listening on 8490" }
 $r = Invoke-Helper '/ping' '{}' $shipToken2
 Assert ($r.code -eq 200) "shipping upgrade: the window-paired token survives install-over"
 $r = Invoke-Helper '/pair' '{"code":"0000"}' $null
@@ -892,10 +1268,45 @@ Start-Sleep -Seconds 2
 $uninstall = Start-Process $unins -ArgumentList '/VERYSILENT', '/NORESTART' -PassThru
 if (-not $uninstall.WaitForExit(60000)) { Stop-Process -Id $uninstall.Id -Force; throw 'Uninstall exceeded60seconds' }
 Start-Sleep -Seconds 3
-try { $rule = netsh advfirewall firewall show rule name="BingeMote" 2>$null | Out-String } catch { $rule = '' }
-if ($rule -match 'BingeMote') { throw "shipping uninstall left the firewall rule behind" }
+Assert-BingeRulesAbsent 'after shipping uninstall (journaled rules removed)'
 try { $acl = netsh http show urlacl 2>$null | Out-String } catch { $acl = '' }
-if ($acl -match ':8488/') { throw "shipping uninstall left the listen permission behind" }
+if ($acl -match ':8490/') { throw "shipping uninstall left the 8490 listen permission behind" }
 Get-Process BingeMote -ErrorAction SilentlyContinue | Stop-Process -Force
 Write-Host "ok: shipping bytes bind, reject unauthenticated and wrong-code calls, uninstall clean"
 }
+
+# --- Intentional partial outcome (exit 12), after everything above is uninstalled. The fixture is the harness's own NOT-journaled, disabled same-named VLC rule: setup must finish the main setup,
+# leave that rule untouched (no journal witness, so no update and no delete), and exit EXACTLY 12 with the exact named-rule reason and the protected notice. Not a blanket accept of 12.
+# When no shipping bytes are pinned the shipping uninstall above never ran, so the journaled rules created by this script's own Part 1 `--install-firewall` are still present.
+# Remove them through the product's own journal-proven cleanup (it deletes only what the lifecycle journal records this setup added; foreign rules stay), then assert absence for real.
+if ($script:ShippingSkipped) {
+    # Only when the shipping leg (and its own post-uninstall absence gates) did not run. When it ran, no cleanup is added here, so a leak from the shipping uninstall still fails the gates below.
+    $unPre = Start-Process $exe -ArgumentList '--uninstall-tls' -Wait -PassThru
+    Assert ($unPre.ExitCode -eq 0) "journal-proven cleanup of this script's own setup exits 0 before the partial-outcome fixture (got $($unPre.ExitCode))"
+}
+Assert-BingeRulesAbsent 'before the partial-outcome fixture'
+Assert ((Get-RuleObject 'BingeMote VLC Private').Count -eq 0 -and (Get-RuleObject 'BingeMote VLC Public LocalSubnet').Count -eq 0) 'journaled VLC rules were removed by the shipping uninstall'
+$vlcExe2 = @("$env:ProgramFiles\VideoLAN\VLC\vlc.exe", "${env:ProgramFiles(x86)}\VideoLAN\VLC\vlc.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+Assert ($null -ne $vlcExe2) "VLC is installed for the partial-outcome check (not skipped)"
+$fixName = 'BingeMote VLC Private'
+New-NetFirewallRule -DisplayName $fixName -Direction Inbound -Action Allow -Profile Private -Program $vlcExe2 -Enabled False | Out-Null
+$diagLogP = Join-Path $env:LOCALAPPDATA 'BingeMote\helper.log'
+$lbP = if (Test-Path $diagLogP) { (Get-Content $diagLogP -Raw).Length } else { 0 }
+$fwP = Start-Process $exe -ArgumentList '--install-firewall' -Wait -PassThru
+Assert ($fwP.ExitCode -eq 12) "a foreign disabled same-named VLC rule gives exactly the partial-completion exit 12 (got $($fwP.ExitCode))"
+$logP = (Get-Content $diagLogP -Raw).Substring($lbP)
+Assert ($logP.Contains("rule '$fixName' is Mismatch")) "the partial outcome names the exact VLC rule Mismatch"
+$fixObj = Get-RuleObject $fixName
+Assert ($fixObj.Count -eq 1 -and $fixObj[0].Enabled.ToString() -eq 'False') "partial setup left the foreign disabled VLC rule untouched"
+Assert (Test-Path (Join-Path $env:ProgramData 'BingeMote\vlc-rules-incomplete.txt')) "the VLC-incomplete notice is in the protected machine data directory"
+Assert-BingeRulesExact 'after the partial run: the four main rules are exact'
+Remove-NetFirewallRule -DisplayName $fixName   # the harness's own fixture
+$fwQ = Start-Process $exe -ArgumentList '--install-firewall' -Wait -PassThru
+Assert ($fwQ.ExitCode -eq 0) "with the fixture removed, setup completes with exit 0"
+Assert (-not (Test-Path (Join-Path $env:ProgramData 'BingeMote\vlc-rules-incomplete.txt'))) "a clean run removes the notice"
+$unQ = Start-Process $exe -ArgumentList '--uninstall-tls' -Wait -PassThru
+Assert-BingeRulesAbsent 'after cleaning up the partial-outcome check (journaled rules removed)'
+
+# Final gate: only a READABLE-CURRENT standard-user verdict is product proof; every other verdict fails the job after all other proof ran.
+if ($script:DaclVerdict -ne 'DENIED-ALL') { throw "TASK DACL DENY NOT PROVEN: $($script:DaclVerdict)" }
+if ($script:StdVerdict -ne 'READABLE-CURRENT') { throw "STANDARD-USER READ NOT PROVEN: $($script:StdVerdict) - $($script:StdDetail)" }
