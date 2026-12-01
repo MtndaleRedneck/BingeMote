@@ -187,13 +187,17 @@ private fun HomeContent(
     ) {
         Column {
             Text(
-                if (refused) "VLC refused the password" else if (lost) "Trying to reconnect" else if (vlcOut) "VLC isn't open"
+                if (remote.needsPcUpdate) "Update BingeMote on the PC"
+                else if (remote.pairAgain) "Pair this phone again"
+                else if (refused) "VLC refused the password" else if (lost) "Trying to reconnect" else if (vlcOut) "VLC isn't open"
                 else s?.title?.let { displayName(it).ifBlank { "Nothing playing" } } ?: "Nothing playing",
                 color = OnAccent, fontSize = 21.sp, fontWeight = FontWeight.Bold,
                 maxLines = 2,
             )
             Text(
-                if (refused) "Pair again in Settings to get the password from your PC"
+                if (remote.needsPcUpdate) "The PC app is too old for this phone app - update it, then open Pair on the PC and pair this phone"
+                else if (remote.pairAgain) "Open Pair on the PC and pair this phone"
+                else if (refused) "Pair again in Settings to get the password from your PC"
                 else if (lost) "Both devices need to be on the same network"
                 else if (vlcOut) "Pick a film in Movies and it starts by itself"
                 else when (s?.state) {

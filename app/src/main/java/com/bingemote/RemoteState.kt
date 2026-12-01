@@ -42,7 +42,7 @@ class RemoteState(
         private set
 
     /** Either service answering proves the PC is reachable, independently of VLC playback. */
-    val pcReachable: Boolean get() = !unreachable || (store.helperToken.isNotBlank() && !helperDown)
+    val pcReachable: Boolean get() = !pairAgain && (!unreachable || (store.helperToken.isNotBlank() && !helperDown))
 
     /** Status as the home screen presents it. The raw status is the last good poll and
      *  survives a dropped connection so a blip loses nothing; but once the PC is
@@ -85,6 +85,10 @@ class RemoteState(
         private set
     // The PC answered 401: this phone's pairing was removed. Definitive, not a blip.
     var unpaired by mutableStateOf(false)
+    /** The stored pairing can never connect again (old plain-HTTP record or blocked store): pair again. */
+    var pairAgain by mutableStateOf(false)
+    /** The pairAgain case that is an old PC app: say "update the PC app", not just "pair again". */
+    var needsPcUpdate by mutableStateOf(false)
         private set
     /** The PC presented a different security key than the one remembered at pairing. Never cleared by a retry: only a fresh pairing replaces the record. */
     var keyChanged by mutableStateOf(false)
@@ -181,6 +185,8 @@ class RemoteState(
         val gen0 = store.pairingGeneration
         val snap = withContext(Dispatchers.IO) { store.pollSnapshot() }
         if (store.pairingGeneration != gen0) return
+        pairAgain = snap.pairAgain
+        needsPcUpdate = snap.needsPcUpdate
         // The helper-notice state belongs to the pairing it was learned from: a new
         // or cleared token makes it stale. Reset it here so a re-paired phone never
         // sees "pair again" (or a leftover helper warning) about its NEW pairing.

@@ -22,6 +22,7 @@ class Store internal constructor(
     init {
         // Secure-only transport reads the loaded record from this store; unpaired, legacy, interrupted or unreadable yields null and nothing is sent.
         HelperClient.pairingSource = { (helperPairing() as? PairedCredential.State.Secure)?.credential }
+        HelperClient.pairingNeedsRepair = { helperPairing() is PairedCredential.State.NeedsRepair }
         // 1.9 removals: the seek bar is always on top and reconnect is always on.
         // Drop the retired keys so no stale setting lingers on existing installs.
         prefs.edit().remove("seekOnTop").remove("autoReconnect").remove("cancelStyle").apply()
@@ -240,7 +241,8 @@ class Store internal constructor(
      *  [pairingGeneration]: capture the generation before the IO read and re-check it on Main
      *  before publishing anything derived from the snapshot. */
     internal fun pollSnapshot(): PollSnapshot = synchronized(pairingLock) {
-        val c = (helperPairing() as? PairedCredential.State.Secure)?.credential
+        val st = helperPairing()
+        val c = (st as? PairedCredential.State.Secure)?.credential
         PollSnapshot(
             host = c?.host ?: (prefs.getString("host", "") ?: ""),
             helperPort = c?.port ?: prefs.getInt("helperPort", 8488),
@@ -255,6 +257,11 @@ class Store internal constructor(
             // AFTER the reads, like vlcTarget/helperVlcSnapshot: a poison mid-read marks the
             // snapshot broken instead of letting partially-"" values pass for healthy.
             broken = secretBox.isBroken,
+            // A pairing that can never connect again (old plain-HTTP record or a blocked store):
+            // the UI must say so, never show "Connected" against it. needsPcUpdate names the
+            // old-PC case so surfaces can say "update the PC app" instead of a bare "pair again".
+            pairAgain = st is PairedCredential.State.NeedsRepair || st is PairedCredential.State.Blocked,
+            needsPcUpdate = st is PairedCredential.State.NeedsRepair,
         )
     }
 
@@ -393,7 +400,7 @@ class PairingSequence internal constructor(
 }
 
 /** One locked read of everything RemoteState's poll needs from the pairing store (see [Store.pollSnapshot]). */
-internal data class PollSnapshot(val host: String, val helperPort: Int, val helperToken: String, val vlcPort: Int, val vlcPassword: String, val pcId: String?, val secure: Boolean, val broken: Boolean, val encode: String?)
+internal data class PollSnapshot(val host: String, val helperPort: Int, val helperToken: String, val vlcPort: Int, val vlcPassword: String, val pcId: String?, val secure: Boolean, val broken: Boolean, val encode: String?, val pairAgain: Boolean = false, val needsPcUpdate: Boolean = false)
 
 /** VLC sometimes hands back mixed separators ("Desktop\/Movies"); store and show one clean form. Keeps a leading "\\" (network share) intact. */
 private fun normalizeWinPath(p: String): String =

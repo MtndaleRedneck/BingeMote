@@ -45,11 +45,15 @@ object HelperClient {
     class KeyChanged(val localGate: Boolean = false) : Unreachable("This PC's security key changed, so the phone refused to connect. If you did not reinstall or reset BingeMote on the PC, do not continue. To pair again, open Pair on the PC and pair this phone from the start.")
     /** No usable secure pairing (unpaired, old plain pairing, interrupted save, unreadable store). Nothing is sent. */
     class NotPairedSecurely : Unreachable("This phone needs to be paired again. Open Pair on the PC and pair this phone.")
+    /** The stored pairing is an old plain-HTTP one this app version refuses to use: name the real fix. */
+    class NeedsPcUpdate : Unreachable("The PC app is too old for this phone app. Update BingeMote on the PC, then open Pair on the PC and pair this phone.")
 
     /** Supplies the loaded secure record (the app sets it from Store.helperPairing()). Null source means nothing can be sent. */
     @Volatile internal var pairingSource: () -> PairedCredential? = { null }
+    /** True while the stored pairing is a legacy plain-HTTP one (NeedsRepair): refusals then carry the update message. */
+    @Volatile internal var pairingNeedsRepair: () -> Boolean = { false }
 
-    private fun credential(): PairedCredential = pairingSource() ?: throw NotPairedSecurely()
+    private fun credential(): PairedCredential = pairingSource() ?: throw if (pairingNeedsRepair()) NeedsPcUpdate() else NotPairedSecurely()
 
     /** Only https to the stored PC address, pinned to the stored key. The caller's held address and
      * token are enforced against the record (Zephyr R12): a re-pair between the caller's read and this
@@ -57,7 +61,7 @@ object HelperClient {
     private fun secureOpen(host: String, port: Int, path: String, expectedToken: String, connectMs: Int = 4000, readMs: Int = 5000): HttpURLConnection {
         val c = when (val d = RequestGate.decide(pairingSource, host, port, expectedToken)) {
             is RequestGate.Decision.Allow -> d.credential
-            RequestGate.Decision.NotPaired -> throw NotPairedSecurely()
+            RequestGate.Decision.NotPaired -> throw if (pairingNeedsRepair()) NeedsPcUpdate() else NotPairedSecurely()
             RequestGate.Decision.KeyChanged -> throw KeyChanged(localGate = true)   // after a key change nothing more is sent until re-pair
         }
         val conn = SecureHttp.open(c.policy(), c.pcId, c.host, c.port, path, false, null, connectMs, readMs).connection
