@@ -25,16 +25,20 @@ internal object VlcRelayForward {
         } catch (e: Exception) {
             return 400 to "{\"error\":\"bad relay request\"}"
         }
+        // No live stub (or none started): the real helper answers 502 fast when VLC is down -
+        // a hang here would let a poll outlive the test's connection-loss window.
+        if (targetPort <= 0) return 502 to "{\"error\":\"vlc unreachable\"}"
         val url = "http://127.0.0.1:$targetPort/requests/$page" + (if (query.isEmpty()) "" else "?$query")
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 3000
-            readTimeout = 3000
-            if (password != null) {
-                val basic = android.util.Base64.encodeToString(":$password".toByteArray(), android.util.Base64.NO_WRAP)
-                setRequestProperty("Authorization", "Basic $basic")
-            }
-        }
+        var conn: HttpURLConnection? = null
         return try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3000
+                readTimeout = 3000
+                if (password != null) {
+                    val basic = android.util.Base64.encodeToString(":$password".toByteArray(), android.util.Base64.NO_WRAP)
+                    setRequestProperty("Authorization", "Basic $basic")
+                }
+            }
             val code = conn.responseCode
             if (code == 401) {
                 422 to "{\"error\":\"vlc rejected the password\"}"
@@ -48,7 +52,7 @@ internal object VlcRelayForward {
         } catch (e: Exception) {
             502 to "{\"error\":\"vlc unreachable\"}"
         } finally {
-            conn.disconnect()
+            conn?.disconnect()
         }
     }
 }
