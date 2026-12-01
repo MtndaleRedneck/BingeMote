@@ -28,7 +28,20 @@ class StreamServiceLifecycleTest {
     }
 
     private fun status(url: String): Int {
-        val c = URL(url).openConnection() as HttpURLConnection
+        // The stream server is https with the phone's own key; connect the way the PC does: trust only that key.
+        val c = URL(url).openConnection() as javax.net.ssl.HttpsURLConnection
+        val want = StreamTls.pinHex()
+        val tm = object : javax.net.ssl.X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {}
+            override fun checkServerTrusted(chain: Array<out java.security.cert.X509Certificate>?, authType: String?) {
+                val got = com.bingemote.PinPolicy.hashSpki(chain!![0].publicKey.encoded).joinToString("") { "%02x".format(it) }
+                if (got != want) throw java.security.cert.CertificateException("not the phone's stream key")
+            }
+            override fun getAcceptedIssuers(): Array<java.security.cert.X509Certificate> = emptyArray()
+        }
+        val ctx = javax.net.ssl.SSLContext.getInstance("TLS"); ctx.init(null, arrayOf<javax.net.ssl.TrustManager>(tm), null)
+        c.sslSocketFactory = ctx.socketFactory
+        c.hostnameVerifier = javax.net.ssl.HostnameVerifier { _, _ -> true }
         c.connectTimeout = 4000; c.readTimeout = 4000
         return try { c.responseCode } finally { c.disconnect() }
     }
@@ -39,7 +52,7 @@ class StreamServiceLifecycleTest {
         val bound = runBlocking { StreamCoordinator.bind(context) }
         try {
             assertTrue("service not running after cold bind", serviceRunning())
-            val base = bound.server.baseUrl // http://<wifi-ip>:<port>/s/<token>
+            val base = bound.server.baseUrl // https://<wifi-ip>:<port>/s/<token>
             val root = base.substringBefore("/s/")
             assertEquals("wrong token must be refused", 403, status("$root/s/0000000000000000000000000000000000/1"))
             assertEquals("no token must be refused", 403, status("$root/x"))

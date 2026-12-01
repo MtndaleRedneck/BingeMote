@@ -77,7 +77,8 @@ object SecureHttp {
         val tm = sharedTrust ?: PinningTrustManager(policy, pcId, enroll)
         val ctx = SSLContext.getInstance("TLS")
         ctx.init(null, arrayOf<TrustManager>(tm), null)
-        val c = URL("https://${urlHost(host)}:$port$path").openConnection() as HttpsURLConnection
+        // Proxy.NO_PROXY: a proxy configured on the Wi-Fi must never sit between the phone and the PC.
+        val c = URL("https://${urlHost(host)}:$port$path").openConnection(java.net.Proxy.NO_PROXY) as HttpsURLConnection
         c.sslSocketFactory = ctx.socketFactory
         c.hostnameVerifier = acceptAnyName   // this instance only, never the global default
         c.connectTimeout = connectTimeoutMs; c.readTimeout = readTimeoutMs

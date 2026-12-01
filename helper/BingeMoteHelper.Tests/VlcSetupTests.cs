@@ -36,7 +36,7 @@ public class VlcSetupTests : IDisposable
     [Fact]
     public void UnchangedSettingsAreANoOpNotAPendingWrite()
     {
-        WriteVlcrc("extraintf=http", "http-host=0.0.0.0", "http-password=pw-1");
+        WriteVlcrc("extraintf=http", "http-host=127.0.0.1", "http-password=pw-1");
         var r = VlcSetup.WriteVlcrc("pw-1");
         using var doc = JsonDocument.Parse(r);
         Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
@@ -54,7 +54,7 @@ public class VlcSetupTests : IDisposable
         using var doc = JsonDocument.Parse(r);
         Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
         Assert.Equal("http", VlcSetup.ReadVlcrcValue("extraintf"));
-        Assert.Equal("0.0.0.0", VlcSetup.ReadVlcrcValue("http-host"));
+        Assert.Equal("127.0.0.1", VlcSetup.ReadVlcrcValue("http-host"));
         Assert.False(VlcSetup.Pending);
         Assert.True(VlcSetup.Configured);
     }

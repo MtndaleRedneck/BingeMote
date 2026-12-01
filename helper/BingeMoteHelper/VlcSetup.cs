@@ -70,9 +70,9 @@ internal static class VlcSetup
         var lines = before == null ? new List<string>() : new List<string>(before);
         Upsert(lines, "extraintf", MergeValue(FindValue(lines, "extraintf"), "http"));
         Upsert(lines, "http-password", password);
-        // Listen on every address (not just localhost) so a hand-opened VLC takes the phone
-        // too; the password and the vlc.exe firewall rules (Private; Public subnet-only) guard it.
-        Upsert(lines, "http-host", "0.0.0.0");
+        // VLC's web interface listens on this PC only. The phone reaches it through the helper's pinned
+        // TLS channel (/vlc/relay), so VLC's plain-HTTP port is never open to the network.
+        Upsert(lines, "http-host", "127.0.0.1");
         // E5.3: the merged state is already on disk - no write and no deferral (a running VLC
         // read exactly this vlcrc at startup, so control already works now). Any pending value
         // is cleared as ONE save unit (E2), never by a separate save.
@@ -330,7 +330,7 @@ internal static class VlcSetup
 
     /// <summary>The PC's attestation for the phone's setup check: vlcrc right now carries
     /// everything phone control needs - the web interface enabled (extraintf=http), a bind
-    /// the phone can reach (http-host set and not loopback-only), and a live password - and
+    /// the phone can reach (http-host set to loopback only, since the helper relays for the phone), and a live password - and
     /// no write is still waiting. A running VLC that has not reloaded yet reports Pending
     /// instead. Password equality alone is never enough.</summary>
     public static bool Configured
@@ -375,9 +375,9 @@ internal static class VlcSetup
         if (string.IsNullOrEmpty(s.Password)) return false;
         var parts = (s.Extraintf ?? "").Split(new[] { ',', ':', ' ' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).ToList();
         if (!parts.Contains("http") && !parts.Contains("luahttp")) return false; // interface off
-        if (string.IsNullOrEmpty(s.Host)) return false; // VLC's default binds localhost only
-        if (s.Host is "127.0.0.1" or "localhost" or "::1") return false; // the phone could never reach it
-        return true;
+        // The phone no longer talks to VLC directly (the helper relays over TLS), so the web interface must
+        // listen on loopback only. Anything else (an older 0.0.0.0, or no value) is repaired to loopback.
+        return s.Host == "127.0.0.1";
     }
 
     /// <summary>DELTA-H (I2-qualified semantics): ONE coherent status read - ConfigSaveLock,

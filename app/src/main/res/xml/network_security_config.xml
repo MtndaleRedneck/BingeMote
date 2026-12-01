@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Nothing on the network may use plain HTTP any more: the helper, the PC's VLC relay and the movie stream are all
+     TLS with a pinned key. Plain HTTP stays allowed only to this phone itself (127.0.0.1) for local tests. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false" />
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+    </domain-config>
+</network-security-config>

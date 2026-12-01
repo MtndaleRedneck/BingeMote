@@ -181,6 +181,64 @@ object HelperClient {
         return Unreachable("BingeMote PC answered with error $code.")
     }
 
+    /** Lifts a key-change latch when the stored address answers a handshake-only probe with the stored key again.
+     *  Sends no application bytes. A PC whose key really changed never matches, so it stays latched until re-pair. */
+    fun healKeyChange(expectedPcId: String): Boolean {
+        val c = pairingSource() ?: return false
+        if (c.pcId != expectedPcId) return false   // the pairing changed under the caller: never touch another PC's latch
+        if (!KeyChangeState.isChanged(c.pcId)) return false
+        if (SecureHttp.probe(c.policy(), c.pcId, c.host, c.port, 1500) != SecureHttp.ProbeResult.MATCH) return false
+        if (pairingSource()?.pcId != expectedPcId) return false   // re-check after the probe, right before clearing
+        KeyChangeState.clear(c.pcId)
+        return true
+    }
+
+    /** One answer from the PC's VLC relay: VLC's JSON text, or a typed failure. The VLC password never leaves the PC. */
+    private fun relayCall(path: String, body: JSONObject, connectMs: Int, readMs: Int): String {
+        val c = credential()
+        val conn = secureOpen(c.host, c.port, path, c.token, connectMs, readMs)
+        try {
+            conn.connectTimeout = connectMs
+            conn.readTimeout = readMs
+            conn.requestMethod = "POST"
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "application/json")
+            conn.outputStream.use { os: OutputStream -> os.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            if (code == 200) {
+                val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(8192)
+                conn.inputStream.use { ins ->
+                    var n = ins.read(buf); var total = 0
+                    while (n >= 0) { total += n; if (total > 2 * 1024 * 1024) throw java.io.IOException("too large"); out.write(buf, 0, n); n = ins.read(buf) }
+                }
+                return out.toByteArray().toString(Charsets.UTF_8)
+            }
+            if (code == 401 || code == 403) throw BadToken("The PC rejected the pairing token.")
+            if (code == 404) throw MissingRoute()
+            if (code == 504) throw Vlc.ConnectTimeout("VLC did not answer in time.")
+            if (code == 502 || code == 503) throw Vlc.Unreachable("Could not reach VLC.")
+            throw Vlc.VlcError("The PC answered with error $code.")
+        } catch (e: BadToken) { throw e }
+        catch (e: Unreachable) { throw e }
+        catch (e: Vlc.Unreachable) { throw e }
+        catch (e: Vlc.ConnectTimeout) { throw e }
+        catch (e: Vlc.VlcError) { throw e }
+        catch (e: java.net.SocketTimeoutException) { throw Unreachable(NO_PC) }
+        catch (e: java.net.ConnectException) { throw Unreachable(NO_PC) }
+        catch (e: java.net.UnknownHostException) { throw Unreachable(NO_PC) }
+        catch (e: Exception) { throw mapFailure(e) }
+        finally { releaseQuietly(conn) }
+    }
+
+    /** A VLC web-interface request ([page] is status.json or browse.json) sent through the PC over pinned TLS. */
+    fun vlcRelay(page: String, query: String, connectMs: Int, readMs: Int): String =
+        relayCall("/vlc/relay", JSONObject().put("page", page).put("query", query), connectMs, readMs)
+
+    /** Play a movie held on this phone: the PC fetches it over the stream server's pinned key and VLC gets a loopback address. */
+    fun playStream(url: String, pinHex: String, subs: List<String>, connectMs: Int = 4000, readMs: Int = 6000): String =
+        relayCall("/vlc/play-stream",
+            JSONObject().put("url", url).put("pin", pinHex).put("subs", org.json.JSONArray(subs)), connectMs, readMs)
+
     /** Let OkHttp pool the socket (keep-alive); disconnect() forced a fresh TCP handshake on every
      * mouse batch, which is what made the pointer lurch. Consuming the response lets the pool reuse it. */
     private fun releaseQuietly(c: HttpURLConnection) {

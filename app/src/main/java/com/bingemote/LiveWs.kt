@@ -71,7 +71,7 @@ class LiveWs(private val host: String, private val port: Int, private val token:
         val tm = PinningTrustManager(cred.policy(), cred.pcId, false)
         val secureClient = try {
             val ctx = javax.net.ssl.SSLContext.getInstance("TLS"); ctx.init(null, arrayOf<javax.net.ssl.TrustManager>(tm), null)
-            client.newBuilder().followRedirects(false).followSslRedirects(false).sslSocketFactory(ctx.socketFactory, tm).hostnameVerifier { _, _ -> true }.build()
+            client.newBuilder().proxy(java.net.Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false).sslSocketFactory(ctx.socketFactory, tm).hostnameVerifier { _, _ -> true }.build()
         } catch (e: Exception) { return }
         val req = try {
             Request.Builder()
