@@ -39,7 +39,10 @@ object HelperClient {
 
 
     /** The PC changed its key since pairing. Never retried, never downgraded: the phone must be paired again from the PC. */
-    class KeyChanged : Unreachable("This PC's security key changed, so the phone refused to connect. If you did not reinstall or reset BingeMote on the PC, do not continue. To pair again, open Pair on the PC and pair this phone from the start.")
+    /** [localGate] true when the refusal came from this phone's own RequestGate latch, not from the PC:
+     *  a same-cycle heal probe that lifts the latch makes the refusal stale, and callers must not
+     *  treat it as the PC reporting a key change. */
+    class KeyChanged(val localGate: Boolean = false) : Unreachable("This PC's security key changed, so the phone refused to connect. If you did not reinstall or reset BingeMote on the PC, do not continue. To pair again, open Pair on the PC and pair this phone from the start.")
     /** No usable secure pairing (unpaired, old plain pairing, interrupted save, unreadable store). Nothing is sent. */
     class NotPairedSecurely : Unreachable("This phone needs to be paired again. Open Pair on the PC and pair this phone.")
 
@@ -55,7 +58,7 @@ object HelperClient {
         val c = when (val d = RequestGate.decide(pairingSource, host, port, expectedToken)) {
             is RequestGate.Decision.Allow -> d.credential
             RequestGate.Decision.NotPaired -> throw NotPairedSecurely()
-            RequestGate.Decision.KeyChanged -> throw KeyChanged()   // after a key change nothing more is sent until re-pair
+            RequestGate.Decision.KeyChanged -> throw KeyChanged(localGate = true)   // after a key change nothing more is sent until re-pair
         }
         val conn = SecureHttp.open(c.policy(), c.pcId, c.host, c.port, path, false, null, connectMs, readMs).connection
         // Same snapshot `c` supplies address, pin and token: a re-pair between two reads can never mix them.

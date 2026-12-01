@@ -217,8 +217,8 @@ class RemoteState(
         // The helper's answer counts even when VLC's does not: the volume reading used to
         // be thrown away on the VLC-failure path, leaving the row stuck at its last value.
         if (volDeferred != null) {
-            var volBadToken = false; var volKeyChanged = false
-            val vm = try { volDeferred.await() } catch (e: HelperClient.BadToken) { volBadToken = true; null } catch (e: HelperClient.KeyChanged) { volKeyChanged = true; null }
+            var volBadToken = false; var volKeyChanged = false; var volKeyChangedLocal = false
+            val vm = try { volDeferred.await() } catch (e: HelperClient.BadToken) { volBadToken = true; null } catch (e: HelperClient.KeyChanged) { volKeyChanged = true; volKeyChangedLocal = e.localGate; null }
             // Generation re-check at THIS outcome's publish moment: a re-pair/forget/rediscovery
             // completing while the volume call was in flight makes every result above stale.
             if (store.pairingGeneration != gen0) return
@@ -236,7 +236,10 @@ class RemoteState(
             }
             keyChanged = KeyChangeState.isChanged(snap.pcId)   // from the cycle's own snapshot; only a proven stored key lifts it
             if (volBadToken) unpaired = true
-            if (volKeyChanged) keyChanged = true
+            // Only the PC reporting a key change sets this: a LOCAL gate refusal (the latch was set at
+            // call time) is stale the moment this cycle's probe lifts the latch - line 237 already
+            // reflects a latch that is still set, so a proven heal must not flash "pair again" for a cycle.
+            if (volKeyChanged && !volKeyChangedLocal) keyChanged = true
             if (vm != null) {
                 helperFailures = 0
                 muted = vm.second
