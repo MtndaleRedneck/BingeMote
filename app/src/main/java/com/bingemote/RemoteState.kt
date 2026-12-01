@@ -24,6 +24,12 @@ class RemoteState(
     private val app: Context,
     val store: Store,
     private val scope: CoroutineScope,
+    // Test seam for the heal probe below: production keeps the real helper call (same IO hop,
+    // same swallow - a probe failure must never break the poll); unit tests inject a probe that
+    // mutates the store mid-flight to prove the generation fence drops the stale cycle.
+    internal val healKeyChangeProbe: suspend (String) -> Unit = { pcId ->
+        withContext(Dispatchers.IO) { runCatching { HelperClient.healKeyChange(pcId) } }
+    },
 ) {
     var status by mutableStateOf<VlcStatus?>(null)
         private set
@@ -222,7 +228,7 @@ class RemoteState(
             // Restore the latch the probe may have cleared and drop the whole stale cycle BEFORE anything
             // below publishes - the same generation fence every other outcome in this cycle already has.
             if (KeyChangeState.isChanged(snap.pcId)) {
-                withContext(Dispatchers.IO) { runCatching { snap.pcId?.let { HelperClient.healKeyChange(it) } } }
+                snap.pcId?.let { healKeyChangeProbe(it) }
                 if (store.pairingGeneration != gen0) {
                     snap.pcId?.let { KeyChangeState.mark(it) }   // inert when the new pairing has a new pcId; restores the latch when it does not
                     return
@@ -573,7 +579,8 @@ class RemoteState(
     private var subtitleMutationError by mutableStateOf<String?>(null)
     val subtitleFileError get() = subtitleMutationError ?: subtitleListError
     private var confirmedSubtitleMedia: String? = null
-    private val subtitleJournal = SubtitleJournal(app)
+    // Lazy: constructed on first subtitle use, so unit tests never need a live Context.
+    private val subtitleJournal by lazy { SubtitleJournal(app) }
     private val subtitleWarningKey: String get() = subtitleWarningKeyFor(store.helperToken)
     private fun subtitleWarningKeyFor(token: String): String = java.security.MessageDigest.getInstance("SHA-256")
         .digest(("subtitle-v1:$token").toByteArray(Charsets.UTF_8))
