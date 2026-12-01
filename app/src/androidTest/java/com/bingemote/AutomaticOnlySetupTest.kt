@@ -634,10 +634,24 @@ class AutomaticOnlySetupTest {
 
     private fun readSetup(): SetupView? {
         val ui = InstrumentationRegistry.getInstrumentation().uiAutomation
-        val root = ui.rootInActiveWindow ?: return null
-        val nodes = ArrayList<N>()
-        val complete = walk(root, null, nodes, 0, 0)
-        val window = Rect().also { root.getBoundsInScreen(it) }
+        // A full-tree walk takes long enough on a loaded emulator to race Compose recomposition: a
+        // child vanishes mid-walk ("Null child 10/11") and the tick would be invalid even though the
+        // screen is fine. Re-walk from a FRESH root a bounded number of times so one transient race
+        // no longer voids the pass; a walk that stays incomplete still fails closed below.
+        var root: AccessibilityNodeInfo? = null
+        var nodes = ArrayList<N>()
+        var complete = false
+        var walkAttempts = 0
+        while (walkAttempts < 8 && !complete) {
+            if (walkAttempts > 0) Thread.sleep(150)
+            val r = ui.rootInActiveWindow ?: return null
+            val ns = ArrayList<N>()
+            complete = walk(r, null, ns, 0, 0)
+            root = r
+            nodes = ns
+            walkAttempts++
+        }
+        val window = Rect().also { root!!.getBoundsInScreen(it) }
         val density = InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
         val f = nodes.filter { it.text == "Or type the PC's address:" }.singleOrNull()
         val bt = nodes.filter { it.text == "Use this address" }.singleOrNull()
