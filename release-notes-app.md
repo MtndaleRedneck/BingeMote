@@ -1,4 +1,4 @@
-## v1.18.0 - (date stamped at publish)
+## v1.19.0 - (date stamped at publish)
 
 Phone and PC now talk over an encrypted connection, and pairing is locked to your PC's own key so another machine can't stand in for it.
 

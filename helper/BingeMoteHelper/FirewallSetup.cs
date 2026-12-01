@@ -87,7 +87,7 @@ internal static class FirewallSetup
                         + ". Uncertain: " + string.Join("; ", uncertainRules.Select(u => u.DisplayName + " key " + u.Key + " (" + u.Outcome + ")"))
                         + ". These are recorded here only; setup and uninstall will never delete them automatically (possible orphan rules).");
             }
-            // VLC's web interface is loopback-only (VlcSetup writes http-host 127.0.0.1 and requires exact loopback on readback), so VLC needs no inbound firewall rules and setup creates none. Setups before 1.10.0 journaled two VLC rules ("BingeMote VLC Private" and "BingeMote VLC Public LocalSubnet"): remove exactly those, through the same read-verify-delete provenance path uninstall uses - a rule that no longer reads back exactly as journaled stays, logged, and keeps its journal entry. The pre-journal legacy rule named exactly "BingeMote VLC" (older builds, never journaled) is removed by name under its own read-verify-delete check: it must read back as exactly one inbound allow rule for a vlc.exe program path, and it must read back Absent after removal; anything else stays, logged.
+            // VLC's web interface is loopback-only (VlcSetup writes http-host 127.0.0.1 and requires exact loopback on readback), so VLC needs no inbound firewall rules and setup creates none. Setups before 1.11.0 journaled two VLC rules ("BingeMote VLC Private" and "BingeMote VLC Public LocalSubnet"): remove exactly those, through the same read-verify-delete provenance path uninstall uses - a rule that no longer reads back exactly as journaled stays, logged, and keeps its journal entry. The pre-journal legacy rule named exactly "BingeMote VLC" (older builds, never journaled) is removed by name under its own read-verify-delete check: it must read back as exactly one inbound allow rule for a vlc.exe program path, and it must read back Absent after removal; anything else stays, logged.
             CleanupObsoleteVlcRules();
             // Report, never touch: any broad vlc.exe rules from elsewhere (all networks, or
             // all programs) are listed for the helper log. BingeMote only adds its own
@@ -144,7 +144,7 @@ internal static class FirewallSetup
             }
             Directory.CreateDirectory(Path.GetDirectoryName(markerPath)!);
             File.WriteAllText(markerPath, MarkerVersion + "\n" + DateTime.UtcNow.ToString("O"));
-            // A leftover VLC-incomplete notice from a pre-1.10.0 setup is stale now that VLC needs no firewall rules: remove it and its seen-stamp so nobody is warned about rules that are no longer wanted.
+            // A leftover VLC-incomplete notice from a pre-1.11.0 setup is stale now that VLC needs no firewall rules: remove it and its seen-stamp so nobody is warned about rules that are no longer wanted.
             try { if (File.Exists(VlcNoticePath)) File.Delete(VlcNoticePath); } catch (Exception nex) { Program.Log("Could not remove the stale VLC-incomplete notice: " + nex.Message); }
             try { var seen = VlcSeenPath(markerPath); if (File.Exists(seen)) File.Delete(seen); } catch (Exception nex) { Program.Log("Could not remove the stale VLC-notice seen-stamp: " + nex.Message); }
             return 0;
@@ -614,7 +614,7 @@ internal static class FirewallSetup
         catch { return bad; }
     }
 
-    /// <summary>True for exactly the two VLC firewall rule display names that setups before 1.10.0 journaled. VLC's web interface is loopback-only now, so these are the only rules setup ever removes, and only through the journal-proven path.</summary>
+    /// <summary>True for exactly the two VLC firewall rule display names that setups before 1.11.0 journaled. VLC's web interface is loopback-only now, so these are the only rules setup ever removes, and only through the journal-proven path.</summary>
     internal static bool IsObsoleteVlcRuleName(string displayName) =>
         displayName == Program.RuleVlcPrivate || displayName == Program.RuleVlcPublic;
 
@@ -628,7 +628,7 @@ internal static class FirewallSetup
         && action == "Allow"
         && program.Contains("vlc.exe", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Removes the VLC firewall rules pre-1.10.0 setups journaled, one by one under the same provenance check as uninstall: the rule must read back as exactly one rule under its journaled key with the journaled DisplayName and property line, then Remove-NetFirewallRule -Name key, then read back Absent before the journal entry is dropped. Anything else stays, is logged, and keeps its entry. No journal, or an unreadable one: nothing is removed. Runs inside setup, so existing installs lose the obsolete openings on their next update, not only on uninstall.</summary>
+    /// <summary>Removes the VLC firewall rules pre-1.11.0 setups journaled, one by one under the same provenance check as uninstall: the rule must read back as exactly one rule under its journaled key with the journaled DisplayName and property line, then Remove-NetFirewallRule -Name key, then read back Absent before the journal entry is dropped. Anything else stays, is logged, and keeps its entry. No journal, or an unreadable one: nothing is removed. Runs inside setup, so existing installs lose the obsolete openings on their next update, not only on uninstall.</summary>
     private static void CleanupObsoleteVlcRules()
     {
         var (ls, lj) = LifecycleJournalStore.Read();
