@@ -105,8 +105,9 @@ internal static class VlcRelay
     { Timeout = TimeSpan.FromSeconds(5) };
 
     /// <summary>Send a validated request to VLC on loopback. Never throws: 502 = VLC not reachable or
-    /// refused, 504 = VLC did not answer in time. VLC's own 401 is reported as 502 so the phone does not
-    /// think its helper token died.</summary>
+    /// refused, 504 = VLC did not answer in time. VLC's own 401 is reported as 422 (never 502, so the
+    /// phone can run its one adopt-heal; never 401/403, so the phone does not think its helper token
+    /// died).</summary>
     internal static async Task<(int status, string body)> Forward(int port, string password, Checked c)
     {
         try
@@ -115,7 +116,7 @@ internal static class VlcRelay
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             req.Headers.Authorization = new("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(":" + password)));
             using var resp = await Vlc.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
-            if (resp.StatusCode == HttpStatusCode.Unauthorized) return (502, "{\"error\":\"vlc rejected the password\"}");
+            if (resp.StatusCode == HttpStatusCode.Unauthorized) return (422, "{\"error\":\"vlc rejected the password\"}");
             if (!resp.IsSuccessStatusCode) return (502, "{\"error\":\"vlc error\",\"code\":" + (int)resp.StatusCode + "}");
             await using var stream = await resp.Content.ReadAsStreamAsync();
             using var buf = new MemoryStream();
