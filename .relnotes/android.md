@@ -1,4 +1,4 @@
-## v1.18.1 - November 30, 2026
+## v1.18.0 - November 30, 2026
 
 Everything between your phone and your PC is now encrypted.
 

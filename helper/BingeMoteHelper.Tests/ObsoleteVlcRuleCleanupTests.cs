@@ -28,7 +28,7 @@ public class ObsoleteVlcRuleCleanupTests
     public void RetiredVlcNamesStayJournalableSoOldJournalsRemainReadable()
     {
         // Lifecycle.cs validates journaled entries against JournalableNames; dropping the
-        // retired names would make pre-1.10.1 journals unreadable and the cleanup never run.
+        // retired names would make pre-1.10.0 journals unreadable and the cleanup never run.
         Assert.Contains("BingeMote VLC Private", FirewallSetup.JournalableNames);
         Assert.Contains("BingeMote VLC Public LocalSubnet", FirewallSetup.JournalableNames);
         Assert.DoesNotContain(FirewallSetup.ExpectedRules, r => r.Name == "BingeMote VLC Private" || r.Name == "BingeMote VLC Public LocalSubnet");
