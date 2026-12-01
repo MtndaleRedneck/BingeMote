@@ -621,16 +621,19 @@ internal static class FirewallSetup
     /// <summary>Display name of the VLC firewall rule added by builds older than the lifecycle journal. Never journaled, so the journal-proven path cannot see it; removed by name instead, under the shape check in IsLegacyVlcRuleCandidate.</summary>
     internal const string LegacyVlcRuleName = "BingeMote VLC";
 
-    /// <summary>True only for the exact shape the legacy installers created: DisplayName exactly "BingeMote VLC", a single inbound allow rule whose program path names vlc.exe. Anything else (another direction or action, a different program, a near-miss name) is not ours to remove and stays. Pure classification, unit-tested without PowerShell.</summary>
+    /// <summary>True only for the exact shape the legacy installers created: DisplayName exactly "BingeMote VLC", a single inbound allow rule whose program path ends in \vlc.exe. Anything else (another direction or action, a different program, a near-miss name) is not ours to remove and stays. Pure classification, unit-tested without PowerShell.</summary>
     internal static bool IsLegacyVlcRuleCandidate(string displayName, string direction, string action, string program) =>
         displayName == LegacyVlcRuleName
         && direction == "Inbound"
         && action == "Allow"
-        && program.Contains("vlc.exe", StringComparison.OrdinalIgnoreCase);
+        && program.EndsWith("\\vlc.exe", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Removes the VLC firewall rules pre-1.11.0 setups journaled, one by one under the same provenance check as uninstall: the rule must read back as exactly one rule under its journaled key with the journaled DisplayName and property line, then Remove-NetFirewallRule -Name key, then read back Absent before the journal entry is dropped. Anything else stays, is logged, and keeps its entry. No journal, or an unreadable one: nothing is removed. Runs inside setup, so existing installs lose the obsolete openings on their next update, not only on uninstall.</summary>
     private static void CleanupObsoleteVlcRules()
     {
+        // The pre-journal legacy rule exists OUTSIDE the journal: clean it first, whatever the
+        // journal state below (absent, corrupt, or simply holding no VLC entries) turns out to be.
+        CleanupLegacyVlcRule();
         var (ls, lj) = LifecycleJournalStore.Read();
         if (ls == MarkerState.Absent) return;   // nothing journaled: nothing to clean up
         if (ls == MarkerState.Corrupt || lj == null) { Program.Log("firewall setup: lifecycle journal unreadable; any obsolete VLC rules are left in place."); return; }
@@ -657,7 +660,6 @@ internal static class FirewallSetup
         if (!LifecycleJournalStore.Replace(new LifecycleJournal(lj.Version, remaining, lj.UrlAcl, lj.Watchdog, lj.Uncertain, lj.UrlAclUncertain)))
             Program.Log("firewall setup: obsolete VLC rules were removed but the journal could not be rewritten; their old entries remain and will be re-checked by the same provenance read next time.");
 
-        CleanupLegacyVlcRule();
     }
 
     /// <summary>Removes the pre-journal legacy "BingeMote VLC" rule by display name: reads every rule with that DisplayName, removes it only when exactly one reads back and IsLegacyVlcRuleCandidate proves it is the inbound vlc.exe allowance the legacy installers created, then requires the display name to read back Absent before calling it removed. Zero, duplicate, foreign or changed rules stay, logged. Same administrator-boundary limit as the journaled path: read-then-delete is not atomic.</summary>
@@ -680,7 +682,7 @@ internal static class FirewallSetup
         if (line == "ABSENT") return;
         if (!line.StartsWith("ONE|")) { Program.Log("firewall setup: legacy VLC rule '" + LegacyVlcRuleName + "' left (" + (line == "DUP" ? "multiple rules with that name" : "unreadable") + ")."); return; }
         var f = line.Split('|');
-        if (f.Length != 5 || !IsLegacyVlcRuleCandidate(LegacyVlcRuleName, f[2], f[3], f[4]))
+        if (f.Length != 5 || !IsSafeRuleKey(f[1]) || !IsLegacyVlcRuleCandidate(LegacyVlcRuleName, f[2], f[3], f[4]))
         {
             Program.Log("firewall setup: a rule named '" + LegacyVlcRuleName + "' does not match the legacy inbound vlc.exe allowance shape; left untouched.");
             return;
@@ -692,6 +694,10 @@ internal static class FirewallSetup
         else
             Program.Log("firewall setup: legacy VLC rule '" + LegacyVlcRuleName + "' removal failed or did not read back Absent; left.");
     }
+
+    /// <summary>True only for a rule key made of plain identifier characters (GUID-style keys and simple names). Anything else - quotes, spaces, separators - never goes into the elevated PowerShell command string; the rule is left, logged. Unit-tested.</summary>
+    internal static bool IsSafeRuleKey(string key) =>
+        key.Length > 0 && key.Length <= 128 && key.All(c => char.IsLetterOrDigit(c) || c == '-' || c == '_' || c == '{' || c == '}' || c == '(' || c == ')');
 
     private static string ReadLegacyByName()
     {

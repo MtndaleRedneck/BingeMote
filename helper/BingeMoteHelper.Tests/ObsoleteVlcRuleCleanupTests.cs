@@ -51,6 +51,8 @@ public class LegacyVlcRuleCleanupTests
         Assert.False(FirewallSetup.IsLegacyVlcRuleCandidate("BingeMote VLC", "Inbound", "Block", "C:\\Program Files\\VideoLAN\\VLC\\vlc.exe"));
         Assert.False(FirewallSetup.IsLegacyVlcRuleCandidate("BingeMote VLC", "Inbound", "Allow", "%ProgramFiles%\\VideoLAN\\VLC\\vlc.exe")); // variable references do not count
         Assert.False(FirewallSetup.IsLegacyVlcRuleCandidate("BingeMote VLC", "Inbound", "Allow", "C:\\Windows\\System32\\svchost.exe"));
+        Assert.False(FirewallSetup.IsLegacyVlcRuleCandidate("BingeMote VLC", "Inbound", "Allow", "C:\\tools\\vlc.exe.old")); // contains but does not END in \vlc.exe
+        Assert.False(FirewallSetup.IsLegacyVlcRuleCandidate("BingeMote VLC", "Inbound", "Allow", "vlc.exe")); // bare name, no path separator
         Assert.False(FirewallSetup.IsLegacyVlcRuleCandidate("BingeMote VLC Private", "Inbound", "Allow", "C:\\Program Files\\VideoLAN\\VLC\\vlc.exe")); // journaled name: the journal path owns it
         Assert.False(FirewallSetup.IsLegacyVlcRuleCandidate("BingeMote VLC ", "Inbound", "Allow", "C:\\Program Files\\VideoLAN\\VLC\\vlc.exe")); // trailing space: no fuzzy match
         Assert.False(FirewallSetup.IsLegacyVlcRuleCandidate("BingeMote VLC", "Inbound", "Allow", ""));
@@ -61,5 +63,26 @@ public class LegacyVlcRuleCleanupTests
     {
         Assert.DoesNotContain(FirewallSetup.JournalableNames, n => n == "BingeMote VLC"); // pre-journal: nothing to journal
         Assert.DoesNotContain(FirewallSetup.ExpectedRules, r => r.Name == "BingeMote VLC"); // and this build never creates it
+    }
+}
+
+public class RuleKeySafetyTests
+{
+    [Fact]
+    public void PlainKeysAreAccepted()
+    {
+        Assert.True(FirewallSetup.IsSafeRuleKey("{4A5C2E10-9C3B-4D2E-8F11-2E6B9A1C77D0}"));
+        Assert.True(FirewallSetup.IsSafeRuleKey("BingeMote-TCP-8490-Private"));
+    }
+
+    [Fact]
+    public void AnythingThatCouldBreakTheCommandStringIsRejected()
+    {
+        Assert.False(FirewallSetup.IsSafeRuleKey("x' ; Remove-NetFirewallRule -Name 'y"));
+        Assert.False(FirewallSetup.IsSafeRuleKey("a b"));
+        Assert.False(FirewallSetup.IsSafeRuleKey("a|b"));
+        Assert.False(FirewallSetup.IsSafeRuleKey("a;b"));
+        Assert.False(FirewallSetup.IsSafeRuleKey(""));
+        Assert.False(FirewallSetup.IsSafeRuleKey(new string('k', 129)));
     }
 }

@@ -407,6 +407,18 @@ foreach ($n in @('BingeMote VLC Private', 'BingeMote VLC Public LocalSubnet')) {
 }
 $noticeFile = Join-Path $env:ProgramData 'BingeMote\vlc-rules-incomplete.txt'
 Assert (-not (Test-Path $noticeFile)) "no VLC-incomplete notice after a clean setup"
+# --- C4 seed-and-verify cleanup provenance (runtime): a legacy-shape rule is deleted by the next setup run; a wrong-shape same-named rule is kept. ---
+# The journaled delete/keep provenance itself is the SAME read-verify-delete code the uninstall leg already exercises live on the four product rules.
+New-NetFirewallRule -DisplayName 'BingeMote VLC' -Direction Inbound -Action Allow -Program $vlcExe -Protocol TCP | Out-Null
+$fw4 = Start-Process $exe -ArgumentList '--install-firewall' -Wait -PassThru
+Assert ($fw4.ExitCode -eq 0) "setup with a seeded legacy VLC rule exits 0"
+Assert ((Get-RuleObject 'BingeMote VLC').Count -eq 0) "legacy 'BingeMote VLC' inbound vlc.exe rule removed by setup"
+New-NetFirewallRule -DisplayName 'BingeMote VLC' -Direction Outbound -Action Allow -Program $vlcExe -Protocol TCP | Out-Null
+$fw5 = Start-Process $exe -ArgumentList '--install-firewall' -Wait -PassThru
+Assert ($fw5.ExitCode -eq 0) "setup with a wrong-shape same-named rule exits 0"
+Assert ((Get-RuleObject 'BingeMote VLC').Count -eq 1) "outbound same-named rule is NOT the legacy shape: kept"
+Remove-NetFirewallRule -DisplayName 'BingeMote VLC'
+Assert ((Get-RuleObject 'BingeMote VLC').Count -eq 0) "harness cleaned up its wrong-shape fixture"
 # Fail-closed on a same-named rule with the wrong state: the harness disables its own fixture; setup must refuse and not repair it.
 $pubTcp = $script:BingeRules[2].Name
 Disable-NetFirewallRule -DisplayName $pubTcp
