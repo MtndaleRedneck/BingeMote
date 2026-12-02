@@ -15,9 +15,8 @@ private fun contrastOf(a: Color, b: Color): Float {
 private val LabelDark = Color(0xFF1B1B1E)
 private val SubInk = Color(0xFF3D2A12)
 
-/** Top of the accent gradient: the original orange top for orange, otherwise the accent lightened 20%. The same value the OrangeLight getter draws. */
-fun accentTop(accent: Color): Color =
-    if (accent.toArgb() == ORANGE_ARGB.toInt()) Color(0xFFFB9E2E) else lightenAccent(accent, 0.20f)
+/** Top of the accent gradient: the accent lightened 20%, for every accent including orange. The same value the OrangeLight getter draws. */
+fun accentTop(accent: Color): Color = lightenAccent(accent, 0.20f)
 
 /** Secondary line on an accent fill: the original warm brown where it is >=4.5 on the base and the top (orange), else the label colour. */
 fun onAccentSubFor(accent: Color): Color {

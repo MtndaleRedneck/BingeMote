@@ -1,3 +1,13 @@
+## v1.22.0 - December 2, 2026
+
+Shorter folder paths on the Movies screen, and the orange button top now follows the same rule as every other color.
+
+**Improved**
+- Movies: the path line is shorter and uses the same style on both tabs. On the PC tab it shows the last two folders ("Desktop\Movies"); on the Phone tab it shows the folder you picked ("-Movies"). Inside a folder, the sub-folders follow, joined with "\" on the PC tab and "/" on the Phone tab.
+
+**Changed**
+- The lighter top of the orange gradient is now the standard 20% lightening, the same as every other accent color. It is a very small shift.
+
 ## v1.21.0 - December 2, 2026
 
 The Movies screen gets the Zephyr fixes, and the phone now tells you when the PC has an update waiting.

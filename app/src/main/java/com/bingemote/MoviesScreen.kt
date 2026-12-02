@@ -675,7 +675,7 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
         // Folder path line, BELOW the toggle and shown in BOTH tabs. Always rendered -
         // a blank path reserves the same one-line height - so the list below never moves.
         val pathLine = if (origin == Origin.PHONE)
-            phoneFolderDisplay(remote.store.moviesPhoneTreeUri) + phoneStack.joinToString("") { " › " + it.second }
+            phoneCrumb(remote.store.moviesPhoneTreeUri, phoneStack.map { it.second })
         else pcCrumb(remote.store.moviesPath, path)
         // One line, never wrapping; a long path scrolls so the CURRENT folder (the end) is what shows.
         val pathScroll = rememberScrollState()
@@ -790,11 +790,19 @@ private fun fmtClock(sec: Long): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, ss) else "%d:%02d".format(m, ss)
 }
 
-/** The PC path line: the WHOLE path from where it starts to the current folder, written the way the phone side
- *  writes its own ("C:\Movies\.Watched\Cars" -> "C: > Movies > .Watched > Cars"). Nothing set yet shows "Movies". */
+/** The PC path line, shortened: the last two folders of the root, then any sub-folders, joined with backslashes
+ *  ("C:\\Users\\you\\Desktop\\Movies" -> "Desktop\\Movies"; inside Cars -> "Desktop\\Movies\\Cars"). Display only: the full path stays in the
+ *  store and goes to the PC unchanged. Nothing set yet shows "Movies". */
 internal fun pcCrumb(root: String, path: String): String {
-    val parts = path.ifBlank { root }.replace('/', '\\').split('\\').filter { it.isNotBlank() }
-    return if (parts.isEmpty()) "Movies" else parts.joinToString(" › ")
+    fun parts(p: String) = p.replace('/', '\\').split('\\').filter { it.isNotBlank() }
+    val rootParts = parts(root)
+    val pathParts = parts(path.ifBlank { root })
+    val under = rootParts.isNotEmpty() && pathParts.size >= rootParts.size &&
+        rootParts.indices.all { pathParts[it].equals(rootParts[it], ignoreCase = true) }
+    val base = (if (under) rootParts else pathParts).filter { !it.endsWith(":") }.takeLast(2)
+    val rel = if (under) pathParts.drop(rootParts.size) else emptyList()
+    val line = (base + rel).joinToString("\\")
+    return line.ifBlank { pathParts.joinToString("\\").ifBlank { "Movies" } }
 }
 
 /** "C:\Users\you\Desktop\Movies" -> "Desktop > Movies" for the path line. */
