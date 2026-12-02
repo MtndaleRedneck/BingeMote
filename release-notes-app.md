@@ -1,3 +1,10 @@
+## v1.22.2 - (date stamped at publish)
+
+The status-bar notification icon is now a bigger wireless play button.
+
+**Changed**
+- The notification icon is a simplified wireless play pill, drawn as large as the status bar allows and centered in its space.
+
 ## v1.22.1 - (date stamped at publish)
 
 The Movies path line now uses forward slashes on both tabs.
