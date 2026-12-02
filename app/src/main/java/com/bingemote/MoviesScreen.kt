@@ -303,6 +303,12 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
                     val movieUri = Uri.parse(item.uri)
                     val (url, subs) = StreamCoordinator.handoff(tapBound, movieUri, item.name, phoneSubs[item.uri] ?: emptyList())
                     StreamTarget.play(receiver, url, subs)
+                    // The full attempt succeeded: VLC was told and its first fetch is expected.
+                    // Arm the pending-fetch window so a failed LATER tap's cleanup cannot stop
+                    // the service out from under it (the window between handoff and the first
+                    // fetch where servedAny/openStreams are still empty). Cleared where
+                    // servedAny flips; expires after 30 s if VLC never comes.
+                    tapBound.server.armAwaitingFirstFetch()
                 } finally {
                     StreamCoordinator.release(context, tapBound)
                 }
@@ -313,12 +319,13 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
                 // never served. Stop the service so the claim dies with the failure - but
                 // never cut off an earlier stream: bind() can attach this tap to an already
                 // running service, so the stop fires only when the live bound server has
-                // served nothing and has nothing open. Reading servedAny/openStreams off the
-                // live bound at stop time keeps the check honest against a concurrent
-                // successful handoff.
+                // served nothing, has nothing open, and is not inside a completed earlier
+                // attempt's pending-fetch window. Reading the live bound server at stop time
+                // keeps the check honest against a concurrent successful handoff.
                 val failedBound = bound
                 if (serviceStarted && failedBound != null &&
-                    !failedBound.server.servedAny && failedBound.server.openStreams.get() == 0
+                    !failedBound.server.servedAny && failedBound.server.openStreams.get() == 0 &&
+                    !failedBound.server.awaitingFirstFetch
                 ) runCatching {
                     context.startService(Intent(context, StreamService::class.java).setAction(StreamService.ACTION_STOP))
                 }
