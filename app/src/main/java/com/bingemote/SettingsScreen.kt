@@ -561,3 +561,14 @@ fun phoneFolderDisplay(treeUri: String): String {
         else -> decoded
     }
 }
+
+/** The Movies screen's phone path line, shortened: the picked folder's own name, then any sub-folders, joined with "/"
+ *  ("primary:-Movies" + [-New, Dark Matter] -> "-Movies/-New/Dark Matter"). Display only; the tree URI is untouched.
+ *  Nothing picked (or the storage root itself) falls back to phoneFolderDisplay. */
+fun phoneCrumb(treeUri: String, subFolders: List<String>): String {
+    if (treeUri.isBlank()) return phoneFolderDisplay(treeUri)
+    val decoded = java.net.URLDecoder.decode(treeUri.substringAfterLast("/tree/"), "UTF-8")
+    val name = decoded.substringAfter(':', decoded).trimEnd('/').substringAfterLast('/')
+    if (name.isBlank()) return phoneFolderDisplay(treeUri)
+    return (listOf(name) + subFolders).joinToString("/")
+}
