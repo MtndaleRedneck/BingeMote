@@ -74,10 +74,13 @@ function Assert-BingeRulesAbsent([string]$when) {
 }
 
 function Redact-Secrets([string]$text) {
-    # Never emit live auth material (pair token, VLC password) into CI logs; the
-    # values are per-run, but retained/shared logs must not carry them at all.
+    # Never emit live auth material (pair token, VLC password, adopt request ids, pair
+    # codes) into CI logs; the values are per-run, but retained/shared logs must not
+    # carry them at all. User-profile paths carry the machine account's short name
+    # (e.g. C:/Users/RUNNER~1/...): the account segment is placeholdered too.
     $text = $text -replace '"token":"[0-9a-f]{64}"', '"token":"<redacted>"'
-    $text = $text -replace '"(vlcPassword|password|adoptRequestId)":"[^"]+"', '"$1":"<redacted>"'
+    $text = $text -replace '"(vlcPassword|password|adoptRequestId|requestId|code)":"[^"]+"', '"$1":"<redacted>"'
+    $text = $text -replace 'C:[/\\]+Users[/\\]+[^/\\"]+', 'C:/Users/<user>'
     return $text
 }
 function Invoke-HelperGet($path, $token) {
@@ -97,6 +100,12 @@ function Invoke-HelperGet($path, $token) {
 # the helper's answers changed without a deliberate golden update. Capture must never break
 # the run itself, so recording failures only print.
 $script:Contract = [System.Collections.Generic.List[object]]::new()
+# Recording is OFF except while a CANDIDATE build is answering (Parts 1-2 and the
+# post-upgrade shipping legs): the pinned 1.9.1 baseline and the prior-release shipping
+# baseline are exercised but NEVER recorded, so the golden is candidate-only - a
+# candidate regressing to an older answer shows up as drift instead of staying
+# invisible behind a merged baseline entry.
+$script:ContractRecordEnabled = $false
 function ConvertTo-ContractNode($node) {
     if ($null -eq $node) { return $null }
     if ($node -is [string]) {
@@ -109,7 +118,10 @@ function ConvertTo-ContractNode($node) {
         foreach ($p in $node.PSObject.Properties) { $o[$p.Name] = ConvertTo-ContractNode $p.Value }
         return $o
     }
-    if ($node -is [System.Collections.IEnumerable]) { return @($node | ForEach-Object { ConvertTo-ContractNode $_ }) }
+    # The unary comma is load-bearing: a bare `return @(...)` pipeline-UNROLLS the array,
+    # so a one-item list reached the file as a bare object and an empty list as null -
+    # the golden pinned neither list-vs-object shapes. The comma keeps every list a list.
+    if ($node -is [System.Collections.IEnumerable]) { return ,@($node | ForEach-Object { ConvertTo-ContractNode $_ }) }
     return $node
 }
 function ConvertTo-ContractValue($text) {
@@ -120,6 +132,7 @@ function ConvertTo-ContractValue($text) {
     catch { return $red }   # not JSON: keep the redacted raw text
 }
 function Record-Contract($method, $path, $reqBody, $code, $resBody) {
+    if (-not $script:ContractRecordEnabled) { return }   # baseline builds never record
     try {
         $script:Contract.Add([ordered]@{
             method   = $method
@@ -418,6 +431,9 @@ Remove-Item (Join-Path $env:LOCALAPPDATA 'BingeMote\config.json') -Force -ErrorA
 # install/uninstall phase may still be running once the runtime tests start their own exe.
 Get-Process BingeMote -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Seconds 2
+
+# From here the candidate hook build answers every call: recording starts.
+$script:ContractRecordEnabled = $true
 
 # --- Part 1: the one-time elevated setup, run as-is (CI runners are already admin) ---
 Write-Host "== install-firewall =="
@@ -1039,6 +1055,9 @@ try {
 }
 
 Write-Host "== shipping-bytes smoke =="
+# The shipping leg installs the PRIOR release first (port 8488): old-build answers are
+# not contract. Recording resumes only once the pinned candidate is serving on 8490.
+$script:ContractRecordEnabled = $false
 $unins = Join-Path $env:LOCALAPPDATA 'Programs\BingeMote\unins000.exe'
 
 $ship = Get-ChildItem "helper/Shipping/BingeMote-PC-*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
@@ -1249,6 +1268,7 @@ $upgrade = Start-Process $ship.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSM
 if (-not $upgrade.WaitForExit(90000)) { Stop-Process -Id $upgrade.Id -Force; Get-Content shipping-upgrade.log -Tail 40; throw 'Upgrade installer exceeded90seconds' }
 if ($upgrade.ExitCode -ne 0) { Get-Content shipping-upgrade.log -Tail 40; throw "exact shipping upgrade failed: $($upgrade.ExitCode)" }
 $script:Port = 8490   # the candidate under test serves on 8490
+$script:ContractRecordEnabled = $true   # the pinned candidate answers from here
 # Inspect the actual installed payload extracted by the pinned installer, not
 # compressed setup bytes or a separately built helper. The single-file bundle
 # contains the managed metadata and literals uncompressed (default publish).
@@ -1350,11 +1370,20 @@ $unQ = Start-Process $exe -ArgumentList '--uninstall-tls' -Wait -PassThru
 Assert-BingeRulesAbsent 'after cleaning up the partial-outcome check (journaled rules removed)'
 
 # --- Contract golden gate -----------------------------------------------------------
-# The golden is produced ONLY by this script running the real helper (both the pinned
-# 1.9.1 upgrade baseline and the candidate build). A contract change lands deliberately:
-# download the BingeMote-contract-golden artifact, review the diff, commit it. Missing
-# committed file = first-ever run: write it and pass loudly (bootstrap). Present and
-# different = fail the job.
+# The golden is produced ONLY by this script, and ONLY from candidate-build answers
+# (the 1.9.1 and prior-release baselines are exercised but never recorded - see
+# $script:ContractRecordEnabled). A contract change lands deliberately: download the
+# BingeMote-contract-golden artifact, review the diff, commit it. Missing committed
+# file = first-ever run: write it and pass loudly (bootstrap). Present and different =
+# fail the job.
+# REGENERATION GUARD (by design, for now): a PR that changes the helper AND the golden
+# together goes green - the gate's only protection is that the golden diff is visible
+# in review. Review any golden change like the helper change it mirrors.
+# SET SEMANTICS: the golden is the sorted SET of distinct request -> response shapes,
+# so call ORDER never flaps. VALUES still must be deterministic run to run: when the
+# dialog-batch merge adds vlcAuth variants to /vlc/setup-status, the e2e must exercise
+# each variant deterministically (one VLC state per probe point), or the recorded set
+# will differ between runs and the gate will false-fail.
 $contractDir = 'contract'
 $contractPath = Join-Path $contractDir 'contract-golden.json'
 # Canonicalize before comparing: CI-only /ci/* hooks are not phone contract (and their
@@ -1372,8 +1401,8 @@ foreach ($e in $script:Contract) {
 $canonEntries = @($canon.GetEnumerator() | Sort-Object Key | ForEach-Object { $_.Value })
 $goldenObj = [ordered]@{
     schema    = 1
-    generator = 'scripts/helper-e2e.ps1 on windows-latest (real installed helper; includes the pinned 1.9.1 upgrade-baseline answers). Entries are the deduplicated, sorted set of distinct request/response shapes; CI-only /ci/* hooks are excluded.'
-    update    = 'Deliberate changes only: download the BingeMote-contract-golden artifact from the helper-e2e run, review the diff, commit. Never hand-edit.'
+    generator = 'scripts/helper-e2e.ps1 on windows-latest (real installed CANDIDATE helper only; the pinned 1.9.1 and prior-release baselines are exercised but never recorded, so a candidate regressing to an older answer is visible as drift). Entries are the deduplicated, sorted set of distinct request/response shapes; CI-only /ci/* hooks are excluded.'
+    update    = 'Deliberate changes only: download the BingeMote-contract-golden artifact from the helper-e2e run, review the diff, commit. Never hand-edit. A helper+golden change in one PR passes this gate; the golden diff IS the review.'
     entries   = $canonEntries
 }
 $generated = ($goldenObj | ConvertTo-Json -Depth 10) -replace "`r`n", "`n"

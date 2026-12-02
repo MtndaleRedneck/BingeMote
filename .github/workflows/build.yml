@@ -366,11 +366,51 @@ jobs:
             shipping-upgrade.log
           if-no-files-found: ignore
 
+      # The recorded helper contract is uploaded ONLY after a denylist scan of EVERY
+      # value passes: a leaked token, password, request id, pair code or account name
+      # must never sit in a public artifact, even on a drift failure. Same rules as
+      # ContractGoldenTest.noSecretsSurviveTheCapture; a scan failure blocks the upload,
+      # not the job (the drift gate already decides the job).
+      - name: Scan the captured contract for secrets
+        id: contract-secret-scan
+        if: always()
+        shell: pwsh
+        run: |
+          $denyKeys = @('token','password','vlcpassword','adoptrequestid','requestid','code')
+          $bad = 0
+          function Scan-Node($node, $where) {
+            if ($null -eq $node) { return }
+            if ($node -is [System.Management.Automation.PSCustomObject]) {
+              foreach ($p in $node.PSObject.Properties) {
+                if (($denyKeys -contains $p.Name.ToLower()) -and ($p.Value -is [string]) -and $p.Value -ne '' -and $p.Value -ne '<redacted>' -and $p.Value -ne '<hex64>') {
+                  Write-Host "SECRET-LIKE VALUE: key $($p.Name) at $where"; $script:bad++
+                }
+                Scan-Node $p.Value "$where.$($p.Name)"
+              }
+              return
+            }
+            if ($node -is [System.Collections.IEnumerable] -and $node -isnot [string]) {
+              $i = 0; foreach ($x in $node) { Scan-Node $x "$where[$i]"; $i++ }
+              return
+            }
+            if ($node -is [string]) {
+              if ($node -match '^[0-9a-f]{64}$') { Write-Host "TOKEN-SHAPED VALUE at $where"; $script:bad++ }
+              if ($node -match '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') { Write-Host "UUID-SHAPED VALUE at $where"; $script:bad++ }
+              $m = [regex]::Match($node, 'C:[/\\]+Users[/\\]+([^/\\"]+)')
+              if ($m.Success -and $m.Groups[1].Value -ne '<user>') { Write-Host "USER-PROFILE PATH at $where"; $script:bad++ }
+            }
+          }
+          $files = @(Get-ChildItem contract/contract-golden*.json -ErrorAction SilentlyContinue)
+          if ($files.Count -eq 0) { Write-Host 'no captured contract files; nothing to scan'; exit 0 }
+          foreach ($f in $files) { Scan-Node ($f | Get-Content -Raw | ConvertFrom-Json) $f.Name }
+          if ($bad -gt 0) { Write-Host "contract secret scan FAILED ($bad findings) - artifact upload blocked"; exit 1 }
+          Write-Host 'contract secret scan passed'
+
       # The recorded helper contract, on every outcome: bootstraps the committed golden
       # and carries the generated copy for review whenever the gate fails on drift.
       - name: Upload the captured helper contract
         uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && steps.contract-secret-scan.outcome == 'success'
         with:
           name: BingeMote-contract-golden
           path: contract/contract-golden*.json

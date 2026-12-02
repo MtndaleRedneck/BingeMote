@@ -9,13 +9,16 @@ import org.junit.Test
 import java.io.File
 
 /**
- * Contract drift gate between the real Windows helper and the phone app.
+ * Shape checks for the helper contract golden - NOT the drift gate.
  *
- * contract/contract-golden.json is generated ONLY by scripts/helper-e2e.ps1 running the
- * real installed helper on windows-latest (its header says so). These tests feed the
- * recorded answers through the app's own parsing code and assert the shapes the phone
- * depends on, so a helper-side change that would silently strand the phone's demo data
- * or parsers fails here the same day, on the free runners, before any release.
+ * Drift detection is the exact-string compare at the end of scripts/helper-e2e.ps1
+ * (canonical text vs the committed file; any wording, field, status or shape change
+ * fails the helper-e2e job). This class validates the COMMITTED file's shape only:
+ * schema, coverage of the phone-consumed endpoints, readable error bodies, that a
+ * recorded /pair answer still parses through the app's own production parser, and that
+ * no secret-shaped value survived the capture. contract/contract-golden.json is
+ * generated ONLY by scripts/helper-e2e.ps1 running the real installed candidate helper
+ * on windows-latest (its header says so).
  */
 class ContractGoldenTest {
 
@@ -118,18 +121,43 @@ class ContractGoldenTest {
 
     @Test
     fun noSecretsSurviveTheCapture() {
-        // The capture redacts tokens, passwords and request ids; the committed golden
-        // must never carry live auth material, even though CI values are per-run.
-        val text = goldenFile().readText()
-        for (key in listOf("vlcPassword", "password", "adoptRequestId", "token")) {
-            val m = Regex("\"$key\"\\s*:\\s*\"([^\"]+)\"").findAll(text)
-            for (hit in m) {
-                val v = hit.groupValues[1]
-                assertTrue(
-                    "golden field \"$key\" carries an unredacted value",
-                    v == "<redacted>" || v == "<hex64>" || v.isEmpty(),
-                )
+        // EVERY value in the file is scanned, not a conventional key list: a leaked
+        // request id, pair code, token-shaped string, UUID, or user-profile path in ANY
+        // field fails here. The capture redacts before recording; this test is the second
+        // wall, and CI gates the failure-artifact upload on the same rules.
+        val denyKeys = setOf("token", "password", "vlcpassword", "adoptrequestid", "requestid", "code")
+        val hex64 = Regex("^[0-9a-f]{64}$")
+        val uuid = Regex("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+        val userPath = Regex("C:[/\\\\]+Users[/\\\\]+([^/\\\\\"]+)")
+        fun check(node: Any?, where: String) {
+            when (node) {
+                is JSONObject -> {
+                    for (key in node.keys()) {
+                        val v = node.get(key)
+                        if (key.lowercase() in denyKeys && v is String) {
+                            assertTrue(
+                                "golden field \"$key\" at $where carries an unredacted value",
+                                v == "<redacted>" || v == "<hex64>" || v.isEmpty(),
+                            )
+                        }
+                        check(v, "$where.$key")
+                    }
+                }
+                is JSONArray -> for (i in 0 until node.length()) check(node.get(i), "$where[$i]")
+                is String -> {
+                    assertTrue("token-shaped value at $where (64-hex outside a redacted field)", !hex64.matches(node))
+                    assertTrue("UUID-shaped value at $where (live request ids must be redacted)", !uuid.matches(node))
+                    val m = userPath.find(node)
+                    if (m != null) {
+                        assertTrue(
+                            "user-profile path at $where carries an account name (${m.groupValues[1]})",
+                            m.groupValues[1] == "<user>",
+                        )
+                    }
+                }
+                else -> Unit
             }
         }
+        check(JSONObject(goldenFile().readText()), "golden")
     }
 }
