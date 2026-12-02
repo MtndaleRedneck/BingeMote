@@ -396,10 +396,20 @@ class StreamServer(private val context: Context, private val wifiAddr: InetAddre
     /** True once the first request was served: the shutdown watchdog arms only after this. */
     @Volatile var servedAny = false
 
+    /** Epoch ms until which the service is still needed for a movie whose handoff fully succeeded (URL given and the play call
+     *  returned) but whose first fetch has not started: [servedAny] and [openStreams] are idle in that window. Armed only by a
+     *  successful attempt (a failed tap never arms it, so it can never erase an earlier tap's protection), cleared on the first
+     *  valid fetch, and it expires on its own so a player that died right after play() cannot pin the service. */
+    @Volatile var awaitingFirstFetchUntil = 0L
+    fun armAwaitingFirstFetch() { awaitingFirstFetchUntil = System.currentTimeMillis() + AWAITING_FIRST_FETCH_MS }
+    val awaitingFirstFetch: Boolean get() = System.currentTimeMillis() < awaitingFirstFetchUntil
+
     /** S9: one in-flight cache copy per URI. */
     private val copyLocks = java.util.concurrent.ConcurrentHashMap<String, Object>()
 
     companion object {
+        /** How long a successful handoff keeps the service alive while waiting for the player's first fetch. */
+        const val AWAITING_FIRST_FETCH_MS = 30_000L
         private val activeTokens = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
         /** M1/Tab: PROCESS-WIDE concurrent-provider budget, shared across
          *  sessions: a parked provider thread/FD survives its own session (it
@@ -617,9 +627,11 @@ class StreamServer(private val context: Context, private val wifiAddr: InetAddre
             // to send bytes - not any stray request line. Arming on junk (bad token,
             // 404 path, port scan) would strand the service on the served rule forever.
             servedAny = true
+            awaitingFirstFetchUntil = 0L
             return serveFile(client, cached, cached.length(), range, req)
             }
             servedAny = true
+            awaitingFirstFetchUntil = 0L
             serveChannel(client, guarded, size, range, guessMime(uri), req)
         }
         } finally { closeThenRemove(guarded) }
