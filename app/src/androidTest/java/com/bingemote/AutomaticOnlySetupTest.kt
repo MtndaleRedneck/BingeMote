@@ -253,12 +253,17 @@ class AutomaticOnlySetupTest {
         // that is reported as a layout fact (the two cannot share the viewport), never swiped anyway.
         val trace = StringBuilder()
         val dp = InstrumentationRegistry.getInstrumentation().targetContext.resources.displayMetrics.density
+        // Uniqueness cannot be proven from a partial walk (an unreadable subtree could hold a duplicate), so the three texts are
+        // also counted through UiAutomator's own query, an independent traversal: each must match exactly one node.
+        fun uniqueTexts(): Boolean = try {
+            listOf("Or type the PC's address:", "Use this address", PAIR_CODE_LABEL).all { device.findObjects(By.text(it)).size == 1 }
+        } catch (e: Exception) { false }
         while (nudges <= 10) {
             before = readSetup()
             trace.append("read#").append(nudges).append(": ")
                 .append(if (before == null) "no snapshot" else before.describe()).append(" problem=")
                 .append(if (before == null) "n/a" else before.preconditionProblem()?.substringBefore(": complete=")).append('\n')
-            if (before != null && before.preconditionProblem() == null) {
+            if (before != null && before.preconditionProblem() == null && (before.complete || uniqueTexts())) {
                 // Run 46154390375: read#0 satisfied the precondition, then the very next read (the final gate) found the
                 // pair-code label gone, and the saved hierarchy mixed scrolled and unscrolled positions, so the page
                 // was still moving or the tree was mid-update (cause not observed).
@@ -320,7 +325,8 @@ class AutomaticOnlySetupTest {
             nudges++
         }
         val finalRead = readSetup()
-        val preWhy = if (finalRead == null) "no accessibility snapshot" else finalRead.preconditionProblem()
+        val preWhy = if (finalRead == null) "no accessibility snapshot"
+            else finalRead.preconditionProblem() ?: if (!finalRead.complete && !uniqueTexts()) "partial tree walk and the three texts are not each unique by UiAutomator query" else null
         if (preWhy != null) {
             run {
                 try { device.dumpWindowHierarchy(java.io.File(ctx.getExternalFilesDir(null), "bm-setup-viewport-trace.xml")) } catch (e: Exception) {}

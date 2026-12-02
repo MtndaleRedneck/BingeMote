@@ -50,6 +50,8 @@ for f in "${failed[@]}"; do
   tr -d '\r' < "$one" > "$clean"; cat "$clean" >> "$retry"; cat "$clean"
   [ "$rc" -eq 0 ] || refuse "retry of $c#$m exited $rc"
   ! grep -Eq "$MARKERS" "$clean" || refuse "failure marker in the retry output of $c#$m"
+  # OK (1 test) alone is not trusted: any failure summary, failure list or -2 status block in the same output refuses.
+  ! grep -Eq 'FAILURES!!!|^Tests run:.*Failures:|^There w(as|ere) [0-9]+ failure|^INSTRUMENTATION_STATUS_CODE: -2' "$clean" || refuse "retry of $c#$m output carries a failure summary or failed status block"
   [ "$(grep -cx 'OK (1 test)' "$clean" || true)" -eq 1 ] || refuse "retry of $c#$m did not return OK (1 test)"
   msg="FLAKE RETRY used: $c#$m (failed once, passed alone; reported, not hidden)"
   echo "$msg" | tee -a "$retry"
