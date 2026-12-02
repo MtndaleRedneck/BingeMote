@@ -41,6 +41,12 @@ object AutoSetupCheck {
         // The PC says nothing is set up at all: never call that done, and never call it a
         // refusal - VLC was never asked. Setup did not finish on the PC.
         if (!attest.configured) return Outcome.INCOMPLETE
+        // The phone's own half must be whole before ANY green, whatever the probe says: a blank
+        // stored copy leaves the pairing half-finished (isFullyPaired needs it), and the helper's
+        // probe reports what the PC holds, not what THIS phone holds - the relay never probes the
+        // phone's copy either, so nothing else ever backfills it. Adopt the PC's current copy
+        // once. A spent or missing grant means setup never finished - INCOMPLETE.
+        if (store.vlcPassword.isBlank() && VlcAuthRepair.tryHealOnce(store) == null) return Outcome.INCOMPLETE
         // The helper's VERIFIED probe of the running VLC, when it has one: the probe used the
         // very password the vlcrc holds, so "stale" is a proven refusal by a VLC that read its
         // settings before they were written (a restart loads them). Only this may be REFUSED.
@@ -50,10 +56,6 @@ object AutoSetupCheck {
             "stale" -> return Outcome.REFUSED
         }
         // Older helper without the verified probe: keep the phone-side relay probe below.
-        // A blank stored copy leaves the pairing half-finished (isFullyPaired needs it) and the
-        // relay never probes the phone's copy, so nothing else ever backfills it: adopt the PC's
-        // current copy once. A spent or missing grant means setup never finished - INCOMPLETE.
-        if (store.vlcPassword.isBlank() && VlcAuthRepair.tryHealOnce(store) == null) return Outcome.INCOMPLETE
         // One coherent target per probe: a heal or re-pair can never mix the host and password.
         // Null (store broke mid-check) lands in INCOMPLETE - the setup state is simply not whole.
         return try {
@@ -62,8 +64,11 @@ object AutoSetupCheck {
             Outcome.OK
         } catch (e: Vlc.BadAuth) {
             // The one allowed heal: fetch the PC's current copy once (never push ours at a
-            // refusal), then re-check once.
-            if (VlcAuthRepair.tryHealOnce(store) == null) return Outcome.REFUSED
+            // refusal), then re-check once. A failed heal proves nothing about VLC - the grant
+            // may be spent or the PC mid-write - so this unverified path is UNKNOWN, never a
+            // refusal claim: REFUSED is reserved for where VLC itself was asked and answered
+            // no (the verified probe above, or the post-heal re-check below).
+            if (VlcAuthRepair.tryHealOnce(store) == null) return Outcome.SETUP_UNKNOWN
             try {
                 val vt2 = store.vlcTarget() ?: return Outcome.INCOMPLETE   // re-read: the heal just changed the password
                 Vlc.status(vt2.host, vt2.port, vt2.password)

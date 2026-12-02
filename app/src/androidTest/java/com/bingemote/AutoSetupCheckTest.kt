@@ -151,10 +151,10 @@ class AutoSetupCheckTest {
             else 401 to "{}"
         }).start()
 
-    private fun helperServer(configured: Boolean, pending: Boolean, adoptPassword: String? = null, adoptCalls: AtomicInteger? = null, relayTarget: Int? = null, relayPassword: String? = null): FakeServer =
+    private fun helperServer(configured: Boolean, pending: Boolean, adoptPassword: String? = null, adoptCalls: AtomicInteger? = null, relayTarget: Int? = null, relayPassword: String? = null, vlcAuth: String? = null): FakeServer =
         FakeServer({ _, path, _, body ->
             when {
-                path == "/vlc/setup-status" -> 200 to """{"configured":$configured,"pending":$pending}"""
+                path == "/vlc/setup-status" -> 200 to ("{\"configured\":$configured,\"pending\":$pending" + (if (vlcAuth != null) ",\"vlcAuth\":\"$vlcAuth\"" else "") + "}")
                 // The real helper relays the phone's VLC requests to loopback VLC with the PC's current password.
                 path == "/vlc/relay" && relayTarget != null -> VlcRelayForward.forward(relayTarget, relayPassword, body)
                 path == "/vlc/adopt" && adoptPassword != null && !body.contains("\"ack\":true") -> {
@@ -166,6 +166,32 @@ class AutoSetupCheckTest {
                 else -> 404 to "{}"
             }
         }, HelperTls.context).start()
+
+    @Test
+    fun blankCopyWithVerifiedProbeIsIncomplete() {
+        // I2 blocker: the verified probe (vlcAuth present) must not skip the phone-side copy
+        // check. A blank stored copy with no adopt grant left is INCOMPLETE - never an OK
+        // green on the PC's say-so alone.
+        val store = freshStore()
+        val helper = helperServer(configured = true, pending = false, vlcAuth = "ok")
+        try {
+            pairWithHelper(store, helper.port, null)
+            assertEquals(AutoSetupCheck.Outcome.INCOMPLETE, AutoSetupCheck.run(store))
+        } finally { helper.stop() }
+    }
+
+    @Test
+    fun blankCopyWithVerifiedProbeHealsThenOk() {
+        // The same blank copy heals through the adopt grant first; only then does the verified
+        // probe's "ok" green the check.
+        val store = freshStore()
+        val helper = helperServer(configured = true, pending = false, adoptPassword = "pw-healed", vlcAuth = "ok")
+        try {
+            pairWithHelper(store, helper.port, null)
+            assertEquals(AutoSetupCheck.Outcome.OK, AutoSetupCheck.run(store))
+            assertEquals("pw-healed", store.vlcPassword)
+        } finally { helper.stop() }
+    }
 
     @Test
     fun configuredAndVlcAnswersIsOk() {
@@ -194,17 +220,18 @@ class AutoSetupCheckTest {
     }
 
     @Test
-    fun stalePhonePasswordWithSpentGrantIsRefused() {
+    fun stalePhonePasswordWithSpentGrantIsSetupUnknown() {
         // E7: the PC's copy is the same superseded password the phone holds, VLC has the
         // current one (relay 401 -> 422 -> the one allowed heal), and the one-shot adopt grant
-        // is already spent (410) - the heal cannot fix it: REFUSED, never a false ready, and
-        // the re-pair guidance stands.
+        // is already spent (410) - the heal cannot fix it. I2: this old path is UNVERIFIED
+        // (VLC's answer to the PC's CURRENT copy was never seen after the failed heal), so
+        // the outcome is SETUP_UNKNOWN - never a false ready, never an unverified refusal.
         val store = freshStore()
         val vlc = vlcServer("new-pw")
         val helper = helperServer(configured = true, pending = false, adoptPassword = null, relayTarget = vlc.port, relayPassword = "old-pw")
         try {
             store.vlcPort = vlc.port; pairWithHelper(store, helper.port, "old-pw")
-            assertEquals(AutoSetupCheck.Outcome.REFUSED, AutoSetupCheck.run(store))
+            assertEquals(AutoSetupCheck.Outcome.SETUP_UNKNOWN, AutoSetupCheck.run(store))
         } finally { helper.stop(); vlc.stop() }
     }
 
@@ -237,7 +264,7 @@ class AutoSetupCheckTest {
         // Relay world: the probe runs with the PC's current password, never the phone's stored
         // copy - a stale copy on the phone breaks nothing and triggers no adoption fetch.
         // (The adopt-heal still covers the PC's copy being refused and the blank-copy backfill;
-        // see refusedWithSpentGrantIsRefused and noPasswordAtPairFinishHealsThroughAdopt.)
+        // see refusedWithSpentGrantIsSetupUnknown and noPasswordAtPairFinishHealsThroughAdopt.)
         val store = freshStore()
         val adoptCalls = AtomicInteger(0)
         val vlc = vlcServer("pw-2") // VLC only takes the PC's current password
@@ -251,16 +278,44 @@ class AutoSetupCheckTest {
     }
 
     @Test
-    fun refusedWithSpentGrantIsRefused() {
-        // VLC refuses the PC's own copy (relay 401 -> 422 -> the one allowed heal) and the
-        // grant is spent (adopt -> 410): REFUSED, and the stored copy is never overwritten.
+    fun verifiedStaleProbeIsRefused() {
+        // vlcAuth "stale": the helper probed the running VLC with the vlcrc's own password and
+        // VLC rejected it - the VERIFIED refusal, the only probe-only path that may say so.
+        val store = freshStore()
+        val helper = helperServer(configured = true, pending = false, vlcAuth = "stale")
+        try {
+            pairWithHelper(store, helper.port, "pw-1")
+            assertEquals(AutoSetupCheck.Outcome.REFUSED, AutoSetupCheck.run(store))
+        } finally { helper.stop() }
+    }
+
+    @Test
+    fun postHealRecheckRefusalIsRefused() {
+        // Old path, the heal succeeds, and the re-check is refused again: VLC has now answered
+        // no to the PC's freshly served copy - a verified refusal, REFUSED stands.
+        val store = freshStore()
+        val vlc = vlcServer("new-pw")
+        val helper = helperServer(configured = true, pending = false, adoptPassword = "served-pw", relayTarget = vlc.port, relayPassword = "old-pw")
+        try {
+            store.vlcPort = vlc.port; pairWithHelper(store, helper.port, "old-pw")
+            assertEquals(AutoSetupCheck.Outcome.REFUSED, AutoSetupCheck.run(store))
+            assertEquals("served-pw", store.vlcPassword) // the healed copy is kept
+        } finally { helper.stop(); vlc.stop() }
+    }
+
+    @Test
+    fun refusedWithSpentGrantIsSetupUnknown() {
+        // VLC refuses the relayed copy (relay 401 -> 422 -> the one allowed heal) and the
+        // grant is spent (adopt -> 410). I2: REFUSED is reserved for a VERIFIED refusal (the
+        // helper's vlcAuth probe, or the post-heal re-check); this unverified old path lands
+        // SETUP_UNKNOWN - and the stored copy is still never overwritten.
         val store = freshStore()
         val vlc = vlcServer("other") // every password the PC has is refused
         val helper = helperServer(configured = true, pending = false, relayTarget = vlc.port, relayPassword = "stale") // adopt -> 410
         try {
             store.vlcPort = vlc.port; pairWithHelper(store, helper.port, "stale")
-            assertEquals(AutoSetupCheck.Outcome.REFUSED, AutoSetupCheck.run(store))
-            assertEquals("stale", store.vlcPassword) // a refusal never overwrites the stored copy
+            assertEquals(AutoSetupCheck.Outcome.SETUP_UNKNOWN, AutoSetupCheck.run(store))
+            assertEquals("stale", store.vlcPassword) // a failed heal never overwrites the stored copy
         } finally { helper.stop(); vlc.stop() }
     }
 

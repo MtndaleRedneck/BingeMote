@@ -104,6 +104,11 @@ internal static class Program
         /// Entries are never silently dropped (fail-closed), so invalidation is a marked,
         /// logged, visible state - not removal.</summary>
         public bool NeedsRepair { get; set; }
+        /// <summary>Paired by a build that has encrypted pairing (set at pair time, persisted).
+        /// The pre-secure marker keys on this, not on the app version stamp: if the version-stamp
+        /// save failed, the next start must never mark a phone that paired AFTER the update.
+        /// Old configs lack the key, so their entries deserialize as false - pre-secure.</summary>
+        public bool SecurePairing { get; set; }
     }
 
     /// <summary>One entry per paired phone. Pairing adds one; Remove takes one out.</summary>
@@ -510,7 +515,8 @@ internal static class Program
                 if (p.TryGetProperty("adoptServedAtUtc", out var asa) && asa.GetString() is string asas
                     && DateTime.TryParse(asas, null, System.Globalization.DateTimeStyles.RoundtripKind, out var asad))
                     adoptAt = asad;
-                phones.Add(new PairedPhone { Token = t, Name = string.IsNullOrWhiteSpace(n) ? "Phone " + (phones.Count + 1) : n, AdoptSpent = spent, AdoptRequestId = adoptReq, AdoptServedAtUtc = adoptAt, NeedsRepair = needsRepair });
+                var securePairing = p.TryGetProperty("securePairing", out var spp) && spp.GetBoolean();
+                phones.Add(new PairedPhone { Token = t, Name = string.IsNullOrWhiteSpace(n) ? "Phone " + (phones.Count + 1) : n, AdoptSpent = spent, AdoptRequestId = adoptReq, AdoptServedAtUtc = adoptAt, NeedsRepair = needsRepair, SecurePairing = securePairing });
             }
         // 1.2 stored bare tokens without names; those phones show as "Phone 1" etc.
         if (phones.Count == 0 && root.TryGetProperty("tokens", out var ts))
@@ -637,7 +643,7 @@ internal static class Program
             {
                 json = JsonSerializer.Serialize(new
                 {
-                    phones = PhonesSnapshot().Select(p => new { token = p.Token, name = p.Name, adoptSpent = p.AdoptSpent, adoptRequestId = p.AdoptRequestId, adoptServedAtUtc = p.AdoptServedAtUtc?.ToString("o"), needsRepair = p.NeedsRepair }).ToArray(),
+                    phones = PhonesSnapshot().Select(p => new { token = p.Token, name = p.Name, adoptSpent = p.AdoptSpent, adoptRequestId = p.AdoptRequestId, adoptServedAtUtc = p.AdoptServedAtUtc?.ToString("o"), needsRepair = p.NeedsRepair, securePairing = p.SecurePairing }).ToArray(),
                     pendingVlcPassword = PendingVlcDurable,
                     pendingVlcStagedOver = PendingVlcStagedOverDurable,
                     pendingVlcStagedOverUncertain = PendingVlcStagedOverUncertainDurable,
@@ -720,14 +726,17 @@ internal static class Program
     private static void MarkPreSecurePairings()
     {
         if (!VersionOlderThan(ParseVersionText(LastRunVersion), FirstSecurePairingVersion)) return;
+        // Only entries that predate encrypted pairing are marked - never a phone paired by a
+        // secure build. Keyed on the entry's own persisted marker, not the version stamp alone:
+        // if the stamp's save failed, a re-run of this method must not touch post-update pairings.
         PairedPhone[] stale;
-        lock (PhonesLock) { stale = Phones.Where(ph => !ph.NeedsRepair).ToArray(); }
+        lock (PhonesLock) { stale = Phones.Where(ph => !ph.NeedsRepair && !ph.SecurePairing).ToArray(); }
         if (stale.Length == 0) return;
         Log("Update from " + (LastRunVersion ?? "a version before stamping") + ": " + stale.Length
             + (stale.Length == 1 ? " paired phone was" : " paired phones were") + " set up before encrypted pairing and cannot connect anymore; marked \"needs re-pairing\". Pair again from this PC.");
         foreach (var ph in stale)
             Log("  \"" + ph.Name + "\" now shows as needing re-pairing (paired before encrypted pairing).");
-        lock (PhonesLock) { foreach (var ph in Phones) ph.NeedsRepair = true; }
+        lock (PhonesLock) { foreach (var ph in Phones.Where(ph => !ph.SecurePairing)) ph.NeedsRepair = true; }
         try { SaveConfig(); } catch (Exception ex) { Log("Could not save the re-pairing marks: " + ex.Message); }
     }
 
