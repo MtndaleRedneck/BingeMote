@@ -96,6 +96,13 @@ class Store internal constructor(
         get() = prefs.getBoolean("haptics", true)
         set(v) = prefs.edit().putBoolean("haptics", v).apply()
 
+    /** Last-known "VLC isn't open" state: the remote screen's first frame paints this instead
+     *  of guessing, so the hero never flashes one text and swaps a beat later. A poll corrects
+     *  it within one cycle when the world changed. */
+    var vlcWasClosed: Boolean
+        get() = prefs.getBoolean("vlcWasClosed", false)
+        set(v) = prefs.edit().putBoolean("vlcWasClosed", v).apply()
+
     /** Keep the PC awake while a video is loaded in VLC (screen may still turn off;
      * minimized VLC sleeps normally). Default ON for new installs; a saved choice is kept.
      * The PC behavior itself ships with the reviewed helper change; helpers that don't

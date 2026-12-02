@@ -168,7 +168,23 @@ internal sealed class HttpServer : IDisposable
                     try
                     {
                         var s = VlcSetup.StatusSnapshot();
-                        Reply(res, 200, JsonSerializer.Serialize(new { configured = s.configured, pending = s.pending }));
+                        // Verified VLC auth state, probed only when the file holds a complete setup
+                        // with nothing owed. "stale" means the running VLC just refused the very
+                        // password the file holds - a verified fact, not a guess: that VLC read its
+                        // settings before this write and loads them on its next start. "closed"
+                        // means no VLC answered on loopback. Never asserted without the probe.
+                        string vlcAuth = "unprobed";
+                        if (s.configured && !s.pending)
+                        {
+                            var pwNow = VlcSetup.EffectivePassword() ?? "";
+                            int portNow = int.TryParse(VlcSetup.ReadVlcrcValue("http-port"), out var pp) && pp is > 0 and <= 65535 ? pp : 8080;
+                            if (pwNow.Length != 0)
+                            {
+                                int code = await VlcRelay.ProbeAuth(portNow, pwNow);
+                                vlcAuth = code == 200 ? "ok" : code == 401 ? "stale" : "closed";
+                            }
+                        }
+                        Reply(res, 200, JsonSerializer.Serialize(new { configured = s.configured, pending = s.pending, vlcAuth }));
                     }
                     catch (VlcSetup.VlcrcUnreadableException)
                     {
@@ -365,7 +381,10 @@ internal sealed class HttpServer : IDisposable
     {
         var token = req.Headers["X-BingeMote-Token"];
         if (token == null) return false;
-        lock (Program.PhonesLock) { return Program.Phones.Any(p => ConstantTimeEq(token, p.Token)); }
+        // A phone marked "needs re-pairing" is refused like an unknown one: its pairing
+        // predates encrypted pairing and the current phone apps will not use it, so the
+        // entry is visibly invalid on the PC rather than silently answering.
+        lock (Program.PhonesLock) { return Program.Phones.Any(p => !p.NeedsRepair && ConstantTimeEq(token, p.Token)); }
     }
 
     private static Program.PairedPhone? FindPhone(HttpListenerRequest req)
@@ -460,7 +479,12 @@ internal sealed class HttpServer : IDisposable
             Reply(res, 403, "{\"error\":\"bad code\"}");
             return;
         }
-        if (Program.PhonesCount >= Program.MaxPhones)
+        // Same-name re-pair replaces the old entry instead of adding a twin: the phone that
+        // pairs again under its old name takes over that slot, dead token and all.
+        var pendingName = Program.PendingPhoneName;
+        var replacesName = pendingName != null
+            && Program.PhonesSnapshot().Any(p => string.Equals(p.Name, pendingName, StringComparison.OrdinalIgnoreCase));
+        if (Program.PhonesCount >= Program.MaxPhones && !replacesName)
         {
             Program.Log("Pairing refused - already " + Program.MaxPhones + " phones paired.");
             Reply(res, 409, "{\"error\":\"too many phones\",\"detail\":\"This PC already has " + Program.MaxPhones + " phones paired. Remove one in the BingeMote window on the PC to make room.\"}");
@@ -555,11 +579,21 @@ internal sealed class HttpServer : IDisposable
     internal static bool TrySavePair(string token, ref string? phoneName, string? freshCandidate, out string? livePendingInstead)
     {
         livePendingInstead = null;
+        var replaced = new List<Program.PairedPhone>();
         lock (Program.ConfigSaveLock)
         {
             lock (Program.PhonesLock)
             {
                 if (string.IsNullOrWhiteSpace(phoneName)) phoneName = "Phone " + (Program.Phones.Count + 1);
+                // Same-name re-pair replaces: the old entry (often a "needs re-pairing" one)
+                // leaves the list in the same transaction, so the list never shows a phone
+                // twice or keeps its dead pairing beside the live one.
+                replaced = Program.Phones.Where(p => string.Equals(p.Name, phoneName!.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+                if (replaced.Count > 0)
+                {
+                    Program.Phones.RemoveAll(p => string.Equals(p.Name, phoneName!.Trim(), StringComparison.OrdinalIgnoreCase));
+                    Program.Log("Re-pair under the name \"" + phoneName!.Trim() + "\" replaces the older entry.");
+                }
                 Program.Phones.Add(new Program.PairedPhone { Token = token, Name = phoneName!.Trim() });
             }
             // E2: a superseded pending record is cleared in the SAME save as the phone
@@ -582,7 +616,7 @@ internal sealed class HttpServer : IDisposable
             catch (Exception ex)
             {
                 VlcSetup.RestorePendingSnapshotWithinSaveLock(priorPending.prior, priorPending.priorSup, priorPending.priorOver, priorPending.priorOverUncertain);
-                lock (Program.PhonesLock) { Program.Phones.RemoveAll(p => p.Token == token); }
+                lock (Program.PhonesLock) { Program.Phones.RemoveAll(p => p.Token == token); Program.Phones.AddRange(replaced); }
                 Program.Log("Pairing could not be saved: " + ex.Message);
                 return false;
             }
