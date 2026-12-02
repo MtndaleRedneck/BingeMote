@@ -112,7 +112,7 @@ class MediaControlsService : Service() {
                 else null
                 if (helper != null && seq != null) {
                     if (!seq.isCurrent()) { Diag.cmdsPairingDropped.incrementAndGet(); return@launch }
-                    val (win, winMuted) = helper
+                    val win = helper.volume; val winMuted = helper.mute
                     val next = (win + if (delta > 0) 5 else -5).coerceIn(0, 100)
                     HelperClient.volumeSet(seq.snapshot.host, seq.snapshot.helperPort, seq.snapshot.helperToken, next)
                     if (winMuted) {
