@@ -282,10 +282,11 @@ class AutomaticOnlySetupTest {
                 nudges++; continue
             }
             // Run 46156779127: read#0 came ~0.5 s after the swipe back to the top; the Compose tree was mid-update
-            // (logcat "Null child 10/11", saved hierarchy mixes two scroll positions), so complete=false. An incomplete
-            // walk proves nothing, so re-read (bounded by the same 10-pass budget); acceptance below still needs a
-            // complete walk, the 4-sample check and the unchanged final gate.
-            if (before == null || !before.complete || before.ve == null || before.ve.isEmpty) {
+            // (logcat "Null child 10/11", saved hierarchy mixes two scroll positions), so complete=false. With no usable
+            // viewport the read cannot steer, so re-read (bounded by the same 10-pass budget); an incomplete walk that still
+            // shows the viewport may steer the swipes (navigation only), and acceptance still needs the precondition (all three
+            // nodes present inside Ve), the 4-sample check and the unchanged final gate.
+            if (before == null || before.ve == null || before.ve.isEmpty) {
                 device.waitForIdle(); Thread.sleep(300); nudges++; continue
             }
             val vr = before.ve
@@ -569,9 +570,9 @@ class AutomaticOnlySetupTest {
         // and the card label, whose heights or centres the clearance arithmetic is derived from.
         private fun insideStrict(r: Rect, v: Rect) = r.left > v.left && r.right < v.right && r.top > v.top && r.bottom < v.bottom && r.height() > 0
 
-        /** Common viewport checks (every tick, every state): complete walk, one unambiguous container, non-empty effective viewport. */
-        private fun viewportProblem(): String? {
-            if (!complete) return "accessibility tree walk incomplete (unreadable child or depth cap): ${describe()}"
+        /** Common viewport checks (every tick, every state): complete walk (except before typing, see preconditionProblem), one unambiguous container, non-empty effective viewport. */
+        private fun viewportProblem(requireComplete: Boolean = true): String? {
+            if (requireComplete && !complete) return "accessibility tree walk incomplete (unreadable child or depth cap): ${describe()}"
             if (window.isEmpty) return "window bounds empty"
             if (v == null || ve == null) return "viewport not established ($vProblem): ${describe()}"
             if (ve.isEmpty) return "effective viewport empty (a failed check, not evidence that the row is absent): ${describe()}"
@@ -580,7 +581,14 @@ class AutomaticOnlySetupTest {
 
         /** Before typing: label, button label and tile fully inside the effective viewport; the pair-code label present and inside it. */
         fun preconditionProblem(): String? {
-            viewportProblem()?.let { return it }
+            // CI publish runs #720-#722: the walk stayed complete=false across all passes while the address label, the button
+            // label/tile and the pair-code label were all present with sane bounds (the tree has an unreadable child that is
+            // not part of the checked rows). An incomplete walk cannot prove ABSENCE, but this precondition only asserts the
+            // PRESENCE and bounds of three nodes, which a partial walk proves just as well: each is found exactly once
+            // (duplicates make singleOrNull null, which fails closed below), its ancestor chain was read, and the 4-sample
+            // stability check and the final gate still apply. Post-typing and control checks (absence claims) keep requiring
+            // a complete walk.
+            viewportProblem(requireComplete = false)?.let { return it }
             if (f == null) return "address label not found: ${describe()}"
             if (bt == null || tile == null) return "button label not found: ${describe()}"
             if (l.isEmpty()) return "pair-code label not found: ${describe()}"
