@@ -1390,7 +1390,9 @@ $contractPath = Join-Path $contractDir 'contract-golden.json'
 # poll counts and balloon counters vary run to run); identical calls (liveness probes,
 # state polls) collapse; entries sort by a stable key. The contract is the SET of distinct
 # request -> response shapes, not the call sequence, so run-to-run timing never false-fails.
-$canon = @{}
+# Ordinal, case-sensitive: a plain @{} hashtable has case-INSENSITIVE keys, so two
+genuinely different shapes differing only in string casing would silently collapse.
+$canon = [System.Collections.Generic.Dictionary[string,object]]::new([System.StringComparer]::Ordinal)
 foreach ($e in $script:Contract) {
     if ($e.path -like '/ci/*') { continue }
     $reqJ = ($e.request  | ConvertTo-Json -Compress -Depth 10)
@@ -1398,7 +1400,11 @@ foreach ($e in $script:Contract) {
     $key = $e.method + ' ' + $e.path + ' ' + $reqJ + ' -> ' + [string]$e.code + ' ' + $resJ
     if (-not $canon.ContainsKey($key)) { $canon[$key] = $e }
 }
-$canonEntries = @($canon.GetEnumerator() | Sort-Object Key | ForEach-Object { $_.Value })
+# Sort with an ordinal comparer too: culture-aware string sort can order case-only
+# differences differently across runners, which would false-fail the exact compare.
+[string[]]$canonKeys = $canon.Keys
+[Array]::Sort($canonKeys, [System.StringComparer]::Ordinal)
+$canonEntries = @($canonKeys | ForEach-Object { $canon[$_] })
 $goldenObj = [ordered]@{
     schema    = 1
     generator = 'scripts/helper-e2e.ps1 on windows-latest (real installed CANDIDATE helper only; the pinned 1.9.1 and prior-release baselines are exercised but never recorded, so a candidate regressing to an older answer is visible as drift). Entries are the deduplicated, sorted set of distinct request/response shapes; CI-only /ci/* hooks are excluded.'
