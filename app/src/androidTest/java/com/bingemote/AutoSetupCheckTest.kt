@@ -265,14 +265,16 @@ class AutoSetupCheckTest {
     }
 
     @Test
-    fun nothingConfiguredIsRefusedNotGreen() {
+    fun nothingConfiguredIsIncomplete() {
+        // I2 5b: "nothing configured on the PC" is its own honest state (INCOMPLETE), not a
+        // VLC refusal - no VLC contact happened, so the phone must not claim one.
         val store = freshStore()
         val vlcHits = AtomicInteger(0)
         val helper = helperServer(configured = false, pending = false)
         val vlc = vlcServer("pw-1", vlcHits)
         try {
             store.vlcPort = vlc.port; pairWithHelper(store, helper.port, "pw-1")
-            assertEquals(AutoSetupCheck.Outcome.REFUSED, AutoSetupCheck.run(store))
+            assertEquals(AutoSetupCheck.Outcome.INCOMPLETE, AutoSetupCheck.run(store))
             assertEquals(0, vlcHits.get()) // no probe: the PC says nothing is set up
         } finally { helper.stop(); vlc.stop() }
     }
@@ -315,12 +317,14 @@ class AutoSetupCheckTest {
     }
 
     @Test
-    fun badTokenIsRefused() {
+    fun badTokenIsBrokenPairing() {
+        // I2 5c: a 401 from the HELPER means the stored pairing token is dead - a broken
+        // pairing (BROKEN_PAIRING), not a VLC refusal. VLC was never contacted.
         val store = freshStore()
         val helper = FakeServer({ _, _, _, _ -> 401 to """{"error":"bad token"}""" }, HelperTls.context).start()
         try {
             store.vlcPort = helper.port; pairWithHelper(store, helper.port, "pw-1")
-            assertEquals(AutoSetupCheck.Outcome.REFUSED, AutoSetupCheck.run(store))
+            assertEquals(AutoSetupCheck.Outcome.BROKEN_PAIRING, AutoSetupCheck.run(store))
         } finally { helper.stop() }
     }
 

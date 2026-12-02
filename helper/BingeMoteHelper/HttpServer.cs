@@ -588,13 +588,14 @@ internal sealed class HttpServer : IDisposable
                 // Same-name re-pair replaces: the old entry (often a "needs re-pairing" one)
                 // leaves the list in the same transaction, so the list never shows a phone
                 // twice or keeps its dead pairing beside the live one.
-                replaced = Program.Phones.Where(p => string.Equals(p.Name, phoneName!.Trim(), StringComparison.OrdinalIgnoreCase)).ToList();
+                var nameTrimmed = phoneName!.Trim();
+                replaced = Program.Phones.Where(p => string.Equals(p.Name, nameTrimmed, StringComparison.OrdinalIgnoreCase)).ToList();
                 if (replaced.Count > 0)
                 {
-                    Program.Phones.RemoveAll(p => string.Equals(p.Name, phoneName!.Trim(), StringComparison.OrdinalIgnoreCase));
-                    Program.Log("Re-pair under the name \"" + phoneName!.Trim() + "\" replaces the older entry.");
+                    Program.Phones.RemoveAll(p => string.Equals(p.Name, nameTrimmed, StringComparison.OrdinalIgnoreCase));
+                    Program.Log("Re-pair under the name \"" + nameTrimmed + "\" replaces the older entry.");
                 }
-                Program.Phones.Add(new Program.PairedPhone { Token = token, Name = phoneName!.Trim() });
+                Program.Phones.Add(new Program.PairedPhone { Token = token, Name = nameTrimmed });
             }
             // E2: a superseded pending record is cleared in the SAME save as the phone
             // record - never restaged, never served again.
