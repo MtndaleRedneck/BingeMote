@@ -21,6 +21,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.ui.platform.LocalContext
 import com.bingemote.stream.PhoneMovies
 import com.bingemote.stream.StreamCoordinator
+import com.bingemote.stream.StreamService
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -271,6 +272,17 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
      *  (in_play). Sidecar subtitles ride as :input-slave options. */
     fun streamPlay(item: BrowseItem) {
         if (starting) return
+        // A tap while the PC is unreachable fails honestly BEFORE the serve machinery
+        // starts: the ongoing "Serving a movie to your PC" notification would otherwise
+        // claim a serve the unreachable PC can never fetch. Same unreachable rule as
+        // togglePause, but a deliberate tap earns the reason, not silence. Only
+        // `unreachable` gates: vlcClosed/vlcRefused fail fast at play() with their own
+        // honest error (and now stop the service), so no message asserts a cause the
+        // check did not verify.
+        if (remote.unreachable) {
+            error = "The PC isn't connected. Connect, then pick the movie."
+            return
+        }
         askStreamNotifPermissionOnce()
         starting = true
         // The tap's pairing generation: a storage-free volatile read, no Main lock wait. The IO
@@ -279,10 +291,12 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
         // stream is never silently retargeted to a PC paired after the tap.
         val tapGen = remote.store.pairingGeneration
         scope.launch(Dispatchers.IO) {
+            var serviceStarted = false
             try {
                 val receiver = StreamTarget.capture(remote.store) ?: throw Vlc.Unreachable("Could not reach VLC.")
                 if (remote.store.pairingGeneration != tapGen) throw PairingChanged()
                 val bound = StreamCoordinator.bind(context)
+                serviceStarted = true
                 try {
                     val movieUri = Uri.parse(item.uri)
                     val (url, subs) = StreamCoordinator.handoff(bound, movieUri, item.name, phoneSubs[item.uri] ?: emptyList())
@@ -292,6 +306,12 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
                 }
                 withContext(Dispatchers.Main) { onBack() }
             } catch (e: Exception) {
+                // A failure after the service started (PC dropped mid-handoff) strands the
+                // ongoing "Serving" notification: the watchdog never arms for a stream that
+                // never served. Stop the service so the claim dies with the failure.
+                if (serviceStarted) runCatching {
+                    context.startService(Intent(context, StreamService::class.java).setAction(StreamService.ACTION_STOP))
+                }
                 withContext(Dispatchers.Main) { error = plainPlayerError(e, "Couldn't start the stream.") }
             } finally { starting = false }
         }
