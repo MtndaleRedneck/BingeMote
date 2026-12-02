@@ -1,3 +1,12 @@
+## v1.13.0 - December 2, 2026
+
+The PC now tells a connected phone when an update is waiting.
+
+Pairs with BingeMote Android v1.21.0 - update both sides.
+
+**Changed**
+- The volume answer the phone already polls now also carries the waiting-update version, so the app can show its update note. No extra traffic, nothing to set up.
+
 ## v1.12.0 - December 1, 2026
 
 This update resets pairings made by older app versions, and re-pairing is built into the phone list.

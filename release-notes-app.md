@@ -1,3 +1,17 @@
+## v1.21.0 - December 2, 2026
+
+The Movies screen gets the Zephyr fixes, and the phone now tells you when the PC has an update waiting.
+
+Pairs with BingeMote PC v1.13.0 - update both sides.
+
+**Improved**
+- Movies: the header, the list/grid toggle, and the current path stay pinned at the top while you scroll, and the path crumb shows the whole path from the root folder.
+- While connected, the phone shows a note when a PC update is waiting, so you know to update the PC from the phone.
+
+**Changed**
+- The update banner on the Movies screen scrolls away with the list instead of covering it.
+- Browsing that starts on the phone no longer shows a reconnect notice; the banner is for the PC's own tab only.
+
 ## v1.20.0 - December 1, 2026
 
 The app no longer says everything is set up when it is not, and re-pairing after the update is a two-tap job.
