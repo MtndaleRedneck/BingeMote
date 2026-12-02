@@ -1,4 +1,4 @@
-## v1.11.0 - (date stamped at publish)
+## v1.11.0 - December 1, 2026
 
 The helper now talks to your phone over an encrypted, pinned connection, and your VLC setup is kept safe across updates and untidy shutdowns.
 
