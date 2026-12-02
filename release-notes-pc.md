@@ -1,3 +1,17 @@
+## v1.12.0 - December 1, 2026
+
+This update resets pairings made by older app versions, and re-pairing is built into the phone list.
+
+Pairs with BingeMote Android v1.20.0 - update both sides.
+
+**Changed**
+- Re-pairing a phone that the update knocked out replaces its old entry, whatever its name is. The phone keeps its spot in the list; you never get a duplicate entry or a "too many phones" error because of a dead one.
+- A phone entry that can no longer connect shows a "New code" button. Tap it, enter the code in the app on that phone, done.
+- The remove-a-phone confirmation is now one line.
+
+**Re-pairing required**
+- Every pairing made by app version 1.9.x or earlier stops working with this update and must be paired again. Pairings made by 1.10.x or 1.11.x before the pairing-key feature may also be marked for re-pairing if their last-use record is missing or unreadable. Use "New code" in the phone list.
+
 ## v1.11.0 - December 1, 2026
 
 The helper now talks to your phone over an encrypted, pinned connection, and your VLC setup is kept safe across updates and untidy shutdowns.

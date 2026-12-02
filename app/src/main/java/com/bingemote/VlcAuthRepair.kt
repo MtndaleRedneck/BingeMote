@@ -4,6 +4,13 @@ package com.bingemote
 object VlcAuthRepair {
     @Volatile private var healing = false
 
+    /** Why the last heal produced no password. GRANT_SPENT means the helper answered 410 on
+     *  the adopt fetch - the one-shot grant is gone and no retry will ever clear it, so
+     *  surfaces must say "setup didn't finish" (5b wording), never "try again in a moment".
+     *  UNAVAILABLE covers everything transient: no answer, busy window, store moved mid-heal. */
+    enum class FailReason { GRANT_SPENT, UNAVAILABLE }
+    @Volatile internal var lastFailReason: FailReason? = null
+
     /** The identity a heal is bound to: the FULL secure record (null for a legacy pairing)
      *  plus the endpoint/token it was captured with and the pending adopt request id - all
      *  from ONE locked section. Every send below uses THIS capture's token, and every local
@@ -62,8 +69,9 @@ object VlcAuthRepair {
         ack: (String, Int, String, String) -> Boolean = HelperClient::ackVlcAdoption,
     ): String? {
         if (healing) return null
-        val id = captureHealIdentity(store) ?: return null
+        val id = captureHealIdentity(store) ?: run { lastFailReason = FailReason.UNAVAILABLE; return null }
         healing = true
+        lastFailReason = null
         try {
             // Persist the request id before sending: a crash or a lost response replays the
             // same id (the helper re-serves it) instead of burning the one-shot grant. The
@@ -73,16 +81,21 @@ object VlcAuthRepair {
                 val minted = synchronized(pairingLock) {
                     if (!isCurrentLocked(store, id, id.vlcPassword)) false else { store.vlcAdoptRequestId = it; true }
                 }
-                if (!minted) return null
+                if (!minted) { lastFailReason = FailReason.UNAVAILABLE; return null }
             }
-            val pw = adopt(id.host, id.port, id.token, reqId) ?: return null
+            val pw = adopt(id.host, id.port, id.token, reqId) ?: run {
+                // A 410 from the adopt endpoint = the grant is SPENT (dead forever); any other
+                // failure (no answer, 503, busy window) is transient and may clear on its own.
+                lastFailReason = if (HelperClient.lastAdoptNoPasswordStatus == 410) FailReason.GRANT_SPENT else FailReason.UNAVAILABLE
+                return null
+            }
             // The password write lands ONLY while the stored record is still the exact one
             // that fetched it: a replacement/forget during the network call skips the
             // write - the old PC's password never lands on a new pairing.
             val wrote = synchronized(pairingLock) {
                 if (!isCurrentLocked(store, id, id.vlcPassword)) false else { store.vlcPassword = pw; true }
             }
-            if (!wrote) return null
+            if (!wrote) { lastFailReason = FailReason.UNAVAILABLE; return null }
             // The write HAS landed: from here the truthful own-write evidence is pw, whatever
             // ACK/clear do. Returning null here would reclassify a real write as "wrote
             // nothing" and let a restored-original state pass the post-heal ownership check.
@@ -102,6 +115,7 @@ object VlcAuthRepair {
             }
             return pw
         } catch (e: Exception) {
+            lastFailReason = FailReason.UNAVAILABLE
             return null
         } finally {
             healing = false

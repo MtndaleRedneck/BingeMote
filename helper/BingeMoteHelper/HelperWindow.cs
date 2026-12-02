@@ -610,20 +610,34 @@ internal sealed class HelperWindow : Form
             row.Controls.Add(remove);
             if (ph.NeedsRepair)
             {
-                // The pairing predates encrypted pairing: it can never connect again, so the
-                // row says so instead of looking usable. A same-name re-pair replaces it.
+                // The update's pairing reset knocked this entry out: it can never connect
+                // again, so the row says WHY (the update, not a generic "not connected") and
+                // offers the one-tap repair: a FRESH code for THIS entry. The re-pair replaces
+                // the dead entry by name (any name shape), so the phone keeps its slot, never twins.
+                var rePairW = FitWidth("New code", removeFont, 72);
+                var labelW = rowWidth - 14 - removeW - rePairW - 8 - 10 - 10;
                 name.Top = 5;
                 name.Height = name.PreferredHeight;
+                name.Width = labelW;
                 var note = new Label
                 {
-                    Text = "Needs re-pairing - pair this phone again with a new code.",
+                    Text = "The BingeMote update reset this pairing - tap New code, then enter it in the app on this phone.",
                     AutoEllipsis = true, AutoSize = false,
-                    Left = 14, Width = rowWidth - 14 - removeW - 10 - 10,
+                    Left = 14, Width = labelW,
                     Top = row.Height - 20, Height = 16,
                     Font = new Font("Segoe UI", 7.5f),
                     ForeColor = muted, BackColor = card,
                 };
                 row.Controls.Add(note);
+                var rePair = new ReadableButton
+                {
+                    Text = "New code", Width = rePairW, Height = 30,
+                    Left = remove.Left - rePairW - 8,
+                    Font = removeFont,
+                    BackColor = btnBg, ForeColor = text,
+                };
+                rePair.Click += (_, _) => StartRePair(phone);
+                row.Controls.Add(rePair);
                 remove.Top = (row.Height - remove.Height) / 2;
             }
             else
@@ -642,7 +656,7 @@ internal sealed class HelperWindow : Form
     private void RemovePhone(Program.PairedPhone ph)
     {
         if (!ConfirmDialog.Ask(this,
-                "Remove " + ph.Name + "? It stops controlling this PC right away. You can pair it again any time with a new code.",
+                "Remove " + ph.Name + "? It stops controlling this PC right away.",
                 "Remove")) return;
         // Transactional: the removal is durable before it is reported; a failed save restores it.
         lock (Program.ConfigSaveLock)
@@ -665,7 +679,7 @@ internal sealed class HelperWindow : Form
     {
         if (Program.PhonesCount == 0) return;
         if (!ConfirmDialog.Ask(this,
-                "Remove all phones? Every phone stops controlling this PC right away. Pair them again with new codes.",
+                "Remove all phones? Every phone stops controlling this PC right away.",
                 "Remove all")) return;
         // Transactional: the removal is durable before it is reported; a failed save restores it.
         lock (Program.ConfigSaveLock)
@@ -683,6 +697,28 @@ internal sealed class HelperWindow : Form
         }
         Program.Log("All phones removed.");
         RefreshPhones();
+    }
+
+    /// <summary>The one-tap repair for a dead entry: issue a FRESH code under the entry's own
+    /// name. When the phone enters it, the /pair handler's same-name replace (which always
+    /// covers needs-repairing entries) swaps the dead token for the new one in the same save -
+    /// no removal step, no typed name, no twin.</summary>
+    private void StartRePair(Program.PairedPhone ph)
+    {
+        if (Program.StoreBroken)
+        {
+            NoteDialog.Show(this, "The saved pairing data on this PC " + Program.StoreBrokenReason + ", so BingeMote will not pair a phone until that is sorted out. Nothing was changed or deleted.");
+            return;
+        }
+        lock (HttpServer.PairLock)
+        {
+            Program.PendingPhoneName = ph.Name;
+            Program.PairCode = Program.NewPairCode();
+            Program.PairCodeIssuedUtc = DateTime.UtcNow;
+            Program.PairFailures = 0;
+        }
+        Program.Log("Fresh pairing code created to re-pair \"" + ph.Name + "\" (replaces its dead entry when the phone enters it).");
+        TickStatus();
     }
 
     /// <summary>Type the phone's name, tap Pair, and the code for it appears below.</summary>

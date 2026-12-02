@@ -804,6 +804,64 @@ public class PairTransactionTests : IDisposable
     }
 
     [Fact]
+    public void DeadDefaultNameEntryIsReplacedByBlankRePair()
+    {
+        // The update-reset flow: a dead (needs-repairing) default-named phone must be
+        // REPLACED by the re-pair, never twinned, and its slot must not count as taken.
+        string? name = null;
+        Assert.True(HttpServer.TrySavePair("tok-live", ref name, null, out _));
+        lock (Program.PhonesLock) Program.Phones.Single(p => p.Token == "tok-live").NeedsRepair = true;
+        name = null;
+        Assert.True(HttpServer.TrySavePair("tok-repair", ref name, null, out _));
+        lock (Program.PhonesLock)
+        {
+            Assert.Single(Program.Phones);
+            var p = Program.Phones.Single();
+            Assert.Equal("tok-repair", p.Token);
+            Assert.Equal("Phone 1", p.Name);   // the dead slot's name is taken back
+            Assert.False(p.NeedsRepair);
+            Assert.True(p.SecurePairing);
+        }
+    }
+
+    [Fact]
+    public void DeadCustomNameEntryIsReplacedToo()
+    {
+        string? name = "Pixel";
+        Assert.True(HttpServer.TrySavePair("tok-dead", ref name, null, out _));
+        lock (Program.PhonesLock) Program.Phones.Single(p => p.Token == "tok-dead").NeedsRepair = true;
+        name = "Pixel";
+        Assert.True(HttpServer.TrySavePair("tok-new", ref name, null, out _));
+        lock (Program.PhonesLock)
+        {
+            Assert.Single(Program.Phones);
+            Assert.Equal("tok-new", Program.Phones.Single().Token);
+            Assert.False(Program.Phones.Single().NeedsRepair);
+        }
+    }
+
+    [Fact]
+    public void BlankPairRecyclesDeadDefaultSlotButNeverALiveOne()
+    {
+        // Live "Phone 1" + dead "Phone 2": a blank pair takes "Phone 2" and retires the
+        // corpse; the live entry is untouched.
+        string? name = null;
+        Assert.True(HttpServer.TrySavePair("tok-1", ref name, null, out _));
+        name = null;
+        Assert.True(HttpServer.TrySavePair("tok-2", ref name, null, out _));
+        lock (Program.PhonesLock) Program.Phones.Single(p => p.Token == "tok-2").NeedsRepair = true;
+        name = null;
+        Assert.True(HttpServer.TrySavePair("tok-3", ref name, null, out _));
+        lock (Program.PhonesLock)
+        {
+            Assert.Equal(2, Program.Phones.Count);
+            Assert.Contains(Program.Phones, p => p.Token == "tok-1" && p.Name == "Phone 1" && !p.NeedsRepair);
+            Assert.Contains(Program.Phones, p => p.Token == "tok-3" && p.Name == "Phone 2" && !p.NeedsRepair);
+            Assert.DoesNotContain(Program.Phones, p => p.Token == "tok-2");
+        }
+    }
+
+    [Fact]
     public void CustomNameReplaceStillWorksAndTrims()
     {
         string? name = "Pixel";

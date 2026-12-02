@@ -1,3 +1,15 @@
+## v1.20.0 - December 1, 2026
+
+The app no longer says everything is set up when it is not, and re-pairing after the update is a two-tap job.
+
+**Fixed**
+- Your PC only shows "Connected" when the PC actually answered just now. If the PC refuses this phone or the pairing was reset by the update, the screen says so and tells you how to fix it, instead of a green "Everything is set up".
+- When the one-time setup grant is already used up, the app says setup did not finish and how to fix it, instead of asking you to "try again in a moment" forever.
+- The security-key warning now says plainly: "This PC's security key changed".
+
+**Note**
+- Pairings from before this update need to be paired again. On the PC, tap "New code" next to your phone's name, then enter the code in the app. Your phone keeps its name and its place in the list.
+
 ## v1.19.0 - December 1, 2026
 
 Phone and PC now talk over an encrypted connection, and pairing is locked to your PC's own key so another machine can't stand in for it.

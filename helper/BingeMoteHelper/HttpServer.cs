@@ -391,7 +391,9 @@ internal sealed class HttpServer : IDisposable
     {
         var token = req.Headers["X-BingeMote-Token"];
         if (token == null) return null;
-        lock (Program.PhonesLock) { return Program.Phones.FirstOrDefault(p => ConstantTimeEq(token, p.Token)); }
+        // A needs-repairing entry is dead: its token is refused everywhere (same rule as the
+        // authorization check above), never matched back to a live-looking phone record.
+        lock (Program.PhonesLock) { return Program.Phones.FirstOrDefault(p => !p.NeedsRepair && ConstantTimeEq(token, p.Token)); }
     }
 
     /// <summary>POST /vlc/adopt: {requestId} fetches the PC's VLC password once per paired
@@ -480,14 +482,20 @@ internal sealed class HttpServer : IDisposable
             return;
         }
         // Same-name re-pair replaces the old entry instead of adding a twin: the phone that
-        // pairs again under its old name takes over that slot, dead token and all. Default names
-        // ("Phone N") are EXEMPT here and in TrySavePair: they collide by accident, not intent,
-        // so a blank-name pair never frees a MaxPhones slot by silently replacing a live phone.
+        // pairs again under its old name takes over that slot, dead token and all. LIVE default
+        // names ("Phone N") are exempt here and in TrySavePair: they collide by accident, not
+        // intent, so a blank-name pair never frees a MaxPhones slot by silently replacing a live
+        // phone. A dead (needs-repairing) entry is replaceable under ANY name shape: re-pairing a
+        // dead phone takes its slot back - never a twin, never a 409 because of a corpse.
         // The compare uses the trimmed name, the same form TrySavePair replaces on.
         var pendingName = Program.PendingPhoneName?.Trim();
-        var replacesName = !string.IsNullOrEmpty(pendingName) && !IsDefaultPhoneName(pendingName)
-            && Program.PhonesSnapshot().Any(p => string.Equals(p.Name, pendingName, StringComparison.OrdinalIgnoreCase));
-        if (Program.PhonesCount >= Program.MaxPhones && !replacesName)
+        var replacesName = !string.IsNullOrEmpty(pendingName)
+            && Program.PhonesSnapshot().Any(p => string.Equals(p.Name, pendingName, StringComparison.OrdinalIgnoreCase)
+                && (!IsDefaultPhoneName(pendingName) || p.NeedsRepair));
+        // MaxPhones bounds LIVE phones. A corpse never 409s a new pairing: dead entries are
+        // replaced in the same transaction when the name matches (TrySavePair frees their
+        // names too), and otherwise they simply don't count against the limit.
+        if (Program.PhonesSnapshot().Count(p => !p.NeedsRepair) >= Program.MaxPhones && !replacesName)
         {
             Program.Log("Pairing refused - already " + Program.MaxPhones + " phones paired.");
             Reply(res, 409, "{\"error\":\"too many phones\",\"detail\":\"This PC already has " + Program.MaxPhones + " phones paired. Remove one in the BingeMote window on the PC to make room.\"}");
@@ -598,40 +606,41 @@ internal sealed class HttpServer : IDisposable
                 {
                     // Default name: the lowest "Phone N" not in use. Count+1 collides after a
                     // removal (Phone 1 removed from {1,2} -> count+1 = 2, already taken), and a
-                    // default name must NEVER replace an existing entry: defaults collide by
-                    // accident, custom names on purpose (the Zephyr twin rules the same).
-                    var taken = new HashSet<string>(Program.Phones.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
+                    // default name must NEVER replace a LIVE entry: defaults collide by
+                    // accident, custom names on purpose (the Zephyr twin rules the same). A dead
+                    // (needs-repairing) entry does not hold its name: the blank re-pair takes the
+                    // dead slot's name and the replace below retires the corpse (no twin, no
+                    // pile-up of dead defaults).
+                    var taken = new HashSet<string>(Program.Phones.Where(p => !p.NeedsRepair).Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
                     var next = 1;
                     while (taken.Contains("Phone " + next)) next++;
                     phoneName = "Phone " + next;
                 }
                 // Same-name re-pair replaces: the old entry (often a "needs re-pairing" one)
                 // leaves the list in the same transaction, so the list never shows a phone
-                // twice or keeps its dead pairing beside the live one. Default-named entries are
-                // exempt: a "Phone N" name is assigned, not chosen, so matching it is never
-                // consent to replace the phone that already holds it.
+                // twice or keeps its dead pairing beside the live one. LIVE default-named entries
+                // are exempt: a "Phone N" name is assigned, not chosen, so matching it is never
+                // consent to replace the phone that already holds it. A dead (needs-repairing)
+                // entry is replaceable under ANY name shape - re-pairing a dead phone takes its
+                // slot back, never twins it, and never loses the slot at MaxPhones (I2 ruling).
                 var nameTrimmed = phoneName!.Trim();
-                if (IsDefaultPhoneName(nameTrimmed))
+                var isDefaultName = IsDefaultPhoneName(nameTrimmed);
+                var matching = Program.Phones.Where(p => string.Equals(p.Name, nameTrimmed, StringComparison.OrdinalIgnoreCase)).ToList();
+                replaced = matching.Where(p => !isDefaultName || p.NeedsRepair).ToList();
+                if (replaced.Count > 0)
                 {
-                    // A default-shaped name (assigned or typed) never replaces and never twins:
-                    // if it collides, bump to the lowest free "Phone N".
-                    if (Program.Phones.Any(p => string.Equals(p.Name, nameTrimmed, StringComparison.OrdinalIgnoreCase)))
-                    {
-                        var taken = new HashSet<string>(Program.Phones.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
-                        var next = 1;
-                        while (taken.Contains("Phone " + next)) next++;
-                        nameTrimmed = "Phone " + next;
-                        phoneName = nameTrimmed;
-                    }
+                    Program.Phones.RemoveAll(p => replaced.Contains(p));
+                    Program.Log("Re-pair under the name \"" + nameTrimmed + "\" replaces the older entry.");
                 }
-                else
+                if (isDefaultName && matching.Count > replaced.Count)
                 {
-                    replaced = Program.Phones.Where(p => string.Equals(p.Name, nameTrimmed, StringComparison.OrdinalIgnoreCase)).ToList();
-                    if (replaced.Count > 0)
-                    {
-                        Program.Phones.RemoveAll(p => string.Equals(p.Name, nameTrimmed, StringComparison.OrdinalIgnoreCase));
-                        Program.Log("Re-pair under the name \"" + nameTrimmed + "\" replaces the older entry.");
-                    }
+                    // A live default-named entry still holds the name: never replace, never twin -
+                    // bump to the lowest free "Phone N" (names freed by the replace above count).
+                    var taken = new HashSet<string>(Program.Phones.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
+                    var next = 1;
+                    while (taken.Contains("Phone " + next)) next++;
+                    nameTrimmed = "Phone " + next;
+                    phoneName = nameTrimmed;
                 }
                 Program.Phones.Add(new Program.PairedPhone { Token = token, Name = nameTrimmed, SecurePairing = true });
             }

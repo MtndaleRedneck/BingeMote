@@ -151,7 +151,7 @@ class AutoSetupCheckTest {
             else 401 to "{}"
         }).start()
 
-    private fun helperServer(configured: Boolean, pending: Boolean, adoptPassword: String? = null, adoptCalls: AtomicInteger? = null, relayTarget: Int? = null, relayPassword: String? = null, vlcAuth: String? = null): FakeServer =
+    private fun helperServer(configured: Boolean, pending: Boolean, adoptPassword: String? = null, adoptCalls: AtomicInteger? = null, relayTarget: Int? = null, relayPassword: String? = null, vlcAuth: String? = null, adoptError: Int = 410): FakeServer =
         FakeServer({ _, path, _, body ->
             when {
                 path == "/vlc/setup-status" -> 200 to ("{\"configured\":$configured,\"pending\":$pending" + (if (vlcAuth != null) ",\"vlcAuth\":\"$vlcAuth\"" else "") + "}")
@@ -162,7 +162,7 @@ class AutoSetupCheckTest {
                     200 to """{"password":"$adoptPassword"}"""
                 }
                 path == "/vlc/adopt" && adoptPassword != null -> 200 to """{"ok":true}"""
-                path == "/vlc/adopt" -> 410 to """{"error":"adopt spent"}"""
+                path == "/vlc/adopt" -> adoptError to """{"error":"adopt refused"}"""
                 else -> 404 to "{}"
             }
         }, HelperTls.context).start()
@@ -194,6 +194,30 @@ class AutoSetupCheckTest {
     }
 
     @Test
+    fun pendingWithBlankCopyAndSpentGrantIsIncomplete() {
+        // The deferred green must not skip the phone-side copy check either: blank copy +
+        // no adopt grant -> INCOMPLETE, never OK_DEFERRED.
+        val store = freshStore()
+        val helper = helperServer(configured = true, pending = true)
+        try {
+            pairWithHelper(store, helper.port, null)
+            assertEquals(AutoSetupCheck.Outcome.INCOMPLETE, AutoSetupCheck.run(store))
+        } finally { helper.stop() }
+    }
+
+    @Test
+    fun pendingWithBlankCopyHealsThenDeferred() {
+        // Blank copy heals first; only then does the pending write defer the green.
+        val store = freshStore()
+        val helper = helperServer(configured = true, pending = true, adoptPassword = "pw-def")
+        try {
+            pairWithHelper(store, helper.port, null)
+            assertEquals(AutoSetupCheck.Outcome.OK_DEFERRED, AutoSetupCheck.run(store))
+            assertEquals("pw-def", store.vlcPassword)
+        } finally { helper.stop() }
+    }
+
+    @Test
     fun configuredAndVlcAnswersIsOk() {
         val store = freshStore()
         val vlc = vlcServer("pw-1")
@@ -220,18 +244,18 @@ class AutoSetupCheckTest {
     }
 
     @Test
-    fun stalePhonePasswordWithSpentGrantIsSetupUnknown() {
+    fun stalePhonePasswordWithSpentGrantIsIncomplete() {
         // E7: the PC's copy is the same superseded password the phone holds, VLC has the
         // current one (relay 401 -> 422 -> the one allowed heal), and the one-shot adopt grant
-        // is already spent (410) - the heal cannot fix it. I2: this old path is UNVERIFIED
-        // (VLC's answer to the PC's CURRENT copy was never seen after the failed heal), so
-        // the outcome is SETUP_UNKNOWN - never a false ready, never an unverified refusal.
+        // is already spent (410) - the heal can NEVER fix it. A spent grant is 5b "setup
+        // didn't finish" (INCOMPLETE), never 5c's "try again in a moment" - a retry claim
+        // would loop forever against a dead grant.
         val store = freshStore()
         val vlc = vlcServer("new-pw")
         val helper = helperServer(configured = true, pending = false, adoptPassword = null, relayTarget = vlc.port, relayPassword = "old-pw")
         try {
             store.vlcPort = vlc.port; pairWithHelper(store, helper.port, "old-pw")
-            assertEquals(AutoSetupCheck.Outcome.SETUP_UNKNOWN, AutoSetupCheck.run(store))
+            assertEquals(AutoSetupCheck.Outcome.INCOMPLETE, AutoSetupCheck.run(store))
         } finally { helper.stop(); vlc.stop() }
     }
 
@@ -304,18 +328,34 @@ class AutoSetupCheckTest {
     }
 
     @Test
-    fun refusedWithSpentGrantIsSetupUnknown() {
+    fun refusedWithSpentGrantIsIncomplete() {
         // VLC refuses the relayed copy (relay 401 -> 422 -> the one allowed heal) and the
-        // grant is spent (adopt -> 410). I2: REFUSED is reserved for a VERIFIED refusal (the
-        // helper's vlcAuth probe, or the post-heal re-check); this unverified old path lands
-        // SETUP_UNKNOWN - and the stored copy is still never overwritten.
+        // grant is spent (adopt -> 410). REFUSED stays reserved for a VERIFIED refusal, and
+        // a SPENT grant is 5b "setup didn't finish" (INCOMPLETE) - never 5c's "try again in
+        // a moment", which would loop forever against a dead grant. The stored copy is
+        // still never overwritten.
         val store = freshStore()
         val vlc = vlcServer("other") // every password the PC has is refused
         val helper = helperServer(configured = true, pending = false, relayTarget = vlc.port, relayPassword = "stale") // adopt -> 410
         try {
             store.vlcPort = vlc.port; pairWithHelper(store, helper.port, "stale")
-            assertEquals(AutoSetupCheck.Outcome.SETUP_UNKNOWN, AutoSetupCheck.run(store))
+            assertEquals(AutoSetupCheck.Outcome.INCOMPLETE, AutoSetupCheck.run(store))
             assertEquals("stale", store.vlcPassword) // a failed heal never overwrites the stored copy
+        } finally { helper.stop(); vlc.stop() }
+    }
+
+    @Test
+    fun refusedWithTransientAdoptErrorIsSetupUnknown() {
+        // Same refusal, but the adopt fetch failed TRANSIENTLY (503, not 410): the grant may
+        // still clear on its own, so the honest claim is 5c's SETUP_UNKNOWN ("try again in a
+        // moment") - only a PROVEN spent grant earns the INCOMPLETE wording.
+        val store = freshStore()
+        val vlc = vlcServer("other") // every password the PC has is refused
+        val helper = helperServer(configured = true, pending = false, relayTarget = vlc.port, relayPassword = "stale", adoptError = 503)
+        try {
+            store.vlcPort = vlc.port; pairWithHelper(store, helper.port, "stale")
+            assertEquals(AutoSetupCheck.Outcome.SETUP_UNKNOWN, AutoSetupCheck.run(store))
+            assertEquals("stale", store.vlcPassword)
         } finally { helper.stop(); vlc.stop() }
     }
 

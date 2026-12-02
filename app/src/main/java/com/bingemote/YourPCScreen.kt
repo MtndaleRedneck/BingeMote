@@ -33,18 +33,23 @@ fun YourPCScreen(remote: RemoteState, scrollState: ScrollState, onBack: () -> Un
     val unpaired = pairing is PairedCredential.State.Unpaired
     val needsRepair = pairing is PairedCredential.State.NeedsRepair || pairing is PairedCredential.State.Blocked
     val keyChanged = remote.keyChanged
+    // The PC answering 401 to this phone's token: the pairing exists locally but the PC
+    // refuses it (removed on the PC, or knocked out PC-side). Same honesty as state 6.
+    val refusedByPc = remote.unpaired
     // Green only when a live pairing actually reaches the PC; every other state says what it is.
-    val connected = !unpaired && !needsRepair && !keyChanged && remote.pcReachable
+    val connected = !unpaired && !needsRepair && !keyChanged && !refusedByPc && remote.pcReachable
     val title = when {
         unpaired -> "Not paired"
         needsRepair -> "Needs re-pairing"
-        keyChanged -> "Needs re-pairing"
+        refusedByPc -> "Pair this phone again"
+        keyChanged -> "This PC's security key changed"
         connected -> "Connected"
         else -> "Can't reach your PC"
     }
     val detail = when {
         unpaired -> "This phone isn't paired with a PC yet."
         needsRepair -> "This phone's saved pairing no longer connects. Pair again to fix it."
+        refusedByPc -> "Your PC no longer recognizes this phone. Get a fresh code on the PC, then enter it here."
         keyChanged -> "Your PC's security key changed since this phone paired. If you did not reinstall or reset BingeMote on the PC, do not pair again."
         connected -> "Everything is set up. Nothing to do here."
         else -> "Attempting to reconnect in the background"

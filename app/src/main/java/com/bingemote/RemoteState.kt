@@ -41,8 +41,10 @@ class RemoteState(
     var unreachable by mutableStateOf(false)
         private set
 
-    /** Either service answering proves the PC is reachable, independently of VLC playback. */
-    val pcReachable: Boolean get() = !pairAgain && (!unreachable || (store.helperToken.isNotBlank() && !helperDown))
+    /** Either service answering proves the PC is reachable, independently of VLC playback.
+     *  A helper that ANSWERS 401 (unpaired) is not reachability for any green claim: the PC
+     *  refuses this phone, so screens must say so, never "Everything is set up". */
+    val pcReachable: Boolean get() = !pairAgain && !unpaired && (!unreachable || (store.helperToken.isNotBlank() && !helperDown))
 
     /** Status as the home screen presents it. The raw status is the last good poll and
      *  survives a dropped connection so a blip loses nothing; but once the PC is
