@@ -292,24 +292,34 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
         val tapGen = remote.store.pairingGeneration
         scope.launch(Dispatchers.IO) {
             var serviceStarted = false
+            var bound: StreamCoordinator.Bound? = null
             try {
                 val receiver = StreamTarget.capture(remote.store) ?: throw Vlc.Unreachable("Could not reach VLC.")
                 if (remote.store.pairingGeneration != tapGen) throw PairingChanged()
-                val bound = StreamCoordinator.bind(context)
+                val tapBound = StreamCoordinator.bind(context)
+                bound = tapBound
                 serviceStarted = true
                 try {
                     val movieUri = Uri.parse(item.uri)
-                    val (url, subs) = StreamCoordinator.handoff(bound, movieUri, item.name, phoneSubs[item.uri] ?: emptyList())
+                    val (url, subs) = StreamCoordinator.handoff(tapBound, movieUri, item.name, phoneSubs[item.uri] ?: emptyList())
                     StreamTarget.play(receiver, url, subs)
                 } finally {
-                    StreamCoordinator.release(context, bound)
+                    StreamCoordinator.release(context, tapBound)
                 }
                 withContext(Dispatchers.Main) { onBack() }
             } catch (e: Exception) {
                 // A failure after the service started (PC dropped mid-handoff) strands the
                 // ongoing "Serving" notification: the watchdog never arms for a stream that
-                // never served. Stop the service so the claim dies with the failure.
-                if (serviceStarted) runCatching {
+                // never served. Stop the service so the claim dies with the failure - but
+                // never cut off an earlier stream: bind() can attach this tap to an already
+                // running service, so the stop fires only when the live bound server has
+                // served nothing and has nothing open. Reading servedAny/openStreams off the
+                // live bound at stop time keeps the check honest against a concurrent
+                // successful handoff.
+                val failedBound = bound
+                if (serviceStarted && failedBound != null &&
+                    !failedBound.server.servedAny && failedBound.server.openStreams.get() == 0
+                ) runCatching {
                     context.startService(Intent(context, StreamService::class.java).setAction(StreamService.ACTION_STOP))
                 }
                 withContext(Dispatchers.Main) { error = plainPlayerError(e, "Couldn't start the stream.") }
