@@ -17,6 +17,7 @@ function Invoke-Helper($path, $body, $token) {
     $tls = @{}
     if ($script:Scheme -eq 'https') { $tls['SkipCertificateCheck'] = $true }
     $r = Invoke-WebRequest -Uri "${script:Scheme}://127.0.0.1:${script:Port}$path" -Method Post -Body $body -Headers $headers -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck @tls
+    Record-Contract 'POST' $path $body $r.StatusCode $r.Content
     return @{ code = [int]$r.StatusCode; body = $r.Content }
 }
 # --- Firewall object readback (effective objects, not netsh text) ---------------------------
@@ -85,7 +86,49 @@ function Invoke-HelperGet($path, $token) {
     $tls = @{}
     if ($script:Scheme -eq 'https') { $tls['SkipCertificateCheck'] = $true }
     $r = Invoke-WebRequest -Uri "${script:Scheme}://127.0.0.1:${script:Port}$path" -Method Get -Headers $headers -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck @tls
+    Record-Contract 'GET' $path $null $r.StatusCode $r.Content
     return @{ code = [int]$r.StatusCode; body = $r.Content }
+}
+
+# --- Contract capture (drift gate, item: demo-data vs real helper answers) ---------------
+# Every call the two wrappers make is recorded (method, path, request, response code,
+# response body), normalized (secrets redacted, volatile values replaced) and at the end
+# compared against the committed contract/contract-golden.json. A mismatch fails the job:
+# the helper's answers changed without a deliberate golden update. Capture must never break
+# the run itself, so recording failures only print.
+$script:Contract = [System.Collections.Generic.List[object]]::new()
+function ConvertTo-ContractNode($node) {
+    if ($null -eq $node) { return $null }
+    if ($node -is [string]) {
+        if ($node -match '^[0-9a-f]{64}$') { return '<hex64>' }        # pair tokens / SPKI pins
+        if ($node -match '^\d{4}-\d{2}-\d{2}T') { return '<timestamp>' }
+        return $node
+    }
+    if ($node -is [System.Management.Automation.PSCustomObject]) {
+        $o = [ordered]@{}
+        foreach ($p in $node.PSObject.Properties) { $o[$p.Name] = ConvertTo-ContractNode $p.Value }
+        return $o
+    }
+    if ($node -is [System.Collections.IEnumerable]) { return @($node | ForEach-Object { ConvertTo-ContractNode $_ }) }
+    return $node
+}
+function ConvertTo-ContractValue($text) {
+    if ($null -eq $text) { return $null }
+    $red = Redact-Secrets([string]$text)
+    if ($env:COMPUTERNAME) { $red = $red -replace [regex]::Escape($env:COMPUTERNAME), '<machine>' }
+    try { return (ConvertTo-ContractNode ($red | ConvertFrom-Json -ErrorAction Stop)) }
+    catch { return $red }   # not JSON: keep the redacted raw text
+}
+function Record-Contract($method, $path, $reqBody, $code, $resBody) {
+    try {
+        $script:Contract.Add([ordered]@{
+            method   = $method
+            path     = $path
+            request  = ConvertTo-ContractValue $reqBody
+            code     = [int]$code
+            response = ConvertTo-ContractValue $resBody
+        })
+    } catch { Write-Host "contract capture skipped for $method $path : $($_.Exception.Message)" }
 }
 
 if ($env:BINGEMOTE_SHIPPING_ONLY -ne '1') {
@@ -1305,6 +1348,35 @@ Assert ((Get-RuleObject $fixName).Count -eq 0) "fixture removed after the retire
 Assert (-not (Test-Path (Join-Path $env:ProgramData 'BingeMote\vlc-rules-incomplete.txt'))) "no VLC-incomplete notice exists (machinery removed)"
 $unQ = Start-Process $exe -ArgumentList '--uninstall-tls' -Wait -PassThru
 Assert-BingeRulesAbsent 'after cleaning up the partial-outcome check (journaled rules removed)'
+
+# --- Contract golden gate -----------------------------------------------------------
+# The golden is produced ONLY by this script running the real helper (both the pinned
+# 1.9.1 upgrade baseline and the candidate build). A contract change lands deliberately:
+# download the BingeMote-contract-golden artifact, review the diff, commit it. Missing
+# committed file = first-ever run: write it and pass loudly (bootstrap). Present and
+# different = fail the job.
+$contractDir = 'contract'
+$contractPath = Join-Path $contractDir 'contract-golden.json'
+$goldenObj = [ordered]@{
+    schema    = 1
+    generator = 'scripts/helper-e2e.ps1 on windows-latest (real installed helper; includes the pinned 1.9.1 upgrade-baseline answers)'
+    update    = 'Deliberate changes only: download the BingeMote-contract-golden artifact from the helper-e2e run, review the diff, commit. Never hand-edit.'
+    entries   = @($script:Contract)
+}
+$generated = ($goldenObj | ConvertTo-Json -Depth 10) -replace "`r`n", "`n"
+New-Item -ItemType Directory -Force -Path $contractDir | Out-Null
+if (Test-Path $contractPath) {
+    $committed = ((Get-Content $contractPath -Raw) -replace "`r`n", "`n")
+    if ($committed.Trim() -ceq $generated.Trim()) {
+        Write-Host ("ok: helper contract matches the committed golden (" + $script:Contract.Count + " calls)")
+    } else {
+        Set-Content -Path (Join-Path $contractDir 'contract-golden.generated.json') -Value $generated -Encoding utf8
+        throw "CONTRACT DRIFT: the helper's answers differ from committed contract/contract-golden.json (generated copy is in the BingeMote-contract-golden artifact; review and commit it deliberately if the change is intended)"
+    }
+} else {
+    Set-Content -Path $contractPath -Value $generated -Encoding utf8
+    Write-Host ("CONTRACT BOOTSTRAP: no committed golden existed; wrote contract/contract-golden.json (" + $script:Contract.Count + " calls) - commit this file")
+}
 
 # Final gate: only a READABLE-CURRENT standard-user verdict is product proof; every other verdict fails the job after all other proof ran.
 if ($script:DaclVerdict -ne 'DENIED-ALL') { throw "TASK DACL DENY NOT PROVEN: $($script:DaclVerdict)" }

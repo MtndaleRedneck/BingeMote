@@ -366,6 +366,16 @@ jobs:
             shipping-upgrade.log
           if-no-files-found: ignore
 
+      # The recorded helper contract, on every outcome: bootstraps the committed golden
+      # and carries the generated copy for review whenever the gate fails on drift.
+      - name: Upload the captured helper contract
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: BingeMote-contract-golden
+          path: contract/contract-golden*.json
+          if-no-files-found: ignore
+
       - name: VLC control tests (real VLC, app request shapes)
         run: pwsh -File scripts/vlc-e2e.ps1
 
