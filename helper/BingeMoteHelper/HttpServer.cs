@@ -480,9 +480,12 @@ internal sealed class HttpServer : IDisposable
             return;
         }
         // Same-name re-pair replaces the old entry instead of adding a twin: the phone that
-        // pairs again under its old name takes over that slot, dead token and all.
-        var pendingName = Program.PendingPhoneName;
-        var replacesName = pendingName != null
+        // pairs again under its old name takes over that slot, dead token and all. Default names
+        // ("Phone N") are EXEMPT here and in TrySavePair: they collide by accident, not intent,
+        // so a blank-name pair never frees a MaxPhones slot by silently replacing a live phone.
+        // The compare uses the trimmed name, the same form TrySavePair replaces on.
+        var pendingName = Program.PendingPhoneName?.Trim();
+        var replacesName = !string.IsNullOrEmpty(pendingName) && !IsDefaultPhoneName(pendingName)
             && Program.PhonesSnapshot().Any(p => string.Equals(p.Name, pendingName, StringComparison.OrdinalIgnoreCase));
         if (Program.PhonesCount >= Program.MaxPhones && !replacesName)
         {
@@ -526,6 +529,13 @@ internal sealed class HttpServer : IDisposable
         Reply(res, 200, FinishPairReply(token, livePendingInstead ?? plan.Value));
         Program.PhonesChanged?.Invoke();
     }
+
+    /// <summary>True for an auto-assigned default name ("Phone N", any case). Default names
+    /// collide by accident, so they never trigger same-name replace; a name the user typed is
+    /// also protected when it happens to match the default shape - replacing a live phone takes
+    /// an unmistakably chosen name.</summary>
+    private static bool IsDefaultPhoneName(string name)
+        => System.Text.RegularExpressions.Regex.IsMatch(name, @"^Phone \d+$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     /// <summary>S10/I2 route recovery: the phone is durable and the code spent, so the token
     /// MUST reach the phone - truthfulness comes from the fields. The apply runs AFTER that
@@ -584,18 +594,46 @@ internal sealed class HttpServer : IDisposable
         {
             lock (Program.PhonesLock)
             {
-                if (string.IsNullOrWhiteSpace(phoneName)) phoneName = "Phone " + (Program.Phones.Count + 1);
+                if (string.IsNullOrWhiteSpace(phoneName))
+                {
+                    // Default name: the lowest "Phone N" not in use. Count+1 collides after a
+                    // removal (Phone 1 removed from {1,2} -> count+1 = 2, already taken), and a
+                    // default name must NEVER replace an existing entry: defaults collide by
+                    // accident, custom names on purpose (the Zephyr twin rules the same).
+                    var taken = new HashSet<string>(Program.Phones.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
+                    var next = 1;
+                    while (taken.Contains("Phone " + next)) next++;
+                    phoneName = "Phone " + next;
+                }
                 // Same-name re-pair replaces: the old entry (often a "needs re-pairing" one)
                 // leaves the list in the same transaction, so the list never shows a phone
-                // twice or keeps its dead pairing beside the live one.
+                // twice or keeps its dead pairing beside the live one. Default-named entries are
+                // exempt: a "Phone N" name is assigned, not chosen, so matching it is never
+                // consent to replace the phone that already holds it.
                 var nameTrimmed = phoneName!.Trim();
-                replaced = Program.Phones.Where(p => string.Equals(p.Name, nameTrimmed, StringComparison.OrdinalIgnoreCase)).ToList();
-                if (replaced.Count > 0)
+                if (IsDefaultPhoneName(nameTrimmed))
                 {
-                    Program.Phones.RemoveAll(p => string.Equals(p.Name, nameTrimmed, StringComparison.OrdinalIgnoreCase));
-                    Program.Log("Re-pair under the name \"" + nameTrimmed + "\" replaces the older entry.");
+                    // A default-shaped name (assigned or typed) never replaces and never twins:
+                    // if it collides, bump to the lowest free "Phone N".
+                    if (Program.Phones.Any(p => string.Equals(p.Name, nameTrimmed, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        var taken = new HashSet<string>(Program.Phones.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
+                        var next = 1;
+                        while (taken.Contains("Phone " + next)) next++;
+                        nameTrimmed = "Phone " + next;
+                        phoneName = nameTrimmed;
+                    }
                 }
-                Program.Phones.Add(new Program.PairedPhone { Token = token, Name = nameTrimmed });
+                else
+                {
+                    replaced = Program.Phones.Where(p => string.Equals(p.Name, nameTrimmed, StringComparison.OrdinalIgnoreCase)).ToList();
+                    if (replaced.Count > 0)
+                    {
+                        Program.Phones.RemoveAll(p => string.Equals(p.Name, nameTrimmed, StringComparison.OrdinalIgnoreCase));
+                        Program.Log("Re-pair under the name \"" + nameTrimmed + "\" replaces the older entry.");
+                    }
+                }
+                Program.Phones.Add(new Program.PairedPhone { Token = token, Name = nameTrimmed, SecurePairing = true });
             }
             // E2: a superseded pending record is cleared in the SAME save as the phone
             // record - never restaged, never served again.

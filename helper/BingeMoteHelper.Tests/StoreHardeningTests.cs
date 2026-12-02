@@ -760,6 +760,74 @@ public class PairTransactionTests : IDisposable
     }
 
     [Fact]
+    public void BlankNamePairNeverReplacesAndPicksLowestFreeDefault()
+    {
+        // I2 blocker: default names ("Phone N") are exempt from same-name replace - they
+        // collide by accident, not intent. Blank-name pairs take the lowest free default.
+        string? name = null;
+        Assert.True(HttpServer.TrySavePair("tok-1", ref name, null, out _));
+        name = null;
+        Assert.True(HttpServer.TrySavePair("tok-2", ref name, null, out _));
+        lock (Program.PhonesLock)
+        {
+            Assert.Equal(2, Program.Phones.Count);
+            Assert.Contains(Program.Phones, p => p.Token == "tok-1" && p.Name == "Phone 1");
+            Assert.Contains(Program.Phones, p => p.Token == "tok-2" && p.Name == "Phone 2");
+        }
+        // Remove "Phone 1": the next blank-name pair must take "Phone 1", not collide with "Phone 2".
+        lock (Program.PhonesLock) Program.Phones.RemoveAll(p => p.Token == "tok-1");
+        name = null;
+        Assert.True(HttpServer.TrySavePair("tok-3", ref name, null, out _));
+        lock (Program.PhonesLock)
+        {
+            Assert.Equal(2, Program.Phones.Count);
+            Assert.Contains(Program.Phones, p => p.Token == "tok-3" && p.Name == "Phone 1");
+            Assert.Contains(Program.Phones, p => p.Token == "tok-2" && p.Name == "Phone 2");
+        }
+    }
+
+    [Fact]
+    public void DefaultShapedNameNeverReplacesEvenWhenTyped()
+    {
+        string? name = "Phone 1";
+        Assert.True(HttpServer.TrySavePair("tok-d1", ref name, null, out _));
+        // A typed name that matches the default shape is not consent to replace: no removal,
+        // no twin - the new phone lands on the lowest free default.
+        name = "Phone 1";
+        Assert.True(HttpServer.TrySavePair("tok-d2", ref name, null, out _));
+        lock (Program.PhonesLock)
+        {
+            Assert.Equal(2, Program.Phones.Count);
+            Assert.Contains(Program.Phones, p => p.Token == "tok-d1" && p.Name == "Phone 1");
+            Assert.Contains(Program.Phones, p => p.Token == "tok-d2" && p.Name == "Phone 2");
+        }
+    }
+
+    [Fact]
+    public void CustomNameReplaceStillWorksAndTrims()
+    {
+        string? name = "Pixel";
+        Assert.True(HttpServer.TrySavePair("tok-c1", ref name, null, out _));
+        name = " pixel ";
+        Assert.True(HttpServer.TrySavePair("tok-c2", ref name, null, out _));
+        lock (Program.PhonesLock)
+        {
+            Assert.Single(Program.Phones);
+            Assert.Contains(Program.Phones, p => p.Token == "tok-c2" && p.Name == "pixel");
+        }
+    }
+
+    [Fact]
+    public void NewPairsAreMarkedSecureEra()
+    {
+        string? name = "Pixel";
+        Assert.True(HttpServer.TrySavePair("tok-sec", ref name, null, out _));
+        lock (Program.PhonesLock) Assert.Contains(Program.Phones, p => p.Token == "tok-sec" && p.SecurePairing);
+        var disk = JsonDocument.Parse(File.ReadAllText(Program.ConfigPath)).RootElement;
+        Assert.Contains(disk.GetProperty("phones").EnumerateArray(), p => p.GetProperty("token").GetString() == "tok-sec" && p.GetProperty("securePairing").GetBoolean());
+    }
+
+    [Fact]
     public void ApplyWithFailedEmergencyStageReportsUnverified()
     {
         // vlcrc unreadable (a directory where the file belongs) + saves fail: the emergency
