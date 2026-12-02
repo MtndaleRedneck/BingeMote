@@ -1,3 +1,10 @@
+## v1.22.1 - (date stamped at publish)
+
+The Movies path line now uses forward slashes on both tabs.
+
+**Fixed**
+- Movies: the PC tab path line used backslashes while the Phone tab used forward slashes. Both tabs now show forward slashes, like "Desktop/Movies".
+
 ## v1.22.0 - December 2, 2026
 
 Shorter folder paths on the Movies screen, and the orange button top now follows the same rule as every other color.

@@ -4,13 +4,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PcCrumbTest {
-    @Test fun rootShowsItsLastTwoFolders() = assertEquals("Desktop\\Movies", pcCrumb("C:\\Users\\x\\Desktop\\Movies", "C:\\Users\\x\\Desktop\\Movies"))
+    @Test fun rootShowsItsLastTwoFolders() = assertEquals("Desktop/Movies", pcCrumb("C:\\Users\\x\\Desktop\\Movies", "C:\\Users\\x\\Desktop\\Movies"))
     @Test fun subFoldersFollowTheRoot() =
-        assertEquals("Desktop\\Movies\\.Watched\\Cars", pcCrumb("C:\\Users\\x\\Desktop\\Movies", "C:\\Users\\x\\Desktop\\Movies\\.Watched\\Cars"))
-    @Test fun blankPathUsesTheRoot() = assertEquals("Desktop\\Movies", pcCrumb("C:\\Users\\x\\Desktop\\Movies", ""))
+        assertEquals("Desktop/Movies/.Watched/Cars", pcCrumb("C:\\Users\\x\\Desktop\\Movies", "C:\\Users\\x\\Desktop\\Movies\\.Watched\\Cars"))
+    @Test fun blankPathUsesTheRoot() = assertEquals("Desktop/Movies", pcCrumb("C:\\Users\\x\\Desktop\\Movies", ""))
     @Test fun driveRootedFolderKeepsOnlyWhatIsLeftAfterTheDrive() = assertEquals("Movies", pcCrumb("D:\\Movies", "D:\\Movies"))
-    @Test fun forwardSlashesTrailingSeparatorsAndCaseAreTolerated() = assertEquals("users\\movies\\Cars", pcCrumb("c:/users/movies/", "C:/Users/Movies/Cars/"))
-    @Test fun pathOutsideTheRootShowsItsOwnLastTwoFolders() = assertEquals("Videos\\Old", pcCrumb("D:\\Movies", "E:\\Videos\\Old"))
+    @Test fun forwardSlashesTrailingSeparatorsAndCaseAreTolerated() = assertEquals("users/movies/Cars", pcCrumb("c:/users/movies/", "C:/Users/Movies/Cars/"))
+    @Test fun pathOutsideTheRootShowsItsOwnLastTwoFolders() = assertEquals("Videos/Old", pcCrumb("D:\\Movies", "E:\\Videos\\Old"))
     @Test fun nothingKnownShowsMovies() = assertEquals("Movies", pcCrumb("", ""))
 }
 

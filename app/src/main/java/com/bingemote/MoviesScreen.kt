@@ -790,8 +790,8 @@ private fun fmtClock(sec: Long): String {
     return if (h > 0) "%d:%02d:%02d".format(h, m, ss) else "%d:%02d".format(m, ss)
 }
 
-/** The PC path line, shortened: the last two folders of the root, then any sub-folders, joined with backslashes
- *  ("C:\\Users\\you\\Desktop\\Movies" -> "Desktop\\Movies"; inside Cars -> "Desktop\\Movies\\Cars"). Display only: the full path stays in the
+/** The PC path line, shortened: the last two folders of the root, then any sub-folders, joined with forward slashes, the same as the phone tab
+ *  ("C:\\Users\\you\\Desktop\\Movies" -> "Desktop/Movies"; inside Cars -> "Desktop/Movies/Cars"). Display only: the full path stays in the
  *  store and goes to the PC unchanged. Nothing set yet shows "Movies". */
 internal fun pcCrumb(root: String, path: String): String {
     fun parts(p: String) = p.replace('/', '\\').split('\\').filter { it.isNotBlank() }
@@ -801,8 +801,8 @@ internal fun pcCrumb(root: String, path: String): String {
         rootParts.indices.all { pathParts[it].equals(rootParts[it], ignoreCase = true) }
     val base = (if (under) rootParts else pathParts).filter { !it.endsWith(":") }.takeLast(2)
     val rel = if (under) pathParts.drop(rootParts.size) else emptyList()
-    val line = (base + rel).joinToString("\\")
-    return line.ifBlank { pathParts.joinToString("\\").ifBlank { "Movies" } }
+    val line = (base + rel).joinToString("/")
+    return line.ifBlank { pathParts.joinToString("/").ifBlank { "Movies" } }
 }
 
 /** "C:\Users\you\Desktop\Movies" -> "Desktop > Movies" for the path line. */
