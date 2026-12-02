@@ -1,0 +1,369 @@
+{
+  "schema": 1,
+  "generator": "scripts/helper-e2e.ps1 on windows-latest (real installed CANDIDATE helper only; the pinned 1.9.1 and prior-release baselines are exercised but never recorded, so a candidate regressing to an older answer is visible as drift). Entries are the deduplicated, sorted set of distinct request/response shapes; CI-only /ci/* hooks are excluded.",
+  "update": "Deliberate changes only: download the BingeMote-contract-golden artifact from the helper-e2e run, review the diff, commit. Never hand-edit. A helper+golden change in one PR passes this gate; the golden diff IS the review.",
+  "entries": [
+    {
+      "method": "GET",
+      "path": "/config",
+      "request": null,
+      "code": 200,
+      "response": {
+        "moviesFolder": "C:/Users/<user>/AppData/Local/Temp/bingemote-e2e-movies",
+        "keepAwake": true,
+        "volumeOsd": false
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/config",
+      "request": null,
+      "code": 200,
+      "response": {
+        "moviesFolder": "C:/Users/<user>/AppData/Local/Temp/bingemote-e2e-movies",
+        "keepAwake": true,
+        "volumeOsd": true
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/movies/list?path=",
+      "request": null,
+      "code": 200,
+      "response": {
+        "path": "",
+        "atRoot": true,
+        "entries": [
+          {
+            "name": "Sub",
+            "dir": true
+          },
+          {
+            "name": "clip.mkv",
+            "dir": false
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/movies/list?path=..",
+      "request": null,
+      "code": 404,
+      "response": {
+        "code": 404,
+        "error": "not found",
+        "detail": "That folder does not exist on the PC."
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/movies/list?path=Sub",
+      "request": null,
+      "code": 200,
+      "response": {
+        "path": "Sub",
+        "atRoot": false,
+        "entries": [
+          {
+            "name": "inner.mkv",
+            "dir": false
+          }
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/vlc/setup-status",
+      "request": null,
+      "code": 200,
+      "response": {
+        "configured": false,
+        "pending": false,
+        "vlcAuth": "unprobed"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/vlc/setup-status",
+      "request": null,
+      "code": 200,
+      "response": {
+        "configured": true,
+        "pending": false,
+        "vlcAuth": "closed"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/config",
+      "request": {
+        "moviesFolder": "C:/Users/<user>/AppData/Local/Temp/bingemote-e2e-movies"
+      },
+      "code": 200,
+      "response": {
+        "ok": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/config",
+      "request": {
+        "volumeOsd": false
+      },
+      "code": 200,
+      "response": {
+        "ok": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/config",
+      "request": {
+        "volumeOsd": true
+      },
+      "code": 200,
+      "response": {
+        "ok": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/key",
+      "request": {
+        "key": "enter"
+      },
+      "code": 200,
+      "response": {
+        "ok": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/mouse/button",
+      "request": {
+        "button": "left",
+        "down": false
+      },
+      "code": 200,
+      "response": {
+        "ok": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/mouse/button",
+      "request": {
+        "button": "left",
+        "down": true
+      },
+      "code": 200,
+      "response": {
+        "ok": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/mouse/move",
+      "request": {
+        "dx": 10,
+        "dy": -5
+      },
+      "code": 200,
+      "response": {
+        "ok": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/mouse/scroll",
+      "request": {
+        "dy": -120
+      },
+      "code": 200,
+      "response": {
+        "ok": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/mouse/zoom",
+      "request": {
+        "delta": 0.2
+      },
+      "code": 200,
+      "response": {
+        "ok": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/movies/play",
+      "request": {
+        "path": "../Windows/win.ini"
+      },
+      "code": 400,
+      "response": {
+        "code": 404,
+        "error": "not found",
+        "detail": "That file does not exist on the PC."
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/movies/play",
+      "request": {
+        "path": "clip.mkv"
+      },
+      "code": 200,
+      "response": {
+        "ok": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/nope",
+      "request": {},
+      "code": 404,
+      "response": {
+        "error": "unknown"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/pair",
+      "request": {
+        "code": "<redacted>"
+      },
+      "code": 200,
+      "response": {
+        "token": "<redacted>",
+        "name": "<machine>",
+        "vlcPassword": "<redacted>",
+        "vlcPending": false
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/pair",
+      "request": {
+        "code": "<redacted>"
+      },
+      "code": 200,
+      "response": {
+        "token": "<redacted>",
+        "name": "<machine>",
+        "vlcPassword": "<redacted>",
+        "vlcPending": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/pair",
+      "request": {
+        "code": "<redacted>"
+      },
+      "code": 403,
+      "response": {
+        "error": "bad code"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/ping",
+      "request": {},
+      "code": 200,
+      "response": {
+        "ok": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/ping",
+      "request": {},
+      "code": 401,
+      "response": {
+        "error": "bad token"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/type",
+      "request": {
+        "text": "hi"
+      },
+      "code": 200,
+      "response": {
+        "ok": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/vlc/adopt",
+      "request": {
+        "requestId": ""
+      },
+      "code": 400,
+      "response": {
+        "error": "bad request"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/vlc/adopt",
+      "request": {
+        "requestId": "<redacted>",
+        "ack": true
+      },
+      "code": 200,
+      "response": {
+        "ok": true
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/vlc/adopt",
+      "request": {
+        "requestId": "<redacted>"
+      },
+      "code": 200,
+      "response": {
+        "password": "<redacted>"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/vlc/adopt",
+      "request": {
+        "requestId": "<redacted>"
+      },
+      "code": 409,
+      "response": {
+        "error": "adopt in flight",
+        "detail": "A fetch is already underway. Retry with the same request id."
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/vlc/adopt",
+      "request": {
+        "requestId": "<redacted>"
+      },
+      "code": 410,
+      "response": {
+        "error": "adopt spent",
+        "detail": "This phone already fetched its VLC password. Re-pair or set the password by hand."
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/volume/get",
+      "request": {},
+      "code": 503,
+      "response": {
+        "error": "no audio device",
+        "detail": "Windows has no default audio output device."
+      }
+    }
+  ]
+}
