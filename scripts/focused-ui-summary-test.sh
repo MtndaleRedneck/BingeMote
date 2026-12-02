@@ -16,6 +16,8 @@ echo "$*" >> "${FAKE_ADB_LOG:-/dev/null}"
 case "${FAKE_RETRY:-pass}" in
   fail) printf 'There was 1 failure:\r\nFAILURES!!!\r\nTests run: 1,  Failures: 1\r\n' ;;
   rc) printf '\r\nOK (1 test)\r\n'; exit 7 ;;
+  mixed) printf 'FAILURES!!!\r\nTests run: 1,  Failures: 1\r\n\r\nOK (1 test)\r\n' ;;
+  status2) printf 'INSTRUMENTATION_STATUS_CODE: -2\r\n\r\nOK (1 test)\r\n' ;;
   crash) printf 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.\r\n\r\nOK (1 test)\r\n' ;;
   *) printf '\r\nOK (1 test)\r\n' ;;
 esac
@@ -52,6 +54,8 @@ run fail "known flake plus a real failure" < <({ blocks 50 86; two "$D" 'scroll(
 run fail "known flake but run executed only 49 tests" < <({ blocks 50 86; printf 'There was 1 failure:\r\n1) %s\r\nFAILURES!!!\r\nTests run: 49,  Failures: 1\r\n' "$D"; })
 run fail "known flake plus process crashed" < <({ blocks 50 86; flake "$D"; printf 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.\r\n'; })
 FAKE_RETRY=rc run fail "retry says OK but adb exit status is nonzero" < <({ blocks 50 86; flake "$D"; })
+FAKE_RETRY=mixed run fail "retry output has both a failure summary and OK (1 test)" < <({ blocks 50 86; flake "$D"; })
+FAKE_RETRY=status2 run fail "retry output has a -2 status block next to OK (1 test)" < <({ blocks 50 86; flake "$D"; })
 FAKE_RETRY=crash run fail "retry output carries a crash marker" < <({ blocks 50 86; flake "$D"; })
 run fail "reported 2 failures but only 1 entry listed" < <({ blocks 50 86; printf 'There were 2 failures:\r\n1) %s\r\n\r\nFAILURES!!!\r\nTests run: 50,  Failures: 2\r\n' "$D"; })
 run fail "second entry in an unrecognized format" < <({ blocks 50 86; printf 'There were 2 failures:\r\n1) %s\r\n2) weird[1](com.bingemote.Other)\r\n\r\nFAILURES!!!\r\nTests run: 50,  Failures: 2\r\n' "$D"; })
