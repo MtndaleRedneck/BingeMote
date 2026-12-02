@@ -868,10 +868,47 @@ try {
         } catch { Start-Sleep -Milliseconds 500 }
     }
     if (-not $up) { throw "helper did not restart on old config" }
+    # Approved needs-repairing contract: a pairing written by a pre-1.10.0 (plain-era) build is
+    # MARKED "needs re-pairing" on the first run of a build that knows, and its token is refused
+    # from then on - the phone's own app refuses the record, so keeping it authorized would be a
+    # dead credential that looks live.
     $r = Invoke-Helper '/ping' '{}' $token
-    Assert ($r.code -eq 200) "old single-token config keeps the phone paired"
+    Assert ($r.code -eq 401) "old single-token config is marked needs re-pairing: its token is refused"
     $r = Invoke-Helper '/ping' '{}' $token2
     Assert ($r.code -eq 401) "old config no longer carries the second phone (fresh format rewrites on next save)"
+    # The entry is never silently dropped: the rewritten config still carries the phone, marked.
+    $cfgText = Get-Content $cfg -Raw
+    Assert ($cfgText -match [regex]::Escape($token)) "the marked entry stays on the phone list (no silent removal)"
+    Assert ($cfgText -match '"needsRepair":true') "the retained entry is marked needsRepair"
+    # A fresh re-pair restores access.
+    Stop-Process -Id $p.Id -Force
+    Start-Sleep -Seconds 1
+    $env:BINGEMOTE_PAIR_CODE = '4242'
+    $p = Start-Process $exe -PassThru
+    $up = $false
+    foreach ($i in 1..40) {
+        try {
+            $c = New-Object Net.Sockets.TcpClient
+            $c.Connect('127.0.0.1', 8490); $c.Close(); $up = $true; break
+        } catch { Start-Sleep -Milliseconds 500 }
+    }
+    if (-not $up) { throw "helper did not restart for the re-pair" }
+    $oldToken = $token
+    $r = Invoke-Helper '/pair' '{"code":"4242"}' $null
+    Assert ($r.code -eq 200) "fresh re-pair succeeds after the old pairing is marked"
+    # Later blocks need an authorized phone: from here on $token is the RE-PAIRED phone's
+    # token. The old token stays refused (asserted above) and is not used again.
+    $token = ($r.body | ConvertFrom-Json).token
+    $r = Invoke-Helper '/ping' '{}' $token
+    Assert ($r.code -eq 200) "the re-paired phone connects"
+    # The re-pair REPLACED the dead entry, it did not add a twin: exactly one entry carries
+    # the new token, the dead token is gone from the config, and no needsRepair entry with
+    # the same name survives next to it (a twin would later 409 the phone at MaxPhones).
+    $cfgPhones = ((Get-Content $cfg -Raw | ConvertFrom-Json).phones)
+    Assert (@($cfgPhones | Where-Object { $_.token -eq $token }).Count -eq 1) "the re-paired phone appears exactly once (no twin entry)"
+    Assert (@($cfgPhones | Where-Object { $_.token -eq $oldToken }).Count -eq 0) "the dead entry's old token is gone (replaced, not kept beside the new one)"
+    Assert (@($cfgPhones | Where-Object { $_.needsRepair -eq $true }).Count -eq 0) "no needsRepair entry survives the re-pair"
+    Remove-Item Env:BINGEMOTE_PAIR_CODE -ErrorAction SilentlyContinue
 
     # A vlcrc write deferred because VLC was open must survive a helper restart:
     # the pending value is persisted, and a restarted helper completes it once VLC is gone.

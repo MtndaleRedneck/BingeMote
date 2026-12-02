@@ -167,17 +167,11 @@ internal static class FirewallSetup
             MessageBoxIcon.Warning);
     }
 
-    /// <summary>Explains the prompt, then relaunches elevated for the one-time setup. Non-blocking.</summary>
+    /// <summary>Explains the prompt, then relaunches elevated for the one-time setup. Non-blocking.
+    /// The themed setup dialog (Zephyr dark spec): one sentence, Continue as the default button.</summary>
     public static void ExplainAndRelaunch()
     {
-        var answer = MessageBox.Show(
-            "One Windows permission, then setup is done.\n\n" +
-            "BingeMote needs to let your phone reach this PC over Wi-Fi. Windows will now ask for administrator permission once - it is used only to set up the firewall rules, the Windows listen permission and the secure pairing identity. Click Yes.\n\n" +
-            "BingeMote adds Windows firewall rules that allow your phone to connect to BingeMote on this PC (TCP port 8490 and UDP port 8489) and removes the VLC firewall rules that earlier BingeMote versions added, because VLC now listens on this PC only. Depending on the type of network Windows says you are on, a rule accepts any device on that network or only devices on this PC's own subnet. It does not change your network type. Your phone and PC must be on the same Wi-Fi. Other Windows firewall rules on this PC may allow more or less, and some Wi-Fi (guest or hotel networks) blocks device-to-device traffic no matter what; BingeMote cannot change that.",
-            "BingeMote setup",
-            MessageBoxButtons.OKCancel,
-            MessageBoxIcon.Information);
-        if (answer != DialogResult.OK) return;
+        if (!SetupDialog.Ask(null)) return;
 
         try
         {
@@ -197,11 +191,8 @@ internal static class FirewallSetup
         {
             // The user said no at the UAC prompt. Without the rule and listen permission
             // the helper cannot accept connections, so it will close and offer again next launch.
-            MessageBox.Show(
-                "Setup did not complete, so the phone cannot reach this PC yet. BingeMote will now close and offer to set up again next time you open it.",
-                "BingeMote setup",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Warning);
+            NoteDialog.Show(null,
+                "Setup did not finish, so BingeMote cannot be reached from your phone yet. Open BingeMote again and tap Continue to finish setup.");
         }
     }
 

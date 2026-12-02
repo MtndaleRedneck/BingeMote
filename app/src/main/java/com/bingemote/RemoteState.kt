@@ -41,8 +41,10 @@ class RemoteState(
     var unreachable by mutableStateOf(false)
         private set
 
-    /** Either service answering proves the PC is reachable, independently of VLC playback. */
-    val pcReachable: Boolean get() = !pairAgain && (!unreachable || (store.helperToken.isNotBlank() && !helperDown))
+    /** Either service answering proves the PC is reachable, independently of VLC playback.
+     *  A helper that ANSWERS 401 (unpaired) is not reachability for any green claim: the PC
+     *  refuses this phone, so screens must say so, never "Everything is set up". */
+    val pcReachable: Boolean get() = !pairAgain && !unpaired && (!unreachable || (store.helperToken.isNotBlank() && !helperDown))
 
     /** Status as the home screen presents it. The raw status is the last good poll and
      *  survives a dropped connection so a blip loses nothing; but once the PC is
@@ -52,14 +54,21 @@ class RemoteState(
     val shownStatus: VlcStatus?
         get() = if (unreachable || vlcClosed || vlcRefused) null else status
 
-    /** VLC didn't answer but the helper did: the PC is fine, VLC just isn't open. */
-    var vlcClosed by mutableStateOf(false)
+    /** VLC didn't answer but the helper did: the PC is fine, VLC just isn't open.
+     *  Seeded from the last-known state so screen entry never flashes the wrong hero text. */
+    var vlcClosed by mutableStateOf(store.vlcWasClosed)
+        internal set // tests seed it directly; production writes go through setVlcClosed
     /** VLC refused the password and the one automatic heal (the adoption fetch) is spent:
      *  the card says so and points at re-pair or the PC-side setting. */
     var vlcRefused by mutableStateOf(false)
     /** The helper just started VLC: hide the error card while it comes up. */
     var expectingVlc by mutableStateOf(false)
         private set
+
+    private fun setVlcClosed(v: Boolean) {
+        vlcClosed = v
+        store.vlcWasClosed = v
+    }
 
     /** The helper just started VLC: hide the error card for up to 20s while it comes up. */
     fun expectVlcStarting() {
@@ -269,7 +278,7 @@ class RemoteState(
         } else winVolume = null
         // A cached VLC-closed state must not mask a subsequent loss of the PC.
         // Helper liveness is checked on every poll, including the skipped VLC cycles.
-        if (helperDown && vlcClosed) vlcClosed = false
+        if (helperDown && vlcClosed) setVlcClosed(false)
         if (skipVlc) return
         var vlcErr: Exception? = null
         val s = try { vlcDeferred!!.await() } catch (e: Exception) { vlcErr = e; null }
@@ -297,7 +306,7 @@ class RemoteState(
             failures = 0
             unreachable = false
             vlcRefused = false
-            vlcClosed = false
+            setVlcClosed(false)
             closedPolls = 0
             connecting = false
             expectingVlc = false
@@ -343,7 +352,7 @@ class RemoteState(
                     }
                 if (store.pairingGeneration != gen0) return
                 unreachable = true
-                vlcClosed = helperUp
+                setVlcClosed(helperUp)
                 rediscover() // always on since 1.9 (the toggle is gone: nobody had a reason to shut it off)
             }
         }

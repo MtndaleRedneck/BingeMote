@@ -478,19 +478,27 @@ object HelperClient {
     /** The PC's attestation for the automatic setup check: is the phone's VLC password
      * the live one in vlcrc (configured), or is a write waiting for VLC to close (pending)?
      * A green Done is grounded in this, never in a network error alone. */
-    data class VlcSetupStatus(val configured: Boolean, val pending: Boolean)
+    data class VlcSetupStatus(val configured: Boolean, val pending: Boolean, val vlcAuth: String?)
 
     fun vlcSetupStatus(host: String, port: Int, token: String): VlcSetupStatus =
         get(host, port, "/vlc/setup-status", token).let {
-            VlcSetupStatus(it.optBoolean("configured"), it.optBoolean("pending"))
+            VlcSetupStatus(it.optBoolean("configured"), it.optBoolean("pending"),
+                it.optString("vlcAuth").ifBlank { null })
         }
 
     /** The one-shot adoption fetch (automatic-first setup): the PC's VLC password,
      *  served exactly once per paired phone. null = the grant is spent or the helper is
      *  too old to know the endpoint. Throws Unreachable when the PC cannot be reached. */
+    /** HTTP status of the last /vlc/adopt fetch that produced no password: 410 means the
+     *  one-shot grant is SPENT (a retry can never clear it); anything else, or 0 for no
+     *  answer, is transient. Lets callers branch wording without a second call. */
+    @Volatile internal var lastAdoptNoPasswordStatus: Int? = null
+
     fun adoptVlcPassword(host: String, port: Int, token: String, requestId: String): String? {
-        val o = postJson(host, port, "/vlc/adopt", token, JSONObject().put("requestId", requestId)) ?: return null
-        return o.optString("password", "").ifBlank { null }
+        val (status, o) = postJsonWithStatus(host, port, "/vlc/adopt", token, JSONObject().put("requestId", requestId))
+        val pw = o?.optString("password", "")?.ifBlank { null }
+        if (pw == null) lastAdoptNoPasswordStatus = status
+        return pw
     }
 
     /** Confirm the password is stored: spends the one-shot grant for good. */
@@ -498,17 +506,23 @@ object HelperClient {
         postJson(host, port, "/vlc/adopt", token, JSONObject().put("requestId", requestId).put("ack", true)) != null
 
     /** POST a JSON body with the pairing token; null on any refusal (401/404/409/410) or error. */
-    private fun postJson(host: String, port: Int, path: String, token: String, body: JSONObject): JSONObject? {
-        val c = try { secureOpen(host, port, path, token) } catch (e: Exception) { return null }
+    private fun postJson(host: String, port: Int, path: String, token: String, body: JSONObject): JSONObject? =
+        postJsonWithStatus(host, port, path, token, body).second
+
+    /** Same POST, but the HTTP status travels with the body: (status, body), status 0 when no
+     *  answer arrived at all, body null on any refusal or error. */
+    private fun postJsonWithStatus(host: String, port: Int, path: String, token: String, body: JSONObject): Pair<Int, JSONObject?> {
+        val c = try { secureOpen(host, port, path, token) } catch (e: Exception) { return 0 to null }
         try {
             c.connectTimeout = 4000; c.readTimeout = 4000
             c.requestMethod = "POST"; c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json")
             c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
-            if (c.responseCode !in 200..299) return null
+            val status = try { c.responseCode } catch (e: Exception) { 0 }
+            if (status !in 200..299) return status to null
             val text = c.inputStream.use { s: InputStream -> s.readBytes().toString(Charsets.UTF_8) }
-            return JSONObject(text)
-        } catch (e: Exception) { if (e is KeyChanged || isKeyMismatch(e)) throw KeyChanged(); return null }
+            return status to JSONObject(text)
+        } catch (e: Exception) { if (e is KeyChanged || isKeyMismatch(e)) throw KeyChanged(); return 0 to null }
         finally { releaseQuietly(c) }
     }
 

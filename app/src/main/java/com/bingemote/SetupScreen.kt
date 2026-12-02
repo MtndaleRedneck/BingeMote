@@ -163,6 +163,8 @@ fun SetupScreen(
             AutoSetupCheck.Outcome.OK_DEFERRED -> { autoPending = true; autoNotOpen = false; autoState = "ok" }
             AutoSetupCheck.Outcome.OK_NOT_OPEN -> { autoPending = false; autoNotOpen = true; autoState = "ok" }
             AutoSetupCheck.Outcome.REFUSED -> autoState = "refused"
+            AutoSetupCheck.Outcome.INCOMPLETE -> autoState = "incomplete"
+            AutoSetupCheck.Outcome.BROKEN_PAIRING -> autoState = "broken"
             AutoSetupCheck.Outcome.PC_UNREACHABLE -> autoState = "unreachable"
             AutoSetupCheck.Outcome.SETUP_UNKNOWN -> autoState = "unknown"
             // Old helper (no setup-status route): the same update card the pair-time old-helper
@@ -486,12 +488,39 @@ fun SetupScreen(
                                 OrangeButton("Try again", onClick = { autoState = "checking"; checkRun++ })
                                 SetupMessage(message, messageIsError)
                             }
-                            else -> {
-                                Text("VLC refused the password", color = TextC, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                            "incomplete" -> {
+                                // The PC attests its VLC setup never finished (nothing configured,
+                                // nothing owed), or the phone's own half is missing with the adopt
+                                // grant spent: VLC was never asked, so no refusal is claimed, and
+                                // "the pairing worked" is not claimed either (false on the second
+                                // branch). Pairing again re-runs the setup apply on the PC.
+                                Text("Setup didn't finish on your PC", color = TextC, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.height(10.dp))
-                                Text("Pair again to get the password from BingeMote on your PC. If VLC is still running with old settings, close and reopen it.", color = TextC, fontSize = 14.sp, lineHeight = 20.sp)
+                                Text("Pair this phone again with a new code to retry.", color = TextC, fontSize = 14.sp, lineHeight = 20.sp)
                                 Spacer(Modifier.height(12.dp))
                                 OrangeButton("Pair again", onClick = { retryPair() })
+                                SetupMessage(message, messageIsError)
+                            }
+                            "broken" -> {
+                                // The PC rejected the pairing token itself: verified broken pairing.
+                                Text("This pairing no longer works", color = TextC, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(10.dp))
+                                Text("Your PC no longer recognizes this phone. Pair this phone again with a new code.", color = TextC, fontSize = 14.sp, lineHeight = 20.sp)
+                                Spacer(Modifier.height(12.dp))
+                                OrangeButton("Pair again", onClick = { retryPair() })
+                                SetupMessage(message, messageIsError)
+                            }
+                            else -> {
+                                // REFUSED, and only REFUSED: the helper PROBED the running VLC and it
+                                // rejected the very password its own settings file holds (vlcAuth
+                                // "stale") - a verified cause, never a guess. The pairing above
+                                // already succeeded (justPaired is set only by the pairing-store
+                                // write): never tell him to pair again here (I2 wording, 5a).
+                                Text("VLC didn't accept the new password", color = TextC, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Spacer(Modifier.height(10.dp))
+                                Text("The pairing itself worked. Close VLC on your PC and reopen it, then check again.", color = TextC, fontSize = 14.sp, lineHeight = 20.sp)
+                                Spacer(Modifier.height(12.dp))
+                                OrangeButton("Check again", onClick = { autoState = "checking"; checkRun++ })
                                 SetupMessage(message, messageIsError)
                             }
                         }

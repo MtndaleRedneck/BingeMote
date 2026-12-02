@@ -168,7 +168,23 @@ internal sealed class HttpServer : IDisposable
                     try
                     {
                         var s = VlcSetup.StatusSnapshot();
-                        Reply(res, 200, JsonSerializer.Serialize(new { configured = s.configured, pending = s.pending }));
+                        // Verified VLC auth state, probed only when the file holds a complete setup
+                        // with nothing owed. "stale" means the running VLC just refused the very
+                        // password the file holds - a verified fact, not a guess: that VLC read its
+                        // settings before this write and loads them on its next start. "closed"
+                        // means no VLC answered on loopback. Never asserted without the probe.
+                        string vlcAuth = "unprobed";
+                        if (s.configured && !s.pending)
+                        {
+                            var pwNow = VlcSetup.EffectivePassword() ?? "";
+                            int portNow = int.TryParse(VlcSetup.ReadVlcrcValue("http-port"), out var pp) && pp is > 0 and <= 65535 ? pp : 8080;
+                            if (pwNow.Length != 0)
+                            {
+                                int code = await VlcRelay.ProbeAuth(portNow, pwNow);
+                                vlcAuth = MapProbeAuth(code);
+                            }
+                        }
+                        Reply(res, 200, JsonSerializer.Serialize(new { configured = s.configured, pending = s.pending, vlcAuth }));
                     }
                     catch (VlcSetup.VlcrcUnreadableException)
                     {
@@ -365,15 +381,33 @@ internal sealed class HttpServer : IDisposable
     {
         var token = req.Headers["X-BingeMote-Token"];
         if (token == null) return false;
-        lock (Program.PhonesLock) { return Program.Phones.Any(p => ConstantTimeEq(token, p.Token)); }
+        // A phone marked "needs re-pairing" is refused like an unknown one: its pairing
+        // predates encrypted pairing and the current phone apps will not use it, so the
+        // entry is visibly invalid on the PC rather than silently answering.
+        lock (Program.PhonesLock) { return Program.Phones.Any(p => !p.NeedsRepair && ConstantTimeEq(token, p.Token)); }
     }
 
     private static Program.PairedPhone? FindPhone(HttpListenerRequest req)
     {
         var token = req.Headers["X-BingeMote-Token"];
         if (token == null) return null;
-        lock (Program.PhonesLock) { return Program.Phones.FirstOrDefault(p => ConstantTimeEq(token, p.Token)); }
+        // A needs-repairing entry is dead: its token is refused everywhere (same rule as the
+        // authorization check above), never matched back to a live-looking phone record.
+        lock (Program.PhonesLock) { return Program.Phones.FirstOrDefault(p => !p.NeedsRepair && ConstantTimeEq(token, p.Token)); }
     }
+
+    /// <summary>The verified-probe attestation: 200 = VLC accepted the very password the vlcrc
+    /// holds ("ok"); 401 = VLC refused it ("stale" - the running VLC read its settings before the
+    /// write); 0 = no VLC answered at all ("closed"). ANYTHING else (403, 500, ...) is "unprobed":
+    /// an answering VLC is not a closed one, and an unexplained answer must never read as the
+    /// green "VLC is simply closed" on the phone (I2's D2 / ChatGPT's 223b703 blocker).</summary>
+    internal static string MapProbeAuth(int code) => code switch
+    {
+        200 => "ok",
+        401 => "stale",
+        0 => "closed",
+        _ => "unprobed",
+    };
 
     /// <summary>POST /vlc/adopt: {requestId} fetches the PC's VLC password once per paired
     /// phone; {requestId, ack:true} confirms the phone stored it and spends the grant.
@@ -460,7 +494,21 @@ internal sealed class HttpServer : IDisposable
             Reply(res, 403, "{\"error\":\"bad code\"}");
             return;
         }
-        if (Program.PhonesCount >= Program.MaxPhones)
+        // Same-name re-pair replaces the old entry instead of adding a twin: the phone that
+        // pairs again under its old name takes over that slot, dead token and all. LIVE default
+        // names ("Phone N") are exempt here and in TrySavePair: they collide by accident, not
+        // intent, so a blank-name pair never frees a MaxPhones slot by silently replacing a live
+        // phone. A dead (needs-repairing) entry is replaceable under ANY name shape: re-pairing a
+        // dead phone takes its slot back - never a twin, never a 409 because of a corpse.
+        // The compare uses the trimmed name, the same form TrySavePair replaces on.
+        var pendingName = Program.PendingPhoneName?.Trim();
+        var replacesName = !string.IsNullOrEmpty(pendingName)
+            && Program.PhonesSnapshot().Any(p => string.Equals(p.Name, pendingName, StringComparison.OrdinalIgnoreCase)
+                && (!IsDefaultPhoneName(pendingName) || p.NeedsRepair));
+        // MaxPhones bounds LIVE phones. A corpse never 409s a new pairing: dead entries are
+        // replaced in the same transaction when the name matches (TrySavePair frees their
+        // names too), and otherwise they simply don't count against the limit.
+        if (Program.PhonesSnapshot().Count(p => !p.NeedsRepair) >= Program.MaxPhones && !replacesName)
         {
             Program.Log("Pairing refused - already " + Program.MaxPhones + " phones paired.");
             Reply(res, 409, "{\"error\":\"too many phones\",\"detail\":\"This PC already has " + Program.MaxPhones + " phones paired. Remove one in the BingeMote window on the PC to make room.\"}");
@@ -502,6 +550,13 @@ internal sealed class HttpServer : IDisposable
         Reply(res, 200, FinishPairReply(token, livePendingInstead ?? plan.Value));
         Program.PhonesChanged?.Invoke();
     }
+
+    /// <summary>True for an auto-assigned default name ("Phone N", any case). Default names
+    /// collide by accident, so they never trigger same-name replace; a name the user typed is
+    /// also protected when it happens to match the default shape - replacing a live phone takes
+    /// an unmistakably chosen name.</summary>
+    private static bool IsDefaultPhoneName(string name)
+        => System.Text.RegularExpressions.Regex.IsMatch(name, @"^Phone \d+$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
 
     /// <summary>S10/I2 route recovery: the phone is durable and the code spent, so the token
     /// MUST reach the phone - truthfulness comes from the fields. The apply runs AFTER that
@@ -555,12 +610,52 @@ internal sealed class HttpServer : IDisposable
     internal static bool TrySavePair(string token, ref string? phoneName, string? freshCandidate, out string? livePendingInstead)
     {
         livePendingInstead = null;
+        var replaced = new List<Program.PairedPhone>();
         lock (Program.ConfigSaveLock)
         {
             lock (Program.PhonesLock)
             {
-                if (string.IsNullOrWhiteSpace(phoneName)) phoneName = "Phone " + (Program.Phones.Count + 1);
-                Program.Phones.Add(new Program.PairedPhone { Token = token, Name = phoneName!.Trim() });
+                if (string.IsNullOrWhiteSpace(phoneName))
+                {
+                    // Default name: the lowest "Phone N" not in use. Count+1 collides after a
+                    // removal (Phone 1 removed from {1,2} -> count+1 = 2, already taken), and a
+                    // default name must NEVER replace a LIVE entry: defaults collide by
+                    // accident, custom names on purpose (the Zephyr twin rules the same). A dead
+                    // (needs-repairing) entry does not hold its name: the blank re-pair takes the
+                    // dead slot's name and the replace below retires the corpse (no twin, no
+                    // pile-up of dead defaults).
+                    var taken = new HashSet<string>(Program.Phones.Where(p => !p.NeedsRepair).Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
+                    var next = 1;
+                    while (taken.Contains("Phone " + next)) next++;
+                    phoneName = "Phone " + next;
+                }
+                // Same-name re-pair replaces: the old entry (often a "needs re-pairing" one)
+                // leaves the list in the same transaction, so the list never shows a phone
+                // twice or keeps its dead pairing beside the live one. LIVE default-named entries
+                // are exempt: a "Phone N" name is assigned, not chosen, so matching it is never
+                // consent to replace the phone that already holds it. A dead (needs-repairing)
+                // entry is replaceable under ANY name shape - re-pairing a dead phone takes its
+                // slot back, never twins it, and never loses the slot at MaxPhones (I2 ruling).
+                var nameTrimmed = phoneName!.Trim();
+                var isDefaultName = IsDefaultPhoneName(nameTrimmed);
+                var matching = Program.Phones.Where(p => string.Equals(p.Name, nameTrimmed, StringComparison.OrdinalIgnoreCase)).ToList();
+                replaced = matching.Where(p => !isDefaultName || p.NeedsRepair).ToList();
+                if (replaced.Count > 0)
+                {
+                    Program.Phones.RemoveAll(p => replaced.Contains(p));
+                    Program.Log("Re-pair under the name \"" + nameTrimmed + "\" replaces the older entry.");
+                }
+                if (isDefaultName && matching.Count > replaced.Count)
+                {
+                    // A live default-named entry still holds the name: never replace, never twin -
+                    // bump to the lowest free "Phone N" (names freed by the replace above count).
+                    var taken = new HashSet<string>(Program.Phones.Select(p => p.Name), StringComparer.OrdinalIgnoreCase);
+                    var next = 1;
+                    while (taken.Contains("Phone " + next)) next++;
+                    nameTrimmed = "Phone " + next;
+                    phoneName = nameTrimmed;
+                }
+                Program.Phones.Add(new Program.PairedPhone { Token = token, Name = nameTrimmed, SecurePairing = true });
             }
             // E2: a superseded pending record is cleared in the SAME save as the phone
             // record - never restaged, never served again.
@@ -582,7 +677,7 @@ internal sealed class HttpServer : IDisposable
             catch (Exception ex)
             {
                 VlcSetup.RestorePendingSnapshotWithinSaveLock(priorPending.prior, priorPending.priorSup, priorPending.priorOver, priorPending.priorOverUncertain);
-                lock (Program.PhonesLock) { Program.Phones.RemoveAll(p => p.Token == token); }
+                lock (Program.PhonesLock) { Program.Phones.RemoveAll(p => p.Token == token); Program.Phones.AddRange(replaced); }
                 Program.Log("Pairing could not be saved: " + ex.Message);
                 return false;
             }

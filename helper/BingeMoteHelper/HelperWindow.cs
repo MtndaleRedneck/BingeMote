@@ -608,7 +608,42 @@ internal sealed class HelperWindow : Form
             remove.Click += (_, _) => RemovePhone(phone);
             row.Controls.Add(name);
             row.Controls.Add(remove);
-            CenterChildrenVertically(row);
+            if (ph.NeedsRepair)
+            {
+                // The update's pairing reset knocked this entry out: it can never connect
+                // again, so the row says WHY (the update, not a generic "not connected") and
+                // offers the one-tap repair: a FRESH code for THIS entry. The re-pair replaces
+                // the dead entry by name (any name shape), so the phone keeps its slot, never twins.
+                var rePairW = FitWidth("New code", removeFont, 72);
+                var labelW = rowWidth - 14 - removeW - rePairW - 8 - 10 - 10;
+                name.Top = 5;
+                name.Height = name.PreferredHeight;
+                name.Width = labelW;
+                var note = new Label
+                {
+                    Text = "The BingeMote update reset this pairing - tap New code, then enter it in the app on this phone.",
+                    AutoEllipsis = true, AutoSize = false,
+                    Left = 14, Width = labelW,
+                    Top = row.Height - 20, Height = 16,
+                    Font = new Font("Segoe UI", 7.5f),
+                    ForeColor = muted, BackColor = card,
+                };
+                row.Controls.Add(note);
+                var rePair = new ReadableButton
+                {
+                    Text = "New code", Width = rePairW, Height = 30,
+                    Left = remove.Left - rePairW - 8,
+                    Font = removeFont,
+                    BackColor = btnBg, ForeColor = text,
+                };
+                rePair.Click += (_, _) => StartRePair(phone);
+                row.Controls.Add(rePair);
+                remove.Top = (row.Height - remove.Height) / 2;
+            }
+            else
+            {
+                CenterChildrenVertically(row);
+            }
             _phoneList.Controls.Add(row);
         }
         _removeAllShown = Program.PhonesCount > 0;
@@ -621,7 +656,7 @@ internal sealed class HelperWindow : Form
     private void RemovePhone(Program.PairedPhone ph)
     {
         if (!ConfirmDialog.Ask(this,
-                "Remove " + ph.Name + "? It stops controlling this PC right away. You can pair it again any time with a new code.",
+                "Remove " + ph.Name + "? It stops controlling this PC right away.",
                 "Remove")) return;
         // Transactional: the removal is durable before it is reported; a failed save restores it.
         lock (Program.ConfigSaveLock)
@@ -644,7 +679,7 @@ internal sealed class HelperWindow : Form
     {
         if (Program.PhonesCount == 0) return;
         if (!ConfirmDialog.Ask(this,
-                "Remove all phones? Every phone stops controlling this PC right away. Pair them again with new codes.",
+                "Remove all phones? Every phone stops controlling this PC right away.",
                 "Remove all")) return;
         // Transactional: the removal is durable before it is reported; a failed save restores it.
         lock (Program.ConfigSaveLock)
@@ -662,6 +697,28 @@ internal sealed class HelperWindow : Form
         }
         Program.Log("All phones removed.");
         RefreshPhones();
+    }
+
+    /// <summary>The one-tap repair for a dead entry: issue a FRESH code under the entry's own
+    /// name. When the phone enters it, the /pair handler's same-name replace (which always
+    /// covers needs-repairing entries) swaps the dead token for the new one in the same save -
+    /// no removal step, no typed name, no twin.</summary>
+    private void StartRePair(Program.PairedPhone ph)
+    {
+        if (Program.StoreBroken)
+        {
+            NoteDialog.Show(this, "The saved pairing data on this PC " + Program.StoreBrokenReason + ", so BingeMote will not pair a phone until that is sorted out. Nothing was changed or deleted.");
+            return;
+        }
+        lock (HttpServer.PairLock)
+        {
+            Program.PendingPhoneName = ph.Name;
+            Program.PairCode = Program.NewPairCode();
+            Program.PairCodeIssuedUtc = DateTime.UtcNow;
+            Program.PairFailures = 0;
+        }
+        Program.Log("Fresh pairing code created to re-pair \"" + ph.Name + "\" (replaces its dead entry when the phone enters it).");
+        TickStatus();
     }
 
     /// <summary>Type the phone's name, tap Pair, and the code for it appears below.</summary>
@@ -1065,7 +1122,25 @@ internal sealed class HelperWindow : Form
         _checkUpdates.Enabled = false;
         _updatesResult.Text = "Downloading version " + u.Value.Version + "...";
         var upd = u.Value;
-        var progress = new Progress<int>(p => _updatesResult.Text = "Downloading " + p + "%...");
+        // Live numbers, never a bare percent: at a slow speed a percent creeps so slowly the
+        // line looks frozen, while megabytes, speed and a time guess always move.
+        var progress = new Progress<SelfUpdate.DownloadProgress>(dp =>
+        {
+            var gotMb = (dp.Got / 1048576.0).ToString("0.0");
+            if (dp.Total > 0)
+            {
+                var totalMb = (dp.Total / 1048576.0).ToString("0.0");
+                var left = dp.BytesPerSec > 0 ? TimeSpan.FromSeconds((dp.Total - dp.Got) / dp.BytesPerSec) : TimeSpan.Zero;
+                var eta = dp.BytesPerSec > 0
+                    ? (left.TotalMinutes >= 1.5 ? ", about " + (int)Math.Ceiling(left.TotalMinutes) + " min left" : ", about " + Math.Max((int)Math.Ceiling(left.TotalSeconds), 1) + " s left")
+                    : "";
+                _updatesResult.Text = "Downloading update: " + gotMb + " of " + totalMb + " MB - " + SelfUpdate.FormatSpeed(dp.BytesPerSec) + eta;
+            }
+            else
+            {
+                _updatesResult.Text = "Downloading update: " + gotMb + " MB - " + SelfUpdate.FormatSpeed(dp.BytesPerSec);
+            }
+        });
         Task.Run(async () =>
         {
             try
@@ -1074,7 +1149,7 @@ internal sealed class HelperWindow : Form
                 Program.Log("Update " + upd.Version + " downloaded and verified; opening the installer.");
                 try { BeginInvoke(new Action(() =>
                 {
-                    _updatesResult.Text = "Checked. Windows will ask for permission once, then the update installs itself.";
+                    _updatesResult.Text = "Installing update: Windows will ask for permission once, then it finishes by itself.";
                     LaunchUpdate(path);
                 })); } catch { }
             }
