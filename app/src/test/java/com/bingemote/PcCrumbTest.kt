@@ -21,4 +21,8 @@ class PhoneCrumbTest {
     @Test fun nestedPickShowsOnlyTheLastFolder() = assertEquals("Action", phoneCrumb(tree("primary:Movies/Action"), emptyList()))
     @Test fun sdCardRootsUseTheFolderNameToo() = assertEquals("Films", phoneCrumb(tree("1234-ABCD:Films"), emptyList()))
     @Test fun nothingPickedKeepsTheHint() = assertEquals(phoneFolderDisplay(""), phoneCrumb("", emptyList()))
+    private fun raw(id: String) = "content://com.android.externalstorage.documents/tree/" + id
+    @Test fun literalPlusInAFolderNameSurvives() = assertEquals("C++", phoneCrumb(raw("primary:C++"), emptyList()))
+    @Test fun percentEncodedPlusAndSpaceDecodeRight() = assertEquals("C++ Stuff", phoneCrumb(raw("primary%3AC%2B%2B%20Stuff"), emptyList()))
+    @Test fun settingsLineKeepsLiteralPlusToo() = assertEquals("/storage/emulated/0/4K+", phoneFolderDisplay(raw("primary:4K+")))
 }

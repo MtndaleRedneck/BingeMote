@@ -550,11 +550,15 @@ fun ChoiceRow(options: List<Pair<Int, String>>, selected: Int, haptics: Boolean,
     }
 }
 
+/** Percent-decodes a SAF document id. A raw "+" is a literal plus in a URI path (only form encoding reads it as a space),
+ *  so it is protected before decoding; Android encodes a real space as %20. */
+internal fun decodeTreeId(encoded: String): String = java.net.URLDecoder.decode(encoded.replace("+", "%2B"), "UTF-8")
+
 /** SAF tree URI -> the friendly path the user recognizes (shows
  * /storage/emulated/0/Movies). Unknown roots show their decoded document id. */
 fun phoneFolderDisplay(treeUri: String): String {
     if (treeUri.isBlank()) return "Not set yet. Tap Browse phone folders."
-    val decoded = java.net.URLDecoder.decode(treeUri.substringAfterLast("/tree/"), "UTF-8")
+    val decoded = decodeTreeId(treeUri.substringAfterLast("/tree/"))
     return when {
         decoded.startsWith("primary:") -> "/storage/emulated/0/" + decoded.removePrefix("primary:")
         decoded.isBlank() -> treeUri
@@ -567,7 +571,7 @@ fun phoneFolderDisplay(treeUri: String): String {
  *  Nothing picked (or the storage root itself) falls back to phoneFolderDisplay. */
 fun phoneCrumb(treeUri: String, subFolders: List<String>): String {
     if (treeUri.isBlank()) return phoneFolderDisplay(treeUri)
-    val decoded = java.net.URLDecoder.decode(treeUri.substringAfterLast("/tree/"), "UTF-8")
+    val decoded = decodeTreeId(treeUri.substringAfterLast("/tree/"))
     val name = decoded.substringAfter(':', decoded).trimEnd('/').substringAfterLast('/')
     if (name.isBlank()) return phoneFolderDisplay(treeUri)
     return (listOf(name) + subFolders).joinToString("/")
