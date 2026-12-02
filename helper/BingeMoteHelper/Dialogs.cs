@@ -121,6 +121,53 @@ internal static class ConfirmDialog
 }
 
 
+/// <summary>The first-run setup prompt (Zephyr dark dialog spec): one short sentence,
+/// dark window, and Continue as the DEFAULT button with Enter bound - the spec's hard rule,
+/// after a Cancel-default silently abandoned setup twice. Continue = go ahead to the one
+/// Windows permission prompt; Cancel = not now (setup is offered again next launch).</summary>
+internal static class SetupDialog
+{
+    public static bool Ask(IWin32Window? owner)
+    {
+        var dark = HelperWindow.IsDarkMode();
+        var bg = dark ? HelperWindow.DarkBg : HelperWindow.LightBg;
+        var card = dark ? HelperWindow.DarkCard : HelperWindow.LightCard;
+        var fg = dark ? HelperWindow.DarkText : HelperWindow.LightText;
+        var muted = dark ? HelperWindow.DarkMuted : HelperWindow.LightMuted;
+        using var dlg = new DarkDialog
+        {
+            AutoScaleMode = AutoScaleMode.Dpi,
+            Text = "BingeMote",
+            FormBorderStyle = FormBorderStyle.FixedDialog,
+            MaximizeBox = false, MinimizeBox = false,
+            StartPosition = owner != null ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen,
+            BackColor = bg, ForeColor = fg,
+        };
+        const int clientW = 440;
+        var m = DialogLook.Margin;
+        var body = DialogLook.Text(
+            "Windows will ask for permission once. Click Yes so your phone can find this PC.",
+            new Font("Segoe UI", 9.5f), fg, m, m, clientW - 2 * m);
+        var btnFont = new Font("Segoe UI", 8.5f);
+        var go = DialogLook.Button("Continue", btnFont, 110, 30, card, fg, muted);
+        go.DialogResult = DialogResult.OK;
+        var cancel = DialogLook.Button("Cancel", btnFont, 90, 30, card, fg, muted);
+        cancel.DialogResult = DialogResult.Cancel;
+        DialogLook.RowRight(clientW - m, Math.Max(body.Bottom, m + 40) + 20, go, cancel);
+        dlg.ClientSize = new Size(clientW, go.Bottom + m);
+        dlg.Controls.Add(body);
+        dlg.Controls.Add(go);
+        dlg.Controls.Add(cancel);
+        go.TabIndex = 0;
+        cancel.TabIndex = 1;
+        dlg.ActiveControl = go;
+        dlg.Shown += (_, _) => go.Select();
+        dlg.AcceptButton = go; // Enter means Continue here: this prompt STARTS setup, so the default is the way forward.
+        dlg.CancelButton = cancel;
+        return dlg.ShowDialog(owner) == DialogResult.OK;
+    }
+}
+
 /// <summary>A one-button themed note (used for short confirmations).</summary>
 internal static class NoteDialog
 {

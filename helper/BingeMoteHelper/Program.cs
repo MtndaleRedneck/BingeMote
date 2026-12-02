@@ -98,6 +98,12 @@ internal static class Program
         /// The password value itself is never stored here.</summary>
         public string? AdoptRequestId { get; set; }
         public DateTime? AdoptServedAtUtc { get; set; }
+        /// <summary>This entry's pairing predates encrypted pairing (or a later breaking
+        /// change): the phone's own app refuses the record, so the token is dead. Kept on the
+        /// list, marked "needs re-pairing", never authorized; a same-name re-pair replaces it.
+        /// Entries are never silently dropped (fail-closed), so invalidation is a marked,
+        /// logged, visible state - not removal.</summary>
+        public bool NeedsRepair { get; set; }
     }
 
     /// <summary>One entry per paired phone. Pairing adds one; Remove takes one out.</summary>
@@ -247,11 +253,13 @@ internal static class Program
         {
             if (File.Exists(QuitMarkerPath)) return 0;
             // A fresh update marker means the installer is running right now: starting the app
-            // mid-install could fight it, so the watchdog skips this round.
+            // mid-install could fight it, so the watchdog skips this round. Fresh for 10
+            // minutes: the marker is written at download start and refreshed through it, so
+            // this window only ever covers the install itself, which can outlast the old 3.
             try
             {
                 if (File.Exists(UpdatingMarkerPath)
-                    && DateTime.UtcNow - File.GetLastWriteTimeUtc(UpdatingMarkerPath) < TimeSpan.FromMinutes(3))
+                    && DateTime.UtcNow - File.GetLastWriteTimeUtc(UpdatingMarkerPath) < TimeSpan.FromMinutes(10))
                     return 0;
             }
             catch { }
@@ -335,6 +343,7 @@ internal static class Program
         MigrateDataDir(); // the copy holding the mutex owns the one-time 1.x folder move
         Directory.CreateDirectory(DataDir);
         LoadConfig();
+        MarkPreSecurePairings();
         if (LastRunVersion != VersionText)
         {
             // An upgrade just landed. Windows caches icons aggressively; tell the shell
@@ -495,12 +504,13 @@ internal static class Program
                 var n = p.TryGetProperty("name", out var pn) ? pn.GetString() : null;
                 if (t == null) { unreadableName = n; return false; }
                 var spent = p.TryGetProperty("adoptSpent", out var asp) && asp.GetBoolean();
+                var needsRepair = p.TryGetProperty("needsRepair", out var nrp) && nrp.GetBoolean();
                 string? adoptReq = p.TryGetProperty("adoptRequestId", out var ari) ? ari.GetString() : null;
                 DateTime? adoptAt = null;
                 if (p.TryGetProperty("adoptServedAtUtc", out var asa) && asa.GetString() is string asas
                     && DateTime.TryParse(asas, null, System.Globalization.DateTimeStyles.RoundtripKind, out var asad))
                     adoptAt = asad;
-                phones.Add(new PairedPhone { Token = t, Name = string.IsNullOrWhiteSpace(n) ? "Phone " + (phones.Count + 1) : n, AdoptSpent = spent, AdoptRequestId = adoptReq, AdoptServedAtUtc = adoptAt });
+                phones.Add(new PairedPhone { Token = t, Name = string.IsNullOrWhiteSpace(n) ? "Phone " + (phones.Count + 1) : n, AdoptSpent = spent, AdoptRequestId = adoptReq, AdoptServedAtUtc = adoptAt, NeedsRepair = needsRepair });
             }
         // 1.2 stored bare tokens without names; those phones show as "Phone 1" etc.
         if (phones.Count == 0 && root.TryGetProperty("tokens", out var ts))
@@ -627,7 +637,7 @@ internal static class Program
             {
                 json = JsonSerializer.Serialize(new
                 {
-                    phones = PhonesSnapshot().Select(p => new { token = p.Token, name = p.Name, adoptSpent = p.AdoptSpent, adoptRequestId = p.AdoptRequestId, adoptServedAtUtc = p.AdoptServedAtUtc?.ToString("o") }).ToArray(),
+                    phones = PhonesSnapshot().Select(p => new { token = p.Token, name = p.Name, adoptSpent = p.AdoptSpent, adoptRequestId = p.AdoptRequestId, adoptServedAtUtc = p.AdoptServedAtUtc?.ToString("o"), needsRepair = p.NeedsRepair }).ToArray(),
                     pendingVlcPassword = PendingVlcDurable,
                     pendingVlcStagedOver = PendingVlcStagedOverDurable,
                     pendingVlcStagedOverUncertain = PendingVlcStagedOverUncertainDurable,
@@ -670,6 +680,56 @@ internal static class Program
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern int RegisterApplicationRestart(string? pwzCommandLine, int dwFlags);
+
+    /// <summary>The first build whose pairings are the encrypted kind the current phone apps
+    /// accept. Anything paired under an older build holds a plain-era record the phones now
+    /// refuse, so the entry can never connect again.</summary>
+    private static readonly int[] FirstSecurePairingVersion = { 1, 10, 0 };
+
+    private static int[]? ParseVersionText(string? v)
+    {
+        if (v == null) return null;
+        var parts = v.Split('.');
+        if (parts.Length < 2 || parts.Length > 4) return null;
+        var nums = new int[parts.Length];
+        for (var i = 0; i < parts.Length; i++)
+            if (!int.TryParse(parts[i], out nums[i])) return null;
+        return nums;
+    }
+
+    private static bool VersionOlderThan(int[]? v, int[] min)
+    {
+        if (v == null) return true; // no stamp at all: the config predates stamping, so it is pre-secure
+        for (var i = 0; i < min.Length; i++)
+        {
+            var a = i < v.Length ? v[i] : 0;
+            if (a != min[i]) return a < min[i];
+        }
+        return false;
+    }
+
+    /// <summary>An update that changes the pairing kind must not leave the old entries looking
+    /// usable on the Paired phones list: the phone's own app refuses those records, so a
+    /// normal-looking entry that can never connect again is the UI lying. Pairings from before
+    /// encrypted pairing (PC 1.10.0) are marked "needs re-pairing" once, on the first run of a
+    /// build that knows: the entry stays on the list (no auto-removal of credentials), its
+    /// token is refused from then on, and a same-name re-pair replaces it. Runs after
+    /// LoadConfig, before the version stamp moves, so LastRunVersion still names the build
+    /// that WROTE the pairings. No-op whenever the previous build already had encrypted
+    /// pairing, and idempotent through the persisted needsRepair flag.</summary>
+    private static void MarkPreSecurePairings()
+    {
+        if (!VersionOlderThan(ParseVersionText(LastRunVersion), FirstSecurePairingVersion)) return;
+        PairedPhone[] stale;
+        lock (PhonesLock) { stale = Phones.Where(ph => !ph.NeedsRepair).ToArray(); }
+        if (stale.Length == 0) return;
+        Log("Update from " + (LastRunVersion ?? "a version before stamping") + ": " + stale.Length
+            + (stale.Length == 1 ? " paired phone was" : " paired phones were") + " set up before encrypted pairing and cannot connect anymore; marked \"needs re-pairing\". Pair again from this PC.");
+        foreach (var ph in stale)
+            Log("  \"" + ph.Name + "\" now shows as needing re-pairing (paired before encrypted pairing).");
+        lock (PhonesLock) { foreach (var ph in Phones) ph.NeedsRepair = true; }
+        try { SaveConfig(); } catch (Exception ex) { Log("Could not save the re-pairing marks: " + ex.Message); }
+    }
 
     internal static string VersionText
     {

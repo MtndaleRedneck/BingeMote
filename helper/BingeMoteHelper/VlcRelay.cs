@@ -104,6 +104,22 @@ internal static class VlcRelay
     private static readonly HttpClient Vlc = new(new SocketsHttpHandler { AllowAutoRedirect = false, UseProxy = false, UseCookies = false })
     { Timeout = TimeSpan.FromSeconds(5) };
 
+    /// <summary>One cheap loopback auth probe: does the running VLC accept this password? Used by the
+    /// setup-status attestation so the phone never has to guess why a verify failed. Never throws:
+    /// 0 = VLC unreachable/timeout, otherwise VLC's HTTP status (200 ok, 401 refused).</summary>
+    internal static async Task<int> ProbeAuth(int port, string password)
+    {
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/requests/status.json");
+            req.Headers.Authorization = new("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(":" + password)));
+            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(1500));
+            using var resp = await Vlc.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+            return (int)resp.StatusCode;
+        }
+        catch { return 0; }
+    }
+
     /// <summary>Send a validated request to VLC on loopback. Never throws: 502 = VLC not reachable or
     /// refused, 504 = VLC did not answer in time. VLC's own 401 is reported as 422 (never 502, so the
     /// phone can run its one adopt-heal; never 401/403, so the phone does not think its helper token

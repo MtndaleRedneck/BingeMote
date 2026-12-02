@@ -608,7 +608,28 @@ internal sealed class HelperWindow : Form
             remove.Click += (_, _) => RemovePhone(phone);
             row.Controls.Add(name);
             row.Controls.Add(remove);
-            CenterChildrenVertically(row);
+            if (ph.NeedsRepair)
+            {
+                // The pairing predates encrypted pairing: it can never connect again, so the
+                // row says so instead of looking usable. A same-name re-pair replaces it.
+                name.Top = 5;
+                name.Height = name.PreferredHeight;
+                var note = new Label
+                {
+                    Text = "Needs re-pairing - pair this phone again with a new code.",
+                    AutoEllipsis = true, AutoSize = false,
+                    Left = 14, Width = rowWidth - 14 - removeW - 10 - 10,
+                    Top = row.Height - 20, Height = 16,
+                    Font = new Font("Segoe UI", 7.5f),
+                    ForeColor = muted, BackColor = card,
+                };
+                row.Controls.Add(note);
+                remove.Top = (row.Height - remove.Height) / 2;
+            }
+            else
+            {
+                CenterChildrenVertically(row);
+            }
             _phoneList.Controls.Add(row);
         }
         _removeAllShown = Program.PhonesCount > 0;
@@ -1065,7 +1086,25 @@ internal sealed class HelperWindow : Form
         _checkUpdates.Enabled = false;
         _updatesResult.Text = "Downloading version " + u.Value.Version + "...";
         var upd = u.Value;
-        var progress = new Progress<int>(p => _updatesResult.Text = "Downloading " + p + "%...");
+        // Live numbers, never a bare percent: at a slow speed a percent creeps so slowly the
+        // line looks frozen, while megabytes, speed and a time guess always move.
+        var progress = new Progress<SelfUpdate.DownloadProgress>(dp =>
+        {
+            var gotMb = (dp.Got / 1048576.0).ToString("0.0");
+            if (dp.Total > 0)
+            {
+                var totalMb = (dp.Total / 1048576.0).ToString("0.0");
+                var left = dp.BytesPerSec > 0 ? TimeSpan.FromSeconds((dp.Total - dp.Got) / dp.BytesPerSec) : TimeSpan.Zero;
+                var eta = dp.BytesPerSec > 0
+                    ? (left.TotalMinutes >= 1.5 ? ", about " + (int)Math.Ceiling(left.TotalMinutes) + " min left" : ", about " + Math.Max((int)Math.Ceiling(left.TotalSeconds), 1) + " s left")
+                    : "";
+                _updatesResult.Text = "Downloading update: " + gotMb + " of " + totalMb + " MB - " + SelfUpdate.FormatSpeed(dp.BytesPerSec) + eta;
+            }
+            else
+            {
+                _updatesResult.Text = "Downloading update: " + gotMb + " MB - " + SelfUpdate.FormatSpeed(dp.BytesPerSec);
+            }
+        });
         Task.Run(async () =>
         {
             try
@@ -1074,7 +1113,7 @@ internal sealed class HelperWindow : Form
                 Program.Log("Update " + upd.Version + " downloaded and verified; opening the installer.");
                 try { BeginInvoke(new Action(() =>
                 {
-                    _updatesResult.Text = "Checked. Windows will ask for permission once, then the update installs itself.";
+                    _updatesResult.Text = "Installing update: Windows will ask for permission once, then it finishes by itself.";
                     LaunchUpdate(path);
                 })); } catch { }
             }

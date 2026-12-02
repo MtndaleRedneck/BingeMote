@@ -26,6 +26,7 @@ internal static class DialogCapture
         owner.Show();
         Capture("confirm", () => ConfirmDialog.Ask(owner, "Remove Test phone? It stops controlling this PC right away. You can pair it again any time with a new code.", "Remove"));
         Capture("note", () => NoteDialog.Show(owner, "Test note."));
+        Capture("setup", () => SetupDialog.Ask(owner));
         CheckKey("enter", "{ENTER}");
         CheckKey("escape", "{ESC}");
         owner.Close();
@@ -101,6 +102,10 @@ internal static class DialogCapture
                     if (hr != 0 || dark != 1) throw new Exception("Dark native title-bar attribute not applied");
                     if (name == "confirm" && (dlg.AcceptButton != dlg.CancelButton || dlg.ActiveControl != dlg.CancelButton))
                         throw new Exception("Destructive confirmation lost safe initial Cancel focus");
+                    // The setup prompt is the mirror image: Enter must mean Continue (the spec's
+                    // hard rule after a Cancel-default twice abandoned setup).
+                    if (name == "setup" && (dlg.AcceptButton == dlg.CancelButton || dlg.ActiveControl != (Control?)dlg.AcceptButton))
+                        throw new Exception("Setup prompt lost its Continue default: Enter must mean Continue");
                     using var bitmap = new Bitmap(dlg.Width, dlg.Height);
                     using (var g = Graphics.FromImage(bitmap))
                     {
