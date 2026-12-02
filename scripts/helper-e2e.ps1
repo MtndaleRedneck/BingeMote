@@ -1357,25 +1357,38 @@ Assert-BingeRulesAbsent 'after cleaning up the partial-outcome check (journaled 
 # different = fail the job.
 $contractDir = 'contract'
 $contractPath = Join-Path $contractDir 'contract-golden.json'
+# Canonicalize before comparing: CI-only /ci/* hooks are not phone contract (and their
+# poll counts and balloon counters vary run to run); identical calls (liveness probes,
+# state polls) collapse; entries sort by a stable key. The contract is the SET of distinct
+# request -> response shapes, not the call sequence, so run-to-run timing never false-fails.
+$canon = @{}
+foreach ($e in $script:Contract) {
+    if ($e.path -like '/ci/*') { continue }
+    $reqJ = ($e.request  | ConvertTo-Json -Compress -Depth 10)
+    $resJ = ($e.response | ConvertTo-Json -Compress -Depth 10)
+    $key = $e.method + ' ' + $e.path + ' ' + $reqJ + ' -> ' + [string]$e.code + ' ' + $resJ
+    if (-not $canon.ContainsKey($key)) { $canon[$key] = $e }
+}
+$canonEntries = @($canon.GetEnumerator() | Sort-Object Key | ForEach-Object { $_.Value })
 $goldenObj = [ordered]@{
     schema    = 1
-    generator = 'scripts/helper-e2e.ps1 on windows-latest (real installed helper; includes the pinned 1.9.1 upgrade-baseline answers)'
+    generator = 'scripts/helper-e2e.ps1 on windows-latest (real installed helper; includes the pinned 1.9.1 upgrade-baseline answers). Entries are the deduplicated, sorted set of distinct request/response shapes; CI-only /ci/* hooks are excluded.'
     update    = 'Deliberate changes only: download the BingeMote-contract-golden artifact from the helper-e2e run, review the diff, commit. Never hand-edit.'
-    entries   = @($script:Contract)
+    entries   = $canonEntries
 }
 $generated = ($goldenObj | ConvertTo-Json -Depth 10) -replace "`r`n", "`n"
 New-Item -ItemType Directory -Force -Path $contractDir | Out-Null
 if (Test-Path $contractPath) {
     $committed = ((Get-Content $contractPath -Raw) -replace "`r`n", "`n")
     if ($committed.Trim() -ceq $generated.Trim()) {
-        Write-Host ("ok: helper contract matches the committed golden (" + $script:Contract.Count + " calls)")
+        Write-Host ("ok: helper contract matches the committed golden (" + $canonEntries.Count + " distinct shapes from " + $script:Contract.Count + " calls)")
     } else {
         Set-Content -Path (Join-Path $contractDir 'contract-golden.generated.json') -Value $generated -Encoding utf8
         throw "CONTRACT DRIFT: the helper's answers differ from committed contract/contract-golden.json (generated copy is in the BingeMote-contract-golden artifact; review and commit it deliberately if the change is intended)"
     }
 } else {
     Set-Content -Path $contractPath -Value $generated -Encoding utf8
-    Write-Host ("CONTRACT BOOTSTRAP: no committed golden existed; wrote contract/contract-golden.json (" + $script:Contract.Count + " calls) - commit this file")
+    Write-Host ("CONTRACT BOOTSTRAP: no committed golden existed; wrote contract/contract-golden.json (" + $canonEntries.Count + " distinct shapes from " + $script:Contract.Count + " calls) - commit this file")
 }
 
 # Final gate: only a READABLE-CURRENT standard-user verdict is product proof; every other verdict fails the job after all other proof ran.
