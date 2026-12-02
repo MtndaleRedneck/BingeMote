@@ -490,11 +490,13 @@ fun SetupScreen(
                             }
                             "incomplete" -> {
                                 // The PC attests its VLC setup never finished (nothing configured,
-                                // nothing owed): VLC was never asked, so no refusal is claimed.
-                                // Pairing again re-runs the setup apply on the PC.
+                                // nothing owed), or the phone's own half is missing with the adopt
+                                // grant spent: VLC was never asked, so no refusal is claimed, and
+                                // "the pairing worked" is not claimed either (false on the second
+                                // branch). Pairing again re-runs the setup apply on the PC.
                                 Text("Setup didn't finish on your PC", color = TextC, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                                 Spacer(Modifier.height(10.dp))
-                                Text("The pairing itself worked, but the PC says its VLC setup never finished. Pair this phone again with a new code to retry.", color = TextC, fontSize = 14.sp, lineHeight = 20.sp)
+                                Text("Pair this phone again with a new code to retry.", color = TextC, fontSize = 14.sp, lineHeight = 20.sp)
                                 Spacer(Modifier.height(12.dp))
                                 OrangeButton("Pair again", onClick = { retryPair() })
                                 SetupMessage(message, messageIsError)
