@@ -834,6 +834,7 @@ try {
         } catch { Start-Sleep -Milliseconds 500 }
     }
     if (-not $up) { throw "helper did not restart for the re-pair" }
+    $oldToken = $token
     $r = Invoke-Helper '/pair' '{"code":"4242"}' $null
     Assert ($r.code -eq 200) "fresh re-pair succeeds after the old pairing is marked"
     # Later blocks need an authorized phone: from here on $token is the RE-PAIRED phone's
@@ -841,6 +842,13 @@ try {
     $token = ($r.body | ConvertFrom-Json).token
     $r = Invoke-Helper '/ping' '{}' $token
     Assert ($r.code -eq 200) "the re-paired phone connects"
+    # The re-pair REPLACED the dead entry, it did not add a twin: exactly one entry carries
+    # the new token, the dead token is gone from the config, and no needsRepair entry with
+    # the same name survives next to it (a twin would later 409 the phone at MaxPhones).
+    $cfgPhones = ((Get-Content $cfg -Raw | ConvertFrom-Json).phones)
+    Assert (@($cfgPhones | Where-Object { $_.token -eq $token }).Count -eq 1) "the re-paired phone appears exactly once (no twin entry)"
+    Assert (@($cfgPhones | Where-Object { $_.token -eq $oldToken }).Count -eq 0) "the dead entry's old token is gone (replaced, not kept beside the new one)"
+    Assert (@($cfgPhones | Where-Object { $_.needsRepair -eq $true }).Count -eq 0) "no needsRepair entry survives the re-pair"
     Remove-Item Env:BINGEMOTE_PAIR_CODE -ErrorAction SilentlyContinue
 
     # A vlcrc write deferred because VLC was open must survive a helper restart:

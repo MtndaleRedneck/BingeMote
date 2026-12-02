@@ -34,6 +34,12 @@ object AutoSetupCheck {
         } catch (e: Exception) {
             return Outcome.PC_UNREACHABLE
         }
+        // The phone's own half must be whole before ANY green (deferred, probe or relay):
+        // a blank stored copy leaves the pairing half-finished (isFullyPaired needs it), and
+        // neither the helper's probe nor the relay ever reports what THIS phone holds, so
+        // nothing else ever backfills it. Adopt the PC's current copy once, whatever the
+        // attestation says. A spent or missing grant means setup never finished - INCOMPLETE.
+        if (store.vlcPassword.isBlank() && VlcAuthRepair.tryHealOnce(store) == null) return Outcome.INCOMPLETE
         // A write is still waiting on the PC (VLC open, busy or unreadable file - the reason
         // is not attested). Don't probe VLC: its live settings may predate the pending write,
         // so a refusal there is expected and means nothing yet.
@@ -41,12 +47,6 @@ object AutoSetupCheck {
         // The PC says nothing is set up at all: never call that done, and never call it a
         // refusal - VLC was never asked. Setup did not finish on the PC.
         if (!attest.configured) return Outcome.INCOMPLETE
-        // The phone's own half must be whole before ANY green, whatever the probe says: a blank
-        // stored copy leaves the pairing half-finished (isFullyPaired needs it), and the helper's
-        // probe reports what the PC holds, not what THIS phone holds - the relay never probes the
-        // phone's copy either, so nothing else ever backfills it. Adopt the PC's current copy
-        // once. A spent or missing grant means setup never finished - INCOMPLETE.
-        if (store.vlcPassword.isBlank() && VlcAuthRepair.tryHealOnce(store) == null) return Outcome.INCOMPLETE
         // The helper's VERIFIED probe of the running VLC, when it has one: the probe used the
         // very password the vlcrc holds, so "stale" is a proven refusal by a VLC that read its
         // settings before they were written (a restart loads them). Only this may be REFUSED.
@@ -68,7 +68,11 @@ object AutoSetupCheck {
             // may be spent or the PC mid-write - so this unverified path is UNKNOWN, never a
             // refusal claim: REFUSED is reserved for where VLC itself was asked and answered
             // no (the verified probe above, or the post-heal re-check below).
-            if (VlcAuthRepair.tryHealOnce(store) == null) return Outcome.SETUP_UNKNOWN
+            if (VlcAuthRepair.tryHealOnce(store) == null)
+                // A SPENT adopt grant (helper answered 410) can never clear by retrying, so
+                // this is 5b "setup didn't finish" (a fix exists: re-pair or the wizard),
+                // NOT 5c's "try again in a moment" - a retry claim would loop forever here.
+                return if (VlcAuthRepair.lastFailReason == VlcAuthRepair.FailReason.GRANT_SPENT) Outcome.INCOMPLETE else Outcome.SETUP_UNKNOWN
             try {
                 val vt2 = store.vlcTarget() ?: return Outcome.INCOMPLETE   // re-read: the heal just changed the password
                 Vlc.status(vt2.host, vt2.port, vt2.password)
