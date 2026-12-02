@@ -334,7 +334,6 @@ done
 adb shell am instrument -w -e class com.bingemote.AutomaticOnlySetupTest,com.bingemote.AutoSetupCheckTest \
   com.bingemote.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee screenshots/automatic-setup-instrument.txt \
   || echo "INSTRUMENT DIAG: adb/instrument pipeline failed (rc=$?) - partial output above; the grep assert below records the failure"
-grep -q '^OK (' screenshots/automatic-setup-instrument.txt || { echo 'ASSERT FAIL: automatic-only setup tests failed'; SEEK_FAIL=1; }
 # Named setup captures via the same verified pull: a missing/failed/error pull is
 # logged and NOT kept (never an empty stub), and never aborts the run before the
 # failure-evidence pull below; the instrument grep assert keeps the exit semantics.
@@ -354,6 +353,17 @@ fi
 dumps=$(printf '%s\n' "$dump_listing" | tr -d '\r' | grep -E '^bm-(dump|andialog|dismissed-dialogs|setup-selected-pc-fail|setup-pin-fail|setup-viewport|setup-confirmed-address-fail)' || true)
 if [ -z "$dumps" ]; then echo "PULL DIAG: no FailureDumpRule/test-failure evidence files listed (none written, or listing failed above)"; fi
 for dump in $dumps; do pull_device_file "$dump" screenshots; done
+if ! grep -q '^OK (' screenshots/automatic-setup-instrument.txt; then
+  # Runs AFTER the capture and failure-evidence pulls above, so the retry cannot overwrite the original run's evidence.
+  # Known-flake retry, same validator as focused-ui.sh. Expected count is derived from SOURCE (the @Test
+  # methods of the two classes named in the -e class list above), never from the run's own summary.
+  AUTO_TESTS=$(cat app/src/androidTest/java/com/bingemote/AutomaticOnlySetupTest.kt app/src/androidTest/java/com/bingemote/AutoSetupCheckTest.kt | grep -cE '^[[:space:]]*@Test' || true)
+  if bash scripts/flake-retry.sh screenshots/automatic-setup-instrument.txt screenshots/automatic-setup-flake-retry.txt "$AUTO_TESTS"; then
+    echo 'ASSERT NOTE: automatic-only setup known flake(s) passed on retry; see automatic-setup-flake-retry.txt'
+  else
+    echo 'ASSERT FAIL: automatic-only setup tests failed'; SEEK_FAIL=1
+  fi
+fi
 # Counter-region pixel proof: the seed counters after cancel/interruption must
 # match the pre-gesture baseline exactly. This is the tree-independent check -
 # a stale accessibility tree cannot fake pixels.

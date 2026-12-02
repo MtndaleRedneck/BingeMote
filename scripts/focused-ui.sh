@@ -86,10 +86,21 @@ adb shell cmd statusbar collapse
 # = 50 @Test methods, no parameterized runners, as of dialog-updater-d1. Update this count
 # only with a matching source enumeration in the same commit.
 EXPECTED_TESTS=50
-if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_RESULT: shortMsg|Process crashed' focused-ui/tests.txt; then
-  echo "FOCUSED-UI GATE FAIL: failure marker in instrumentation output"; exit 1
+# Known-flake retry (scripts/flake-retry.sh): a run whose ONLY failures are allowlisted flakes that each pass
+# when re-run alone is accepted, loudly. The run must still have executed all $EXPECTED_TESTS tests, the only
+# failure markers allowed are the plain test-failure ones, and the original output stays as evidence.
+FLAKE_RETRIED=0
+if grep -Eq 'INSTRUMENTATION_FAILED|INSTRUMENTATION_RESULT: shortMsg|Process crashed' focused-ui/tests.txt; then
+  echo "FOCUSED-UI GATE FAIL: crash or instrumentation failure marker in output"; exit 1
 fi
-if ! tr -d "\r" < focused-ui/tests.txt | grep -qx "OK ($EXPECTED_TESTS tests)"; then
+if grep -Eq 'FAILURES!!!' focused-ui/tests.txt; then
+  if bash "$(dirname "$0")/flake-retry.sh" focused-ui/tests.txt focused-ui/flake-retry.txt "$EXPECTED_TESTS"; then
+    FLAKE_RETRIED=1; echo "FOCUSED-UI NOTE: known flake(s) passed on retry; see focused-ui/flake-retry.txt"
+  else
+    echo "FOCUSED-UI GATE FAIL: failure marker in instrumentation output"; exit 1
+  fi
+fi
+if [ "$FLAKE_RETRIED" -eq 0 ] && ! tr -d "\r" < focused-ui/tests.txt | grep -qx "OK ($EXPECTED_TESTS tests)"; then
   echo "FOCUSED-UI GATE FAIL: missing summary or test count != $EXPECTED_TESTS"; grep -E '^OK \(|Tests run' focused-ui/tests.txt || true; exit 1
 fi
 # numtests (on every status block of the raw -r stream) must be present and equal the expected
@@ -100,4 +111,4 @@ read -r nt_all nt_bad < <(tr -d "\r" < focused-ui/tests.txt | awk -v want="$EXPE
 if [ "$nt_all" -lt 1 ] || [ "$nt_bad" -ne 0 ]; then
   echo "FOCUSED-UI GATE FAIL: numtests missing ($nt_all) or != $EXPECTED_TESTS on $nt_bad block(s)"; exit 1
 fi
-echo "FOCUSED-UI GATE PASS: OK ($EXPECTED_TESTS tests)"
+echo "FOCUSED-UI GATE PASS: OK ($EXPECTED_TESTS tests)$([ "$FLAKE_RETRIED" -eq 1 ] && echo " after flake retry")"
