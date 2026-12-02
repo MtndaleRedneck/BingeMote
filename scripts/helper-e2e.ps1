@@ -836,8 +836,10 @@ try {
     if (-not $up) { throw "helper did not restart for the re-pair" }
     $r = Invoke-Helper '/pair' '{"code":"4242"}' $null
     Assert ($r.code -eq 200) "fresh re-pair succeeds after the old pairing is marked"
-    $tokenRepair = ($r.body | ConvertFrom-Json).token
-    $r = Invoke-Helper '/ping' '{}' $tokenRepair
+    # Later blocks need an authorized phone: from here on $token is the RE-PAIRED phone's
+    # token. The old token stays refused (asserted above) and is not used again.
+    $token = ($r.body | ConvertFrom-Json).token
+    $r = Invoke-Helper '/ping' '{}' $token
     Assert ($r.code -eq 200) "the re-paired phone connects"
     Remove-Item Env:BINGEMOTE_PAIR_CODE -ErrorAction SilentlyContinue
 
