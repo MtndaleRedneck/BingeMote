@@ -1428,7 +1428,7 @@ $contractPath = Join-Path $contractDir 'contract-golden.json'
 # state polls) collapse; entries sort by a stable key. The contract is the SET of distinct
 # request -> response shapes, not the call sequence, so run-to-run timing never false-fails.
 # Ordinal, case-sensitive: a plain @{} hashtable has case-INSENSITIVE keys, so two
-genuinely different shapes differing only in string casing would silently collapse.
+# genuinely different shapes differing only in string casing would silently collapse.
 $canon = [System.Collections.Generic.Dictionary[string,object]]::new([System.StringComparer]::Ordinal)
 foreach ($e in $script:Contract) {
     if ($e.path -like '/ci/*') { continue }
