@@ -99,6 +99,10 @@ class RemoteState(
     /** The pairAgain case that is an old PC app: say "update the PC app", not just "pair again". */
     var needsPcUpdate by mutableStateOf(false)
         private set
+    /** The newer helper version the PC says is waiting (from /volume/get, every poll).
+     *  Non-null while connected with a PC update pending; the home hero shows the note. */
+    var pcUpdateVersion by mutableStateOf<String?>(null)
+        private set
     /** The PC presented a different security key than the one remembered at pairing. Never cleared by a retry: only a fresh pairing replaces the record. */
     var keyChanged by mutableStateOf(false)
         private set
@@ -132,6 +136,9 @@ class RemoteState(
     fun debugSeedStatus() {
         if (BuildConfig.DEBUG) { status = VlcStatus("playing", "Demo", 1500, 6624, 128, false, emptyList()); statusGen = -1L }
     }
+
+    /** Screenshot-rig only: seeds the PC-update note for the review captures. Never set outside the rig. */
+    fun debugSeedPcUpdateNote(version: String?) { if (BuildConfig.DEBUG) pcUpdateVersion = version }
 
     /** Screenshot-rig only: mock hero note line for the status-notice proposal
      * renders (the proposed E/unpaired subtitle). Never set outside the rig. */
@@ -207,6 +214,7 @@ class RemoteState(
             helperDown = false
             helperFailures = 0
             helperDownAt = 0L
+            pcUpdateVersion = null
         }
         // The same four conditions as Store.isConfigured, from the one snapshot; a poisoned
         // store is never configured (no false green from partially-"" reads).
@@ -257,14 +265,16 @@ class RemoteState(
             if (volKeyChanged && !volKeyChangedLocal) keyChanged = true
             if (vm != null) {
                 helperFailures = 0
-                muted = vm.second
+                muted = vm.mute
                 helperDown = false
                 helperDownAt = 0L
                 helperNotice = false
                 unpaired = false
+                // Fresh every successful poll: an installed update drops the note on its own.
+                pcUpdateVersion = vm.updateVersion
                 // Trust the phone's own taps briefly: the poll doesn't overwrite a volume
                 // change that is still landing (that overwrite made the number jump back).
-                if (System.currentTimeMillis() - localVolumeAt > 1500) winVolume = vm.first
+                if (System.currentTimeMillis() - localVolumeAt > 1500) winVolume = vm.volume
             } else {
                 // One blip keeps the last reading; two in a row means the helper is really gone.
                 helperFailures++

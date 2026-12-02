@@ -774,7 +774,11 @@ internal sealed class HttpServer : IDisposable
                 try
                 {
                     var (volume, mute) = VolumeControl.Get();
-                    Reply(res, 200, JsonSerializer.Serialize(new { volume, mute }));
+                    // The phone polls this every cycle, so it doubles as the "a PC update is
+                    // waiting" channel: the app shows the update note whenever it is connected
+                    // and one is pending. Snapshot the field once, like the window does.
+                    var au = Program.AvailableUpdate;
+                    Reply(res, 200, JsonSerializer.Serialize(new { volume, mute, updateVersion = au?.Version }));
                 }
                 catch (VolumeControl.NoAudioDeviceException ex) { NoAudio(res, ex); }
                 return;

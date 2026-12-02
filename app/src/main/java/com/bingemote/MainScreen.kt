@@ -222,6 +222,11 @@ private fun HomeContent(
                 } else if (remote.helperNotice) {
                     Spacer(Modifier.height(6.dp))
                     Text("BingeMote on the PC isn't answering - open it to use mouse, keyboard and PC volume.", color = OnAccentSub, fontSize = 13.sp)
+                } else if (remote.pcUpdateVersion != null && !remote.needsPcUpdate && !remote.pairAgain) {
+                    // Connected and a PC update is waiting: the note always shows. The repair
+                    // headlines (needsPcUpdate/pairAgain) already tell him to update or pair.
+                    Spacer(Modifier.height(6.dp))
+                    Text("BingeMote ${remote.pcUpdateVersion} is ready for the PC - open BingeMote on the PC to update.", color = OnAccentSub, fontSize = 13.sp)
                 }
             }
             // Screenshot-rig only: the proposed helper/unpaired note rendered inside the
