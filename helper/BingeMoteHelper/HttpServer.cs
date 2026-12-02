@@ -181,7 +181,7 @@ internal sealed class HttpServer : IDisposable
                             if (pwNow.Length != 0)
                             {
                                 int code = await VlcRelay.ProbeAuth(portNow, pwNow);
-                                vlcAuth = code == 200 ? "ok" : code == 401 ? "stale" : "closed";
+                                vlcAuth = MapProbeAuth(code);
                             }
                         }
                         Reply(res, 200, JsonSerializer.Serialize(new { configured = s.configured, pending = s.pending, vlcAuth }));
@@ -395,6 +395,19 @@ internal sealed class HttpServer : IDisposable
         // authorization check above), never matched back to a live-looking phone record.
         lock (Program.PhonesLock) { return Program.Phones.FirstOrDefault(p => !p.NeedsRepair && ConstantTimeEq(token, p.Token)); }
     }
+
+    /// <summary>The verified-probe attestation: 200 = VLC accepted the very password the vlcrc
+    /// holds ("ok"); 401 = VLC refused it ("stale" - the running VLC read its settings before the
+    /// write); 0 = no VLC answered at all ("closed"). ANYTHING else (403, 500, ...) is "unprobed":
+    /// an answering VLC is not a closed one, and an unexplained answer must never read as the
+    /// green "VLC is simply closed" on the phone (I2's D2 / ChatGPT's 223b703 blocker).</summary>
+    internal static string MapProbeAuth(int code) => code switch
+    {
+        200 => "ok",
+        401 => "stale",
+        0 => "closed",
+        _ => "unprobed",
+    };
 
     /// <summary>POST /vlc/adopt: {requestId} fetches the PC's VLC password once per paired
     /// phone; {requestId, ack:true} confirms the phone stored it and spends the grant.

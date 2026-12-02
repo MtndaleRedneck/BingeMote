@@ -202,3 +202,21 @@ public class VlcRelayTests
         Assert.StartsWith("HTTP/1.1 404", r.head);
     }
 }
+
+public class ProbeAuthMappingTests
+{
+    [Theory]
+    [InlineData(200, "ok")]
+    [InlineData(401, "stale")]
+    [InlineData(0, "closed")]
+    [InlineData(403, "unprobed")]
+    [InlineData(500, "unprobed")]
+    [InlineData(302, "unprobed")]
+    public void ProbeAuthMapsOnlyVerifiedAnswers(int code, string expected)
+    {
+        // A VLC that ANSWERS with anything but 200/401 is not "closed": the phone must not
+        // read an unexplained answer as the green "VLC is simply closed" (ChatGPT's 223b703
+        // release blocker / I2's D2).
+        Assert.Equal(expected, HttpServer.MapProbeAuth(code));
+    }
+}
