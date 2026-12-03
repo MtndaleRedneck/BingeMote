@@ -1,9 +1,9 @@
 ## v1.22.2 - (date stamped at publish)
 
-The status-bar notification icon is now a bigger wireless play button.
+The status-bar notification icon is now a wireless play button, a bit bigger and perfectly centered.
 
 **Changed**
-- The notification icon is a simplified wireless play pill, drawn as large as the status bar allows and centered in its space.
+- The notification icon is a simplified wireless play pill, a bit wider than before and centered in its space.
 
 ## v1.22.1 - (date stamped at publish)
 
