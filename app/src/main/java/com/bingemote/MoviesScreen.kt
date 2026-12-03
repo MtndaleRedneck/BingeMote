@@ -302,7 +302,10 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
                 try {
                     val movieUri = Uri.parse(item.uri)
                     val (url, subs) = StreamCoordinator.handoff(tapBound, movieUri, item.name, phoneSubs[item.uri] ?: emptyList())
-                    StreamTarget.play(receiver, url, subs)
+                    // The name rides along so the PC can ask VLC to show it (:meta-title):
+                    // for a file without an embedded title tag, VLC's window shows his saved
+                    // file name instead of the relay id.
+                    StreamTarget.play(receiver, url, subs, item.name)
                     // Remember what he started and when: VLC's reported title for a phone serve
                     // is the helper's relay id, then the file's embedded tag - never the name he
                     // gave the file - so the now-playing card and shade bar show this name. The

@@ -247,9 +247,13 @@ object HelperClient {
         relayCall("/vlc/relay", JSONObject().put("page", page).put("query", query), connectMs, readMs)
 
     /** Play a movie held on this phone: the PC fetches it over the stream server's pinned key and VLC gets a loopback address. */
-    fun playStream(url: String, pinHex: String, subs: List<String>, connectMs: Int = 4000, readMs: Int = 6000): String =
+    /** [name] is the file name he saved on the phone: the PC asks VLC to show it as the item
+     *  title (:meta-title). VLC honors it when the file carries no embedded title tag; a file's
+     *  own tag always wins (verified against a real VLC 3.0.x), so tagged files are unchanged. */
+    fun playStream(url: String, pinHex: String, subs: List<String>, name: String? = null, connectMs: Int = 4000, readMs: Int = 6000): String =
         relayCall("/vlc/play-stream",
-            JSONObject().put("url", url).put("pin", pinHex).put("subs", org.json.JSONArray(subs)), connectMs, readMs)
+            JSONObject().put("url", url).put("pin", pinHex).put("subs", org.json.JSONArray(subs))
+                .apply { if (!name.isNullOrBlank()) put("name", name) }, connectMs, readMs)
 
     /** Let OkHttp pool the socket (keep-alive); disconnect() forced a fresh TCP handshake on every
      * mouse batch, which is what made the pointer lurch. Consuming the response lets the pool reuse it. */

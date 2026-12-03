@@ -9,7 +9,7 @@ import org.junit.Test
 class VlcViaHelperTest {
     private val seen = mutableListOf<Pair<String, String>>()
     private var savedTransport: ((String, String, Int, Int) -> String)? = null
-    private var savedStream: ((String, List<String>) -> String)? = null
+    private var savedStream: ((String, List<String>, String?) -> String)? = null
 
     @Before fun setUp() {
         savedTransport = Vlc.transport; savedStream = Vlc.streamTransport
@@ -39,11 +39,18 @@ class VlcViaHelperTest {
 
     @Test fun phoneStreamGoesThroughPlayStreamNotRelay() {
         var got: Pair<String, List<String>>? = null
-        Vlc.streamTransport = { url, subs -> got = url to subs; "{}" }
+        Vlc.streamTransport = { url, subs, _ -> got = url to subs; "{}" }
         Vlc.playUri("h", 1, "pw", "https://192.168.1.20:41000/s/abc/1", listOf("https://192.168.1.20:41000/s/abc/1/sub/0"))
         assertEquals("https://192.168.1.20:41000/s/abc/1", got!!.first)
         assertEquals(1, got!!.second.size)
         assertTrue(seen.isEmpty())
+    }
+
+    @Test fun phoneStreamCarriesTheSavedFileName() {
+        var gotName: String? = null
+        Vlc.streamTransport = { _, _, name -> gotName = name; "{}" }
+        Vlc.playUri("h", 1, "pw", "https://192.168.1.20:41000/s/abc/1", emptyList(), "Percy.Jackson.RENAMED-BY-USER.mkv")
+        assertEquals("Percy.Jackson.RENAMED-BY-USER.mkv", gotName)
     }
 
     @Test fun browseUsesDirOrUri() {
