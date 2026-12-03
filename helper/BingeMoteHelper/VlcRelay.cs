@@ -6,6 +6,7 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace BingeMoteHelper;
@@ -64,6 +65,13 @@ internal static class VlcRelay
                 || (pairs[0].Key == "uri" ? !bv.StartsWith("file:///", StringComparison.OrdinalIgnoreCase) : bv.Contains("://")))
             { reason = "browse target not allowed"; return null; }
             return new Checked("browse.json", pairs[0].Key + "=" + Uri.EscapeDataString(pairs[0].Value));
+        }
+        if (page == "playlist.json")
+        {
+            // Only the plain read, no parameters. The answer is filtered down to the playing item's
+            // uri in Forward before it leaves the PC, so the playlist and library never cross.
+            if (pairs.Count != 0) { reason = "playlist not allowed"; return null; }
+            return new Checked("playlist.json", "");
         }
         if (page != "status.json") { reason = "page not allowed"; return null; }
         if (pairs.Count == 0) return new Checked("status.json", "");
@@ -144,10 +152,76 @@ internal static class VlcRelay
                 if (buf.Length + n > 2 * 1024 * 1024) return (502, "{\"error\":\"vlc answer too large\"}");
                 buf.Write(chunk, 0, n);
             }
-            return (200, Encoding.UTF8.GetString(buf.ToArray()));
+            var body = Encoding.UTF8.GetString(buf.ToArray());
+            if (c.Page == "playlist.json")
+            {
+                var filtered = FilterCurrentUri(body);
+                if (filtered == null) return (502, "{\"error\":\"bad playlist\"}");
+                return (200, filtered);
+            }
+            return (200, body);
         }
         catch (TaskCanceledException) { return (504, "{\"error\":\"vlc timeout\"}"); }
         catch (Exception) { return (502, "{\"error\":\"vlc unreachable\"}"); }
+    }
+
+    /// <summary>Reduce VLC's playlist answer to the one fact the phone needs: the playing item's uri.
+    /// The full tree would spill every playlist and library entry; only {"uri":...} (or {} when
+    /// nothing is flagged current) leaves the PC. JsonDocument's MaxDepth keeps a hostile body from
+    /// nesting without bound, which also bounds the walk below. Deterministic: the first node
+    /// flagged current in document order wins. Returns null when the body is not usable JSON.</summary>
+    internal static string? FilterCurrentUri(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = 32 });
+            var uri = FindCurrent(doc.RootElement);
+            return uri == null ? "{}" : "{\"uri\":" + JsonSerializer.Serialize(uri) + "}";
+        }
+        catch { return null; }
+    }
+
+    private static string? FindCurrent(JsonElement el)
+    {
+        switch (el.ValueKind)
+        {
+            case JsonValueKind.Object:
+            {
+                string? uri = null;
+                var current = false;
+                JsonElement children = default;
+                var hasChildren = false;
+                foreach (var p in el.EnumerateObject())
+                {
+                    if (p.NameEquals("current") && p.Value.ValueKind == JsonValueKind.String && p.Value.GetString() == "current") current = true;
+                    else if (p.NameEquals("uri") && p.Value.ValueKind == JsonValueKind.String) uri = p.Value.GetString();
+                    else if (p.NameEquals("children") && p.Value.ValueKind == JsonValueKind.Array) { children = p.Value; hasChildren = true; }
+                }
+                if (current && !string.IsNullOrEmpty(uri)) return uri;
+                // Playlist order first: the sibling order VLC reports.
+                if (hasChildren)
+                {
+                    var r = FindCurrent(children);
+                    if (r != null) return r;
+                }
+                foreach (var p in el.EnumerateObject())
+                {
+                    if (p.NameEquals("children")) continue;
+                    var r = FindCurrent(p.Value);
+                    if (r != null) return r;
+                }
+                return null;
+            }
+            case JsonValueKind.Array:
+                foreach (var item in el.EnumerateArray())
+                {
+                    var r = FindCurrent(item);
+                    if (r != null) return r;
+                }
+                return null;
+            default:
+                return null;
+        }
     }
 }
 

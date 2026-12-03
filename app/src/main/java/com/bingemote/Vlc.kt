@@ -80,43 +80,92 @@ object Vlc {
 
     // host, port and password are kept in the signatures so callers do not change; they are not used any more.
     fun status(host: String, port: Int, password: String): VlcStatus {
-        val st = parseStatus(JSONObject(relayGet("status.json", "", connectMs = 1500)))
+        val obj = JSONObject(relayGet("status.json", "", connectMs = 1500))
+        val st = parseStatus(obj)
         // Real VLC does not put the input MRL in status meta.url: that field is item metadata and
         // is usually absent (verified against live VLC 3.0.16 and 3.0.20 status.json captures).
-        // The playlist endpoint is the place that reports the playing item's true uri, constant
-        // for the whole playback, so video identity and phone-relay detection key on it. One
-        // extra relay call per status read; a failed playlist read keeps the meta.url value.
-        val uri = try { currentInputUri() } catch (e: Exception) { "" }
+        // The playlist endpoint reports the playing item's true uri, constant for the whole
+        // playback, so video identity and phone-relay detection key on it. The helper filters
+        // playlist.json down to the playing item's uri before the answer leaves the PC; an older
+        // helper refuses the page, which is remembered so the poll degrades to meta.url without
+        // paying a 400 every time. The extra call fires only when the current item changes
+        // (status currentplid), never when stopped, and a failed read keeps the meta.url value.
+        val uri = currentInputUriCached(obj)
         return if (uri.isBlank()) st else st.copy(inputUrl = uri)
+    }
+
+    /** False once an older helper refused playlist.json: the poll stays on meta.url after that. */
+    @Volatile private var playlistUsable = true
+    @Volatile private var lastPlid: Long = Long.MIN_VALUE
+    @Volatile private var lastUri: String = ""
+
+    /** Test hook: status() caches cross-call, so tests reset the cache to stay independent. */
+    internal fun resetPlaylistStateForTests() {
+        playlistUsable = true; lastPlid = Long.MIN_VALUE; lastUri = ""
+    }
+
+    private fun currentInputUriCached(statusObj: JSONObject): String {
+        if (!playlistUsable) return ""
+        if (statusObj.optString("state", "").equals("stopped", ignoreCase = true)) {
+            lastPlid = Long.MIN_VALUE; lastUri = ""
+            return ""
+        }
+        val plid = statusObj.optLong("currentplid", Long.MIN_VALUE)
+        if (plid != Long.MIN_VALUE && plid == lastPlid) return lastUri
+        val uri = try {
+            currentInputUri()
+        } catch (e: VlcError) {
+            // An older helper's allow-list refuses playlist.json with a 400: degrade once, don't re-ask.
+            playlistUsable = false
+            ""
+        } catch (e: Exception) { "" }
+        // Only a found uri is cached: a moment with nothing flagged current re-asks next poll.
+        lastPlid = if (uri.isNotBlank()) plid else Long.MIN_VALUE
+        lastUri = uri
+        return uri
     }
 
     /** The playing item's real input URL: the playlist tree's current node carries the MRL VLC
      *  was told to play, which never flips to an embedded tag the way status meta does. */
     private fun currentInputUri(): String {
         val root = JSONObject(relayGet("playlist.json", "", connectMs = 1500))
-        fun walk(n: Any?): String = when (n) {
+        // Helper-filtered shape: only the playing item's uri crossed the PC boundary.
+        val filtered = root.optString("uri", "")
+        if (filtered.isNotBlank()) return filtered
+        // Raw VLC playlist tree: the first node flagged current in document order. Depth-capped:
+        // a hostile or corrupt body cannot recurse without bound (the relay caps bodies at 2 MB).
+        return walkCurrent(root, 0)
+    }
+
+    private fun walkCurrent(n: Any?, depth: Int): String {
+        if (n == null || depth > 32) return ""
+        return when (n) {
             is JSONObject -> {
                 if (n.optString("current", "") == "current") {
                     val u = n.optString("uri", "")
                     if (u.isNotBlank()) return u
                 }
+                // "children" first, then the rest: the first flagged node in playlist order wins.
+                val r = walkCurrent(n.opt("children"), depth + 1)
+                if (r.isNotBlank()) return r
                 val keys = n.keys()
                 while (keys.hasNext()) {
-                    val r = walk(n.opt(keys.next()))
-                    if (r.isNotBlank()) return r
+                    val k = keys.next()
+                    if (k == "children") continue
+                    val rr = walkCurrent(n.opt(k), depth + 1)
+                    if (rr.isNotBlank()) return rr
                 }
                 ""
             }
             is JSONArray -> {
                 for (i in 0 until n.length()) {
-                    val r = walk(n.opt(i))
+                    val r = walkCurrent(n.opt(i), depth + 1)
                     if (r.isNotBlank()) return r
                 }
                 ""
             }
             else -> ""
         }
-        return walk(root)
     }
 
     /** Fire a playback command, e.g. command=pl_pause. */
