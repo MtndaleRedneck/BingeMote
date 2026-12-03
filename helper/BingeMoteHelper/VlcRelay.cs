@@ -155,7 +155,7 @@ internal static class VlcRelay
             var body = Encoding.UTF8.GetString(buf.ToArray());
             if (c.Page == "playlist.json")
             {
-                var filtered = FilterCurrentUri(body);
+                var filtered = FilterCurrentUri(body, password);
                 if (filtered == null) return (502, "{\"error\":\"bad playlist\"}");
                 return (200, filtered);
             }
@@ -165,18 +165,32 @@ internal static class VlcRelay
         catch (Exception) { return (502, "{\"error\":\"vlc unreachable\"}"); }
     }
 
-    /// <summary>Reduce VLC's playlist answer to the one fact the phone needs: the playing item's uri.
-    /// The full tree would spill every playlist and library entry; only {"uri":...} (or {} when
-    /// nothing is flagged current) leaves the PC. JsonDocument's MaxDepth keeps a hostile body from
-    /// nesting without bound, which also bounds the walk below. Deterministic: the first node
-    /// flagged current in document order wins. Returns null when the body is not usable JSON.</summary>
-    internal static string? FilterCurrentUri(string body)
+    /// <summary>The only uri shape the phone may read back: the helper's own loopback relay id
+    /// for a phone-served stream. Anything else (a local file path, a network URL carrying a
+    /// login or token) is none of the phone's business.</summary>
+    private static readonly Regex RelayShape = new(@"^https?://127\.0\.0\.1:[0-9]{1,5}/m/[0-9a-f]{32}$", RegexOptions.CultureInvariant);
+
+    /// <summary>Reduce VLC's playlist answer to the one fact the phone needs: a stable key for the
+    /// playing item. The full tree would spill every playlist and library entry, and even the one
+    /// uri can carry a file path or a network URL with credentials, so only the relay-shaped uri
+    /// crosses as-is; anything else becomes an HMAC keyed by the VLC password (which never leaves
+    /// the PC), stable per uri so the phone can key its per-video state on it. {} when nothing is
+    /// flagged current. JsonDocument's MaxDepth keeps a hostile body from nesting without bound,
+    /// which also bounds the walk below. Deterministic: first current in document order. Returns
+    /// null when the body is not usable JSON.</summary>
+    internal static string? FilterCurrentUri(string body, string key)
     {
         try
         {
             using var doc = JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = 32 });
             var uri = FindCurrent(doc.RootElement);
-            return uri == null ? "{}" : "{\"uri\":" + JsonSerializer.Serialize(uri) + "}";
+            if (uri == null) return "{}";
+            if (!RelayShape.IsMatch(uri))
+            {
+                using var h = new HMACSHA256(Encoding.UTF8.GetBytes(key));
+                uri = "hmac256:" + Convert.ToHexString(h.ComputeHash(Encoding.UTF8.GetBytes(uri)))[..32].ToLowerInvariant();
+            }
+            return "{\"uri\":" + JsonSerializer.Serialize(uri) + "}";
         }
         catch { return null; }
     }

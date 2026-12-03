@@ -228,7 +228,7 @@ object HelperClient {
             // VLC 401 did before VLC control moved behind the relay.
             if (code == 422) throw Vlc.BadAuth("VLC rejected the password.")
             if (code == 502 || code == 503) throw Vlc.Unreachable("Could not reach VLC.")
-            throw Vlc.VlcError("The PC answered with error $code.")
+            throw Vlc.VlcError("The PC answered with error $code.", code)
         } catch (e: BadToken) { throw e }
         catch (e: Unreachable) { throw e }
         catch (e: Vlc.Unreachable) { throw e }

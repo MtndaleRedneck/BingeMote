@@ -6,7 +6,7 @@ Pairs with BingeMote Android v1.23.0 - update both sides.
 
 **Changed**
 - The play-stream hand-off passes the phone's saved file name to VLC, so the window title shows that name when the file has no embedded title of its own.
-- The phone can now ask which item is playing and gets only that one item's address. The rest of the playlist and the media library stay on the PC.
+- The phone can now ask which item is playing and gets only an identifier for it, never the file path. The rest of the playlist and the media library stay on the PC.
 
 ## v1.13.0 - December 2, 2026
 
