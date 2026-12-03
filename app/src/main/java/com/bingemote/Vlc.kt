@@ -79,8 +79,45 @@ object Vlc {
         { page, query, connectMs, readMs -> HelperClient.vlcRelay(page, query, connectMs, readMs) }
 
     // host, port and password are kept in the signatures so callers do not change; they are not used any more.
-    fun status(host: String, port: Int, password: String): VlcStatus =
-        parseStatus(JSONObject(relayGet("status.json", "", connectMs = 1500)))
+    fun status(host: String, port: Int, password: String): VlcStatus {
+        val st = parseStatus(JSONObject(relayGet("status.json", "", connectMs = 1500)))
+        // Real VLC does not put the input MRL in status meta.url: that field is item metadata and
+        // is usually absent (verified against live VLC 3.0.16 and 3.0.20 status.json captures).
+        // The playlist endpoint is the place that reports the playing item's true uri, constant
+        // for the whole playback, so video identity and phone-relay detection key on it. One
+        // extra relay call per status read; a failed playlist read keeps the meta.url value.
+        val uri = try { currentInputUri() } catch (e: Exception) { "" }
+        return if (uri.isBlank()) st else st.copy(inputUrl = uri)
+    }
+
+    /** The playing item's real input URL: the playlist tree's current node carries the MRL VLC
+     *  was told to play, which never flips to an embedded tag the way status meta does. */
+    private fun currentInputUri(): String {
+        val root = JSONObject(relayGet("playlist.json", "", connectMs = 1500))
+        fun walk(n: Any?): String = when (n) {
+            is JSONObject -> {
+                if (n.optString("current", "") == "current") {
+                    val u = n.optString("uri", "")
+                    if (u.isNotBlank()) return u
+                }
+                val keys = n.keys()
+                while (keys.hasNext()) {
+                    val r = walk(n.opt(keys.next()))
+                    if (r.isNotBlank()) return r
+                }
+                ""
+            }
+            is JSONArray -> {
+                for (i in 0 until n.length()) {
+                    val r = walk(n.opt(i))
+                    if (r.isNotBlank()) return r
+                }
+                ""
+            }
+            else -> ""
+        }
+        return walk(root)
+    }
 
     /** Fire a playback command, e.g. command=pl_pause. */
     fun command(host: String, port: Int, password: String, command: String) {
@@ -163,6 +200,8 @@ object Vlc {
                 title = meta.optString("title", "")
                 if (title.isBlank()) title = meta.optString("filename", "")
                 if (title.isBlank()) title = meta.optString("now_playing", "")
+                // Rarely the input MRL: an embedded tag at best, usually absent. status()
+                // overwrites this with the playing item's real uri from playlist.json.
                 inputUrl = meta.optString("url", "")
             }
             val keys = cat.keys()

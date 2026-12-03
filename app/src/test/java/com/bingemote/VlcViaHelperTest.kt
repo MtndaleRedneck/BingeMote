@@ -20,7 +20,8 @@ class VlcViaHelperTest {
     @Test fun statusUsesRelayWithNoQuery() {
         val s = Vlc.status("192.168.1.10", 8080, "secret")
         assertTrue(s.playing)
-        assertEquals(listOf("status.json" to ""), seen)
+        // status.json, then playlist.json for the playing item's real input uri.
+        assertEquals(listOf("status.json" to "", "playlist.json" to ""), seen)
     }
 
     @Test fun commandsKeepTheirShape() {
