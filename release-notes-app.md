@@ -1,3 +1,10 @@
+## v1.22.4 - (date stamped at publish)
+
+The status-bar notification icon now has smooth, rounded signal arcs and a bigger, optically centered play button.
+
+**Changed**
+- The notification icon uses even, round-ended signal arcs, a larger play button that reaches the corners of the pill, and a play button shifted slightly right so it looks centered.
+
 ## v1.22.3 - (date stamped at publish)
 
 The status-bar notification icon now has three signal waves, a larger pill and a larger, centered play button.
