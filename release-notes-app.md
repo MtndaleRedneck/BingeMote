@@ -2,7 +2,7 @@
 
 Movies played from your phone start cleanly: a subtitle pick in the first seconds survives, the title stays put, and the shade bar no longer vanishes while the player opens.
 
-Pairs with BingeMote PC v1.14.0 - update both sides.
+Pairs with BingeMote PC v1.15.0 - update both sides.
 
 **Fixed**
 - Phone-served movies: picking subtitles right after tapping play no longer gets wiped as the stream starts.

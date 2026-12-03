@@ -13,9 +13,16 @@ class VlcViaHelperTest {
 
     @Before fun setUp() {
         savedTransport = Vlc.transport; savedStream = Vlc.streamTransport
-        Vlc.transport = { page, query, _, _ -> seen.add(page to query); """{"state":"playing","time":5,"length":100,"volume":256}""" }
+        Vlc.resetPlaylistStateForTests()
+        Vlc.transport = { page, query, _, _ ->
+            seen.add(page to query)
+            // Mirror the helper relay's real allow-list (VlcRelay.cs): a page the PC would refuse
+            // with a 400 must fail here too, so the tests notice if the app ever asks for one.
+            if (page !in setOf("status.json", "browse.json", "playlist.json")) throw Vlc.VlcError("The PC answered with error 400.")
+            """{"state":"playing","time":5,"length":100,"volume":256}"""
+        }
     }
-    @After fun tearDown() { Vlc.transport = savedTransport!!; Vlc.streamTransport = savedStream!! }
+    @After fun tearDown() { Vlc.transport = savedTransport!!; Vlc.streamTransport = savedStream!!; Vlc.resetPlaylistStateForTests() }
 
     @Test fun statusUsesRelayWithNoQuery() {
         val s = Vlc.status("192.168.1.10", 8080, "secret")
