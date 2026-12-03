@@ -21,11 +21,12 @@ try:
         l=l.rstrip("\n")
         if not l or l.startswith("#"): continue
         p=l.split("\t")
-        if len(p)!=4: continue
+        if len(p)!=4: die("pattern file malformed line, failing closed")
         r=re.compile(p[3],re.I)
         (allow if p[0]=="ALLOW" else rules).append((p[0],p[2],r))
 except Exception as e: die("pattern file unreadable")
 if len(rules)<50: die("pattern file too small, refusing to pass")
+print(f"rules loaded: {len(rules)} deny, {len(allow)} ALLOW")
 def git(*a,raw=False):
     r=subprocess.run(["git",*a],capture_output=True)
     if r.returncode: die("git failed: "+a[0])
@@ -58,16 +59,14 @@ for rec in git("log",rng,"--format="+fmt).split("\x1e"):
 scan(git("for-each-ref","--format=%(refname)"),"ref-name")
 # files
 if tree:
-    files=git("ls-tree","-r","--name-only",head).split("\n")
-    def content(p): return git("show",f"{head}:{p}",raw=True)
+    files=git("ls-tree","-r","-z","--name-only",head).split("\x00")
 else:
-    files=[x for x in git("diff","--name-only","--diff-filter=ACMR",f"{base or head+'^'}..{head}").split("\n")] if base or True else []
-    def content(p): return git("show",f"{head}:{p}",raw=True)
+    files=git("diff","-z","--name-only","--diff-filter=ACMR",f"{base or head+'^'}..{head}").split("\x00")
+def content(p): return git("show",f"{head}:{p}",raw=True)
 for p in files:
     if not p: continue
     scan(p,f"filename {p}")
-    try: b=content(p)
-    except SystemExit: continue
+    b=content(p)  # a read error fails closed via git()
     if b"\x00" in b[:8000] or re.search(rb"\.(png|jpe?g|gif|webp|ico|apk|aab|jar|zip|so|ttf|woff2?|pdf)$",p.encode(),re.I):
         scan(bin_text(b),f"binary {p}")
     else:
