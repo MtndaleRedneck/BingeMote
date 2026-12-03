@@ -39,6 +39,56 @@ class VlcTest {
     }
 
     @Test
+    fun status_reads_input_url() {
+        val o = JSONObject(
+            """
+            {
+              "state": "playing",
+              "information": {
+                "category": {
+                  "meta": {"title": "Movie", "url": "http://127.0.0.1:5309/m/e53571cf7f9010937ac2dfdaf2c006a7"}
+                }
+              }
+            }
+            """.trimIndent(),
+        )
+        assertEquals("http://127.0.0.1:5309/m/e53571cf7f9010937ac2dfdaf2c006a7", Vlc.parseStatus(o).inputUrl)
+        assertEquals("", Vlc.parseStatus(JSONObject("""{"state":"playing"}""")).inputUrl)
+    }
+
+    @Test
+    fun media_key_prefers_input_url_over_title() {
+        // The startup flip that wiped the subtitle pick: relay id title, then the embedded tag,
+        // same input URL - one video the whole time.
+        val early = Vlc.parseStatus(JSONObject(
+            """{"state":"playing","length":0,"information":{"category":{"meta":{"filename":"e53571cf7f9010937ac2dfdaf2c006a7","url":"http://127.0.0.1:5309/m/e53571cf7f9010937ac2dfdaf2c006a7"}}}}""",
+        ))
+        val parsed = Vlc.parseStatus(JSONObject(
+            """{"state":"playing","length":2673,"information":{"category":{"meta":{"title":"Release Name 2024","url":"http://127.0.0.1:5309/m/e53571cf7f9010937ac2dfdaf2c006a7"}}}}""",
+        ))
+        assertEquals(Vlc.mediaKey(early), Vlc.mediaKey(parsed))
+        val other = Vlc.parseStatus(JSONObject(
+            """{"state":"playing","information":{"category":{"meta":{"title":"Release Name 2024","url":"http://127.0.0.1:5309/m/00112233445566778899aabbccddeeff"}}}}""",
+        ))
+        assertTrue(Vlc.mediaKey(early) != Vlc.mediaKey(other))
+        // No URL: the old title+length key stands.
+        val noUrl = VlcStatus("playing", "T", 0, 100, 0, false, emptyList())
+        assertEquals("T 100", Vlc.mediaKey(noUrl))
+    }
+
+    @Test
+    fun display_title_prefers_handed_off_name_for_phone_serves() {
+        val relay = VlcStatus("playing", "e53571cf7f9010937ac2dfdaf2c006a7", 0, 0, 0, false, emptyList(),
+            "http://127.0.0.1:5309/m/e53571cf7f9010937ac2dfdaf2c006a7")
+        assertEquals("My Movie", Vlc.displayTitle(relay, "My Movie"))
+        // No remembered name (process restart with nothing persisted): VLC's title stands.
+        assertEquals("e53571cf7f9010937ac2dfdaf2c006a7", Vlc.displayTitle(relay, ""))
+        // PC-local playback keeps VLC's title.
+        val local = VlcStatus("playing", "Embedded Tag", 0, 100, 0, false, emptyList(), "file:///D:/movies/My%20Movie.mkv")
+        assertEquals("Embedded Tag", Vlc.displayTitle(local, "My Movie"))
+    }
+
+    @Test
     fun status_falls_back_to_no_title() {
         val s = Vlc.parseStatus(JSONObject("""{"state":"stopped","time":0,"length":0,"volume":0}"""))
         assertFalse(s.playing)

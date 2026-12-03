@@ -17,6 +17,8 @@ data class VlcStatus(
     val volumeRaw: Int,
     val fullscreen: Boolean,
     val subtitleTracks: List<SubTrack>,
+    /** The input URL VLC reports for the current item (meta "url"). "" when VLC omits it. */
+    val inputUrl: String = "",
 ) {
     val playing: Boolean get() = state.equals("playing", ignoreCase = true)
     val volumePct: Int get() = Math.round(volumeRaw * 100f / 256f)
@@ -151,6 +153,7 @@ object Vlc {
 
     fun parseStatus(o: JSONObject): VlcStatus {
         var title = ""
+        var inputUrl = ""
         val tracks = ArrayList<SubTrack>()
         val info = o.optJSONObject("information")
         val cat = info?.optJSONObject("category")
@@ -160,6 +163,7 @@ object Vlc {
                 title = meta.optString("title", "")
                 if (title.isBlank()) title = meta.optString("filename", "")
                 if (title.isBlank()) title = meta.optString("now_playing", "")
+                inputUrl = meta.optString("url", "")
             }
             val keys = cat.keys()
             while (keys.hasNext()) {
@@ -185,8 +189,27 @@ object Vlc {
             volumeRaw = o.optInt("volume", 0),
             fullscreen = o.opt("fullscreen")?.toString()?.let { it == "1" || it == "true" } ?: false,
             subtitleTracks = tracks,
+            inputUrl = inputUrl,
         )
     }
+
+    /** Loopback relay URL shape the PC helper hands VLC for a phone-served movie (mirrors the
+     *  helper's LocalPath, /m/<32 lowercase hex>). Constant for the whole playback, unlike the
+     *  title, which flips from the relay id to the file's embedded tag once VLC parses it. */
+    private val PHONE_RELAY_URL = Regex("^https?://127\\.0\\.0\\.1:\\d+/m/[0-9a-f]{32}$")
+
+    /** Stable identity for \"what's playing\": the input URL when VLC reports it. The title is
+     *  display text - for phone-served media it changes seconds into playback, and keying video
+     *  identity on it wiped the subtitle pick mid-startup. Falls back to the old title+length
+     *  key when VLC omits the URL. */
+    fun mediaKey(s: VlcStatus): String =
+        s.inputUrl.ifBlank { "${s.title} ${s.lengthSec}" }
+
+    /** Title to show: for a phone-served playback VLC reports the helper's relay id and then the
+     *  file's embedded tag - never the name the user gave the file. The remembered hand-off name
+     *  reads truer. PC-local playbacks keep VLC's title. */
+    fun displayTitle(s: VlcStatus, streamPlayName: String): String =
+        if (PHONE_RELAY_URL.matches(s.inputUrl) && streamPlayName.isNotBlank()) streamPlayName else s.title
 }
 
 /** "1:14:02" or "14:02". */

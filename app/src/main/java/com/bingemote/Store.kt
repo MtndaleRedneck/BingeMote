@@ -120,6 +120,20 @@ class Store internal constructor(
         get() = prefs.getBoolean("lockScreenControls", false)
         set(v) = prefs.edit().putBoolean("lockScreenControls", v).apply()
 
+    /** Name of the last phone-served movie handed to the PC. VLC's reported title for those
+     *  playbacks is the helper's relay id, then the file's embedded tag - never the name the
+     *  user gave the file - so the now-playing title and the shade bar show this instead. */
+    var lastStreamPlayName: String
+        get() = prefs.getString("lastStreamPlayName", "") ?: ""
+        set(v) = prefs.edit().putString("lastStreamPlayName", v).apply()
+
+    /** When the last phone-served hand-off succeeded (wall clock ms). VLC answers status
+     *  polls slowly or not at all while it opens that stream, so the shade bar treats the
+     *  stretch right after this stamp as expected silence, not a dead PC. */
+    var lastStreamPlayAt: Long
+        get() = prefs.getLong("lastStreamPlayAt", 0L)
+        set(v) = prefs.edit().putLong("lastStreamPlayAt", v).apply()
+
     // CI screenshot state (debug builds only): MediaControlsService seeds a demo session.
     var demoControls: Boolean
         get() = prefs.getBoolean("demoControls", false)

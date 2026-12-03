@@ -303,6 +303,15 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
                     val movieUri = Uri.parse(item.uri)
                     val (url, subs) = StreamCoordinator.handoff(tapBound, movieUri, item.name, phoneSubs[item.uri] ?: emptyList())
                     StreamTarget.play(receiver, url, subs)
+                    // Remember what he started and when: VLC's reported title for a phone serve
+                    // is the helper's relay id, then the file's embedded tag - never the name he
+                    // gave the file - so the now-playing card and shade bar show this name. The
+                    // stamp tells the shade bar that VLC's slow answers while it opens the
+                    // stream are expected, not a dead PC. And make sure the bar is running.
+                    val played = Store(context)
+                    played.lastStreamPlayName = item.name
+                    played.lastStreamPlayAt = System.currentTimeMillis()
+                    MediaControls.sync(context, played)
                     // The full attempt succeeded: VLC was told and its first fetch is expected.
                     // Arm the pending-fetch window so a failed LATER tap's cleanup cannot stop
                     // the service out from under it (the window between handoff and the first
