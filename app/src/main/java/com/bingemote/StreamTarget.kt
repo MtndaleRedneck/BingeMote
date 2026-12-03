@@ -12,10 +12,10 @@ object StreamTarget {
     /** One coherent VLC target (host+port+password from a single locked read) or null when the
      *  store is broken or unpaired - the caller shows the same honest failure a dead VLC gives. */
     fun capture(s: Store): Target? = s.vlcTarget()?.let { Target(it.host, it.port, it.password) }
-    fun play(target: Target, url: String, subs: List<String>) {
+    fun play(target: Target, url: String, subs: List<String>, name: String? = null) {
         // Capture ownership even if the final response is lost. UNKNOWN never authorizes stop.
         StreamCoordinator.servedReceivers.add(target)
         StreamCoordinator.servedTarget = StreamCoordinator.ServedTarget.VLC
-        Vlc.playUri(target.host, target.port, target.credential, url, subs)
+        Vlc.playUri(target.host, target.port, target.credential, url, subs, name)
     }
 }

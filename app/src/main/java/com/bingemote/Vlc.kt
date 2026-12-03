@@ -71,8 +71,8 @@ object Vlc {
     }
 
     /** Hands a phone-hosted stream to the PC (replaceable by tests). */
-    @Volatile internal var streamTransport: (url: String, subs: List<String>) -> String =
-        { url, subs -> HelperClient.playStream(url, com.bingemote.stream.StreamTls.pinHex(), subs) }
+    @Volatile internal var streamTransport: (url: String, subs: List<String>, name: String?) -> String =
+        { url, subs, name -> HelperClient.playStream(url, com.bingemote.stream.StreamTls.pinHex(), subs, name) }
 
     /** The one way requests leave the phone (replaceable by tests). */
     @Volatile internal var transport: (page: String, query: String, connectMs: Int, readMs: Int) -> String =
@@ -110,11 +110,11 @@ object Vlc {
 
     /** Play with sidecar subtitles riding as item options (in_play passes each option= to
      *  playlist.add). Network subtitles use input-slave. */
-    fun playUri(host: String, port: Int, pw: String, uri: String, subUrls: List<String>) {
+    fun playUri(host: String, port: Int, pw: String, uri: String, subUrls: List<String>, streamName: String? = null) {
         // A movie held on this phone is an https URL of the phone's own stream server: the PC fetches it over the
         // server's pinned key and hands VLC a loopback address, so no media or token crosses the LAN in the clear.
         if (uri.startsWith("https://", ignoreCase = true)) {
-            viaHelper { streamTransport(uri, subUrls) }
+            viaHelper { streamTransport(uri, subUrls, streamName) }
             return
         }
         var cmd = "command=in_play&input=${encode(uri)}"

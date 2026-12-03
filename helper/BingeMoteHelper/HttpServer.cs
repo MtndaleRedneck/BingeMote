@@ -284,8 +284,21 @@ internal sealed class HttpServer : IDisposable
                                 subUris.Add(su);
                             }
                         }
+                        // The phone file's saved name, asked of VLC as the item title (:meta-title).
+                        // Verified against a real VLC 3.0.x: the window shows it when the file has no
+                        // embedded title tag; a file's own tag always wins, so tagged files are
+                        // unchanged. Without it the window shows the relay id for untagged files.
+                        string? title = Str("name");
+                        if (title != null)
+                        {
+                            var clean = new StringBuilder(title.Length);
+                            foreach (var ch in title) { if (!char.IsControl(ch)) clean.Append(ch); }
+                            title = clean.ToString().Trim();
+                            if (title.Length > 200) title = title.Substring(0, 200);
+                        }
                         var query = "command=in_play&input=" + Uri.EscapeDataString(MediaRelay.Register(movie, pin));
                         foreach (var su in subUris) query += "&option=" + Uri.EscapeDataString(":input-slave=" + MediaRelay.Register(su, pin));
+                        if (!string.IsNullOrEmpty(title)) query += "&option=" + Uri.EscapeDataString(":meta-title=" + title);
                         var (vport, vpw) = VlcLoopbackTarget();
                         var answer = await VlcRelay.Forward(vport, vpw, new VlcRelay.Checked("status.json", query));
                         Reply(res, answer.status, answer.body);
