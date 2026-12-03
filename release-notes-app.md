@@ -1,3 +1,10 @@
+## v1.22.3 - (date stamped at publish)
+
+The status-bar notification icon now has three signal waves, a larger pill and a larger, centered play button.
+
+**Changed**
+- The notification icon has a third wave, a bigger pill sitting lower, and a bigger play button.
+
 ## v1.22.2 - (date stamped at publish)
 
 The status-bar notification icon is now a wireless play button, a bit bigger and perfectly centered.
