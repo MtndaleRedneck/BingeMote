@@ -46,8 +46,9 @@ object Vlc {
 
     class Unreachable(val msg: String) : Exception(msg)
     class BadAuth(val msg: String) : Exception(msg)
-    /** VLC answered, but with an error - NOT a connection failure. */
-    class VlcError(val msg: String) : Exception(msg)
+    /** VLC answered, but with an error - NOT a connection failure. [code] is the helper's HTTP
+     *  status when one exists (400 = the helper's allow-list refused the page). */
+    class VlcError(val msg: String, val code: Int = 0) : Exception(msg)
     /** The connect itself timed out: VLC (or the PC) is gone; retrying just doubles the wait. */
     class ConnectTimeout(val msg: String) : Exception(msg)
 
@@ -94,17 +95,22 @@ object Vlc {
         return if (uri.isBlank()) st else st.copy(inputUrl = uri)
     }
 
-    /** False once an older helper refused playlist.json: the poll stays on meta.url after that. */
+    /** False once an older helper refused playlist.json with a 400: the poll stays on meta.url
+     *  after that. Only a 400 disables - a 405/413/429/500 or a timeout is transient and re-tried.
+     *  All state is keyed on the paired PC's id, so a re-pair or a helper change starts fresh. */
     @Volatile private var playlistUsable = true
+    @Volatile private var cachePcId: String? = null
     @Volatile private var lastPlid: Long = Long.MIN_VALUE
     @Volatile private var lastUri: String = ""
 
     /** Test hook: status() caches cross-call, so tests reset the cache to stay independent. */
     internal fun resetPlaylistStateForTests() {
-        playlistUsable = true; lastPlid = Long.MIN_VALUE; lastUri = ""
+        playlistUsable = true; cachePcId = null; lastPlid = Long.MIN_VALUE; lastUri = ""
     }
 
     private fun currentInputUriCached(statusObj: JSONObject): String {
+        val pc = try { HelperClient.pairingSource()?.pcId } catch (e: Exception) { null }
+        if (pc != cachePcId) { playlistUsable = true; lastPlid = Long.MIN_VALUE; lastUri = ""; cachePcId = pc }
         if (!playlistUsable) return ""
         if (statusObj.optString("state", "").equals("stopped", ignoreCase = true)) {
             lastPlid = Long.MIN_VALUE; lastUri = ""
@@ -115,13 +121,14 @@ object Vlc {
         val uri = try {
             currentInputUri()
         } catch (e: VlcError) {
-            // An older helper's allow-list refuses playlist.json with a 400: degrade once, don't re-ask.
-            playlistUsable = false
-            ""
-        } catch (e: Exception) { "" }
-        // Only a found uri is cached: a moment with nothing flagged current re-asks next poll.
-        lastPlid = if (uri.isNotBlank()) plid else Long.MIN_VALUE
-        lastUri = uri
+            // An older helper's allow-list refuses playlist.json with a 400: degrade once, don't
+            // re-ask. Any other code is transient: keep asking. Failures are never cached.
+            if (e.code == 400) playlistUsable = false
+            return ""
+        } catch (e: Exception) { return "" }
+        // A successful answer (found uri, or {} when nothing is flagged current) is cached per
+        // plid, so a moment with no current item does not cost a playlist call every poll either.
+        lastPlid = plid; lastUri = uri
         return uri
     }
 
@@ -129,7 +136,9 @@ object Vlc {
      *  was told to play, which never flips to an embedded tag the way status meta does. */
     private fun currentInputUri(): String {
         val root = JSONObject(relayGet("playlist.json", "", connectMs = 1500))
-        // Helper-filtered shape: only the playing item's uri crossed the PC boundary.
+        // Helper-filtered shape: the relay URL itself for a phone-served stream, or an opaque
+        // "hmac256:..." key for anything else (a file path or a credentialed stream URL never
+        // leaves the PC). Either way it is one stable key per playing item.
         val filtered = root.optString("uri", "")
         if (filtered.isNotBlank()) return filtered
         // Raw VLC playlist tree: the first node flagged current in document order. Depth-capped:

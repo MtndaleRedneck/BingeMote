@@ -161,12 +161,48 @@ class VlcTest {
             """.trimIndent()
         var playlistCalls = 0
         Vlc.transport = { page, _, _, _ ->
-            if (page == "playlist.json") { playlistCalls++; throw Vlc.VlcError("The PC answered with error 400.") } else statusJson
+            if (page == "playlist.json") { playlistCalls++; throw Vlc.VlcError("The PC answered with error 400.", 400) } else statusJson
         }
         val first = Vlc.status("h", 1, "pw")
         assertEquals("http://127.0.0.1:8901/m/e53571cf7f9010937ac2dfdaf2c006a7", first.inputUrl)
         Vlc.status("h", 1, "pw"); Vlc.status("h", 1, "pw")
         assertEquals(1, playlistCalls)
+    }
+
+    @Test
+    fun status_keeps_asking_after_a_transient_playlist_error() {
+        // A 500 (or 405/413/429, or a timeout) is transient: the read degrades for that poll only
+        // and the next poll asks again. Failures are never cached.
+        val statusJson = realRelayStatusLate
+        var fail = true
+        var playlistCalls = 0
+        Vlc.transport = { page, _, _, _ ->
+            if (page == "playlist.json") {
+                playlistCalls++
+                if (fail) throw Vlc.VlcError("The PC answered with error 500.", 500)
+                "{\"uri\":\"http://127.0.0.1:8901/m/e53571cf7f9010937ac2dfdaf2c006a7\"}"
+            } else statusJson
+        }
+        assertEquals("", Vlc.status("h", 1, "pw").inputUrl)
+        fail = false
+        assertEquals("http://127.0.0.1:8901/m/e53571cf7f9010937ac2dfdaf2c006a7", Vlc.status("h", 1, "pw").inputUrl)
+        assertEquals(2, playlistCalls)
+    }
+
+    @Test
+    fun status_uses_the_opaque_key_for_non_relay_items() {
+        // PC-local file: the helper's filtered answer is an opaque hmac256 key, not a path. It is
+        // a stable identity for mediaKey, and it is NOT the relay shape, so VLC's title stands.
+        Vlc.transport = { page, _, _, _ ->
+            if (page == "playlist.json") "{\"uri\":\"hmac256:9f86d081884c7d659a2feaa0c55ad015\"}" else """
+                {"state":"playing","time":6,"length":100,"currentplid":5,"information":{"category":{"meta":{"title":"Embedded Tag"}}}}
+                """.trimIndent()
+        }
+        val s = Vlc.status("h", 1, "pw")
+        assertEquals("hmac256:9f86d081884c7d659a2feaa0c55ad015", s.inputUrl)
+        assertEquals("Embedded Tag", Vlc.displayTitle(s, "My Movie"))
+        val s2 = Vlc.status("h", 1, "pw")
+        assertEquals(Vlc.mediaKey(s), Vlc.mediaKey(s2))
     }
 
     @Test
