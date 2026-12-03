@@ -1,3 +1,12 @@
+## v1.14.0 - (date stamped at publish)
+
+Movies served from the phone now show the phone's saved name in VLC's title bar.
+
+Pairs with BingeMote Android v1.23.0 - update both sides.
+
+**Changed**
+- The play-stream hand-off passes the phone's saved file name to VLC, so the window title shows that name when the file has no embedded title of its own.
+
 ## v1.13.0 - December 2, 2026
 
 The PC now tells a connected phone when an update is waiting.

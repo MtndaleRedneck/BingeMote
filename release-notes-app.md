@@ -1,3 +1,15 @@
+## v1.23.0 - (date stamped at publish)
+
+Movies played from your phone start cleanly: a subtitle pick in the first seconds survives, the title stays put, and the shade bar no longer vanishes while the player opens.
+
+Pairs with BingeMote PC v1.14.0 - update both sides.
+
+**Fixed**
+- Phone-served movies: picking subtitles right after tapping play no longer gets wiped as the stream starts.
+- The now-playing card and shade bar show the movie's saved name from the start instead of a changing relay title.
+- The shade bar no longer disappears while VLC opens the stream, and it re-syncs once the hand-off finishes.
+- VLC's window title shows the phone's saved name for the file (a file's own embedded title still wins when it has one).
+
 ## v1.22.4 - (date stamped at publish)
 
 The status-bar notification icon now has smooth, rounded signal arcs and a bigger, optically centered play button.
