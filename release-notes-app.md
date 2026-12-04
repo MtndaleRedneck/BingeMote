@@ -1,4 +1,4 @@
-## v1.23.0 - (date stamped at publish)
+## v1.23.0 - December 3, 2026
 
 Movies played from your phone start cleanly: a subtitle pick in the first seconds survives, the title stays put, and the shade bar no longer vanishes while the player opens.
 
