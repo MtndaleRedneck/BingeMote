@@ -7,7 +7,7 @@ Pairs with BingeMote Android v1.23.0.
 **Changed**
 - Rebuilt the icon from the current artwork: the remote sits in its new place on the couch, matching the phone.
 
-## v1.15.0 - (date stamped at publish)
+## v1.15.0 - December 3, 2026
 
 Movies served from the phone now show the phone's saved name in VLC's title bar, and the phone can tell which item is playing without ever seeing the rest of the playlist.
 
