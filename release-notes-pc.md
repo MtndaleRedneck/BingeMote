@@ -1,3 +1,12 @@
+## v1.15.2 - (date stamped at publish)
+
+The Windows icon has rounder corners. The art is unchanged.
+
+Pairs with BingeMote Android v1.23.0.
+
+**Changed**
+- Rounder corners on the desktop and installer icon.
+
 ## v1.15.1 - (date stamped at publish)
 
 The desktop and installer icon now matches the phone's current BingeMote icon.
