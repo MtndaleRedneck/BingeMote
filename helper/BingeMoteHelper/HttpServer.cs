@@ -13,6 +13,26 @@ namespace BingeMoteHelper;
 /// </summary>
 internal sealed class HttpServer : IDisposable
 {
+    private static async Task SubtitlesOffOnceStarted(int vport, string vpw)
+    {
+        try
+        {
+            for (var i = 0; i < 40; i++)
+            {
+                await Task.Delay(250);
+                var st = await VlcRelay.Forward(vport, vpw, new VlcRelay.Checked("status.json", ""));
+                if (st.status != 200) continue;
+                var flat = st.body.Replace(" ", "");
+                if (flat.Contains("\"state\":\"playing\"") && flat.Contains("\"Type\":\"Subtitle\""))
+                {
+                    await VlcRelay.Forward(vport, vpw, new VlcRelay.Checked("status.json", "command=subtitle_track&val=-1"));
+                    return;
+                }
+            }
+        }
+        catch { /* best effort: subtitles stay as VLC chose */ }
+    }
+
     private readonly HttpListener _listener = new();
     private Thread? _thread;
     private volatile bool _running;
@@ -301,6 +321,9 @@ internal sealed class HttpServer : IDisposable
                         if (!string.IsNullOrEmpty(title)) query += "&option=" + Uri.EscapeDataString(":meta-title=" + title);
                         var (vport, vpw) = VlcLoopbackTarget();
                         var answer = await VlcRelay.Forward(vport, vpw, new VlcRelay.Checked("status.json", query));
+                        // VLC switches an input-slave subtitle on by itself. A phone stream starts with subtitles OFF:
+                        // once the stream is playing and has a subtitle track, turn it off. The phone can still pick one.
+                        if (answer.status == 200 && subUris.Count > 0) _ = SubtitlesOffOnceStarted(vport, vpw);
                         Reply(res, answer.status, answer.body);
                     }
                     return;
