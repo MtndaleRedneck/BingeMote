@@ -1,8 +1,17 @@
-# BingeMote - technical details
+# Details
 
-Runs on Android 12 or newer and 64-bit Windows 10/11.
+Back to the [README](../README.md).
 
-## Architecture
+## Screens
+
+| | |
+|---|---|
+| ![BingeMote home screen with playback controls](screenshots/main.png) | ![Touchpad mode for mouse control](screenshots/mouse.png) |
+| ![Keyboard panel for typing on the PC](screenshots/keyboard.png) | ![Settings screen](screenshots/settings.png) |
+
+## How it works
+
+### Architecture
 
 ```
 Android app  --(BingeMote PC HTTPS, port 8490, token, relays VLC control)-->  BingeMote PC  --(127.0.0.1 only)-->  VLC
@@ -16,7 +25,7 @@ phone controls VLC through the BingeMote PC connection (HTTPS with a pinned key)
 are served over HTTPS with a key kept in the phone's Android Keystore; the PC pins that key. Use only
 on a trusted private network, and never forward these ports to the internet.
 
-## The Android app
+### The Android app
 
 Kotlin + Jetpack Compose, single module, minSdk 31.
 
@@ -36,16 +45,7 @@ Kotlin + Jetpack Compose, single module, minSdk 31.
 - Screens: `MainScreen` (remote), `MoviesScreen` (folder browser + D-pad), `MouseScreen`
   (touchpad gesture machine), `SettingsScreen`, `SetupScreen` (first-run pairing), `YourPCScreen`.
 
-### VLC quirks worth knowing
-
-- Relative seek: `val=+5s` (the `+` must be URL-encoded as `%2B`) or `-5s`.
-- Subtitle selection: `command=subtitle_track&val=N` where N is the "Stream N" number from
-  status.json; `-1` turns subtitles off. VLC does not reliably report the active track, so
-  the app remembers the last pick per title.
-- `browse.json?dir=` lists any folder VLC can read; playing a file is
-  `command=in_play&input=<uri>`.
-
-## BingeMote PC (Windows)
+### BingeMote PC (Windows)
 
 .NET 10, Windows Forms, single self-contained exe (installed as "BingeMote.exe"; the code
 still calls itself BingeMoteHelper internally). The "BingeMote PC" label lives only on the
@@ -79,16 +79,7 @@ release downloads, to tell them apart from the phone app.
 - Autostart is an `HKCU\...\Run` entry ("BingeMote"; the 1.x "BingeMoteHelper" entry is
   removed); it lives in the tray.
 
-## CI
-
-`.github/workflows/build.yml` runs the unit tests, builds the signed release APK from the
-`KEYSTORE_B64` / `KEYSTORE_PASSWORD` repository secrets, and publishes BingeMote PC.
-Android and PC release separately: `android-vX.Y.Z` (latest) ships
-`BingeMote-Android-X.Y.Z.apk`, `pc-vX.Y.Z` (never latest) ships the
-`BingeMote-PC-X.Y.Z.exe` installer. Publishing is a manual workflow dispatch with
-`publish=true` and a target, after review signs off on the exact commit.
-
-## Controls
+### Controls
 
 - Play/pause, fullscreen, subtitles, volume and adjustable skip buttons.
 - Hold the seek bar to unlock seeking. Tap the volume percentage to mute.
@@ -96,8 +87,32 @@ Android and PC release separately: `android-vX.Y.Z` (latest) ships
 - Mouse: touchpad, click buttons, scroll strip, pinch zoom and keyboard.
 - The app offers updates when it opens. Android confirms each installation.
 
-## Network security
+### VLC quirks worth knowing
+
+- Relative seek: `val=+5s` (the `+` must be URL-encoded as `%2B`) or `-5s`.
+- Subtitle selection: `command=subtitle_track&val=N` where N is the "Stream N" number from
+  status.json; `-1` turns subtitles off. VLC does not reliably report the active track, so
+  the app remembers the last pick per title.
+- `browse.json?dir=` lists any folder VLC can read; playing a file is
+  `command=in_play&input=<uri>`.
+
+## Privacy
 
 BingeMote requires pairing and accepts private-network addresses only. Several phones can pair with the same PC - each phone pairs once with its own code. The BingeMote PC connection is HTTPS and the token travels inside it. VLC's web interface listens on the PC only and is reached through the BingeMote connection. Use only on a trusted network. Do not forward these ports to the internet.
 
 Uninstalling BingeMote removes the program, its start-with-Windows entry, and the firewall rules, listen permission and watchdog task that setup recorded in its journal, each only when it still matches what was recorded. Anything that no longer matches, or that setup did not create (rules or startup entries from older versions), is left in place and noted in the helper log. The plain exe has no uninstaller of its own: if you ran it without the installer, the rules, listen permission and task that setup created stay until the installer's uninstaller runs the same journal-based cleanup.
+
+## Known limits
+
+- Runs on Android 12 or newer and 64-bit Windows 10/11.
+- Both devices must be on the same trusted home network. Some guest and hotel Wi-Fi blocks device-to-device traffic.
+- VLC's own web interface is not encrypted, so never forward its ports or BingeMote's to the internet.
+
+## Building
+
+`.github/workflows/build.yml` runs the unit tests, builds the signed release APK from the
+`KEYSTORE_B64` / `KEYSTORE_PASSWORD` repository secrets, and publishes BingeMote PC.
+Android and PC release separately: `android-vX.Y.Z` (latest) ships
+`BingeMote-Android-X.Y.Z.apk`, `pc-vX.Y.Z` (never latest) ships the
+`BingeMote-PC-X.Y.Z.exe` installer. Publishing is a manual workflow dispatch with
+`publish=true` and a target, after review signs off on the exact commit.
