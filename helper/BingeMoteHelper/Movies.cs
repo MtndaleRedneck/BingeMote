@@ -147,6 +147,44 @@ internal static class Movies
     /// the interface password and the journaled firewall rules for vlc.exe.</summary>
     private static string BindAddress(IPAddress addr) => "0.0.0.0";
 
+    /// <summary>A phone stream needs VLC and its web interface. If VLC is not running, start it (no file) with the same
+    /// web-interface settings a file launch uses, then wait for the interface to answer. Returns null when VLC is
+    /// answering, else an error body. Opening a movie already on the PC starts VLC the same way.</summary>
+    internal static async Task<string?> EnsureVlcRunning(int httpPort, string httpPassword, IPAddress bindTo)
+    {
+        static bool Closed((int status, string body) a) => a.status != 200 && a.body.Contains("vlc unreachable");
+        var probe = await VlcRelay.Forward(httpPort, httpPassword, new VlcRelay.Checked("status.json", ""));
+        if (!Closed(probe)) return null;   // answering (or refusing the password): not a closed VLC
+        var vlc = FindVlc();
+        if (vlc == null) return Error(404, "vlc not found", "VLC does not seem to be installed on this PC (looked in the usual places).");
+        {
+            try
+            {
+                var psi = new ProcessStartInfo { FileName = vlc, UseShellExecute = false };
+                psi.ArgumentList.Add("--extraintf=http");
+                psi.ArgumentList.Add("--http-host=" + BindAddress(bindTo));
+                psi.ArgumentList.Add("--http-port=" + httpPort);
+                psi.ArgumentList.Add("--http-password=" + httpPassword);
+                psi.ArgumentList.Add("--one-instance");
+                psi.ArgumentList.Add("--qt-continue=0");
+                Process.Start(psi);
+            }
+            catch (Exception ex)
+            {
+                Program.Log("VLC could not be started: " + ex.Message);
+                return Error(500, "launch failed", "VLC could not be started on this PC.");
+            }
+            Program.Log("Started VLC for a phone stream.");
+        }
+        for (var i = 0; i < 48; i++)
+        {
+            await Task.Delay(250);
+            var st = await VlcRelay.Forward(httpPort, httpPassword, new VlcRelay.Checked("status.json", ""));
+            if (st.status == 200) return null;
+        }
+        return Error(504, "vlc not ready", "VLC started but did not answer in time.");
+    }
+
     /// <summary>Where is vlc.exe: Windows App Paths first, then the two usual install folders.</summary>
     internal static string? FindVlc()
     {

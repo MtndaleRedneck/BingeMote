@@ -320,6 +320,8 @@ internal sealed class HttpServer : IDisposable
                         foreach (var su in subUris) query += "&option=" + Uri.EscapeDataString(":input-slave=" + MediaRelay.Register(su, pin));
                         if (!string.IsNullOrEmpty(title)) query += "&option=" + Uri.EscapeDataString(":meta-title=" + title);
                         var (vport, vpw) = VlcLoopbackTarget();
+                        var vlcUp = await Movies.EnsureVlcRunning(vport, vpw, req.LocalEndPoint.Address);
+                        if (vlcUp != null) { Reply(res, 500, vlcUp); return; }
                         var answer = await VlcRelay.Forward(vport, vpw, new VlcRelay.Checked("status.json", query));
                         // VLC switches an input-slave subtitle on by itself. A phone stream starts with subtitles OFF:
                         // once the stream is playing and has a subtitle track, turn it off. The phone can still pick one.
