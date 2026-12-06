@@ -250,7 +250,7 @@ object HelperClient {
     /** [name] is the file name he saved on the phone: the PC asks VLC to show it as the item
      *  title (:meta-title). VLC honors it when the file carries no embedded title tag; a file's
      *  own tag always wins (verified against a real VLC 3.0.x), so tagged files are unchanged. */
-    fun playStream(url: String, pinHex: String, subs: List<String>, name: String? = null, connectMs: Int = 4000, readMs: Int = 6000): String =
+    fun playStream(url: String, pinHex: String, subs: List<String>, name: String? = null, connectMs: Int = 4000, readMs: Int = 15000): String =
         relayCall("/vlc/play-stream",
             JSONObject().put("url", url).put("pin", pinHex).put("subs", org.json.JSONArray(subs))
                 .apply { if (!name.isNullOrBlank()) put("name", name) }, connectMs, readMs)
