@@ -1,3 +1,12 @@
+## v1.23.1 - December 6, 2026
+
+Movies played from your phone wait longer for the PC to start streaming instead of giving up early.
+
+Pairs with BingeMote PC v1.15.3 - update both sides.
+
+**Fixed** (needs the PC update installed too)
+- Phone-served movies no longer fail when the PC is slow to start the stream.
+
 ## v1.23.0 - December 3, 2026
 
 Movies played from your phone start cleanly: a subtitle pick in the first seconds survives, the title stays put, and the shade bar no longer vanishes while the player opens.
