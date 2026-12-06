@@ -1,3 +1,13 @@
+## v1.15.3 - (date stamped at publish)
+
+Playing a phone movie now opens VLC on the PC if it is closed, and a subtitle pick right after tapping play is no longer wiped.
+
+Pairs with BingeMote Android v1.23.1 - update both sides.
+
+**Fixed**
+- Phone-served movies start VLC on the PC when it is not running.
+- A subtitle pick in the first seconds of a phone-served movie stays.
+
 ## v1.15.2 - (date stamped at publish)
 
 The Windows icon has rounder corners. The art is unchanged.
