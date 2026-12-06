@@ -16,6 +16,9 @@ internal sealed class HttpServer : IDisposable
     // Bumped on every play-stream and every subtitle selection. The automatic "subtitles off"
     // below only fires for the play-stream that started it and never after a later selection.
     private static int _playGen;
+    // Serializes "bump the generation + change subtitles" against the automatic "recheck + subtitles off",
+    // so the automatic command can never land after a pick that bumped the counter.
+    private static readonly SemaphoreSlim _subGate = new(1, 1);
 
     private static async Task SubtitlesOffOnceStarted(int vport, string vpw, int gen)
     {
@@ -30,8 +33,13 @@ internal sealed class HttpServer : IDisposable
                 var flat = st.body.Replace(" ", "");
                 if (flat.Contains("\"state\":\"playing\"") && flat.Contains("\"Type\":\"Subtitle\""))
                 {
-                    if (Volatile.Read(ref _playGen) != gen) return;
-                    await VlcRelay.Forward(vport, vpw, new VlcRelay.Checked("status.json", "command=subtitle_track&val=-1"));
+                    await _subGate.WaitAsync();
+                    try
+                    {
+                        if (Volatile.Read(ref _playGen) != gen) return;
+                        await VlcRelay.Forward(vport, vpw, new VlcRelay.Checked("status.json", "command=subtitle_track&val=-1"));
+                    }
+                    finally { _subGate.Release(); }
                     return;
                 }
             }
@@ -353,9 +361,15 @@ internal sealed class HttpServer : IDisposable
                     {
                         if (PowerWake.ShouldSwallowDiscrete()) { Reply(res, 200, "{\"woke\":true}"); return; }
                         using var doc = JsonDocument.Parse(ReadBody(req));
+                        (int status, string body) answer;
+                        await _subGate.WaitAsync();
+                        try
+                        {
                         Interlocked.Increment(ref _playGen); // an explicit pick always beats the automatic default
-                        var answer = await Subtitles.Select(int.TryParse(VlcSetup.ReadVlcrcValue("http-port"), out var selectPort) && selectPort is > 0 and <= 65535 ? selectPort : 8080,
+                        answer = await Subtitles.Select(int.TryParse(VlcSetup.ReadVlcrcValue("http-port"), out var selectPort) && selectPort is > 0 and <= 65535 ? selectPort : 8080,
                             VlcSetup.EffectivePassword() ?? "", doc.RootElement.GetProperty("trackId").GetInt32(), Program.MoviesFolder ?? "", doc.RootElement.GetProperty("mediaId").GetString());
+                        }
+                        finally { _subGate.Release(); }
                         Reply(res, answer.status, answer.body);
                     }
                     return;
@@ -366,9 +380,15 @@ internal sealed class HttpServer : IDisposable
                         if (PowerWake.ShouldSwallowDiscrete()) { Reply(res, 200, "{\"woke\":true}"); return; }
                         using var doc = JsonDocument.Parse(ReadBody(req));
                         var data = doc.RootElement;
+                        (int status, string body) answer;
+                        await _subGate.WaitAsync();
+                        try
+                        {
                         Interlocked.Increment(ref _playGen); // a loaded subtitle also beats the automatic default
-                        var answer = await Subtitles.Load(Program.MoviesFolder ?? "", int.TryParse(VlcSetup.ReadVlcrcValue("http-port"), out var loadPort) && loadPort is > 0 and <= 65535 ? loadPort : 8080, VlcSetup.EffectivePassword() ?? "",
+                        answer = await Subtitles.Load(Program.MoviesFolder ?? "", int.TryParse(VlcSetup.ReadVlcrcValue("http-port"), out var loadPort) && loadPort is > 0 and <= 65535 ? loadPort : 8080, VlcSetup.EffectivePassword() ?? "",
                             data.GetProperty("mediaId").GetString() ?? "", data.GetProperty("id").GetString() ?? "");
+                        }
+                        finally { _subGate.Release(); }
                         Reply(res, answer.status, answer.body);
                     }
                     return;
