@@ -4,6 +4,10 @@
 
 A full-featured remote for VLC on your PC. Allows full control of starting and controlling VLC remotely, such as while sitting on the couch. Includes full mouse and keyboard support.
 
+## How it works
+
+The phone app finds the PC, pairs with a code, and then controls VLC over your home network: play and pause, volume, subtitles, skip, the movies list, plus a touchpad and keyboard for the PC.
+
 ## Install
 
 1. Download the Android APK and the PC installer from [Releases](https://github.com/MtndaleRedneck/BingeMote/releases).
@@ -12,6 +16,6 @@ A full-featured remote for VLC on your PC. Allows full control of starting and c
 
 Keep both devices on the same trusted home network (some guest and hotel Wi-Fi blocks device-to-device traffic). VLC's own web interface is not encrypted, so never forward its ports or BingeMote's to the internet.
 
-Controls, security, uninstall, and build details are in [docs/details.md](docs/details.md).
+More detail on screens, controls, privacy, known limits, and building is in [docs/details.md](docs/details.md).
 
 Not affiliated with VideoLAN. VLC is a trademark of VideoLAN.
