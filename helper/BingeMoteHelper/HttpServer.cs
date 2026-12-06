@@ -13,18 +13,24 @@ namespace BingeMoteHelper;
 /// </summary>
 internal sealed class HttpServer : IDisposable
 {
-    private static async Task SubtitlesOffOnceStarted(int vport, string vpw)
+    // Bumped on every play-stream and every subtitle selection. The automatic "subtitles off"
+    // below only fires for the play-stream that started it and never after a later selection.
+    private static int _playGen;
+
+    private static async Task SubtitlesOffOnceStarted(int vport, string vpw, int gen)
     {
         try
         {
             for (var i = 0; i < 40; i++)
             {
                 await Task.Delay(250);
+                if (Volatile.Read(ref _playGen) != gen) return;
                 var st = await VlcRelay.Forward(vport, vpw, new VlcRelay.Checked("status.json", ""));
                 if (st.status != 200) continue;
                 var flat = st.body.Replace(" ", "");
                 if (flat.Contains("\"state\":\"playing\"") && flat.Contains("\"Type\":\"Subtitle\""))
                 {
+                    if (Volatile.Read(ref _playGen) != gen) return;
                     await VlcRelay.Forward(vport, vpw, new VlcRelay.Checked("status.json", "command=subtitle_track&val=-1"));
                     return;
                 }
@@ -320,12 +326,13 @@ internal sealed class HttpServer : IDisposable
                         foreach (var su in subUris) query += "&option=" + Uri.EscapeDataString(":input-slave=" + MediaRelay.Register(su, pin));
                         if (!string.IsNullOrEmpty(title)) query += "&option=" + Uri.EscapeDataString(":meta-title=" + title);
                         var (vport, vpw) = VlcLoopbackTarget();
+                        var playGen = Interlocked.Increment(ref _playGen);
                         var vlcUp = await Movies.EnsureVlcRunning(vport, vpw, req.LocalEndPoint.Address);
                         if (vlcUp != null) { Reply(res, 500, vlcUp); return; }
                         var answer = await VlcRelay.Forward(vport, vpw, new VlcRelay.Checked("status.json", query));
                         // VLC switches an input-slave subtitle on by itself. A phone stream starts with subtitles OFF:
                         // once the stream is playing and has a subtitle track, turn it off. The phone can still pick one.
-                        if (answer.status == 200 && subUris.Count > 0) _ = SubtitlesOffOnceStarted(vport, vpw);
+                        if (answer.status == 200 && subUris.Count > 0) _ = SubtitlesOffOnceStarted(vport, vpw, playGen);
                         Reply(res, answer.status, answer.body);
                     }
                     return;
@@ -346,6 +353,7 @@ internal sealed class HttpServer : IDisposable
                     {
                         if (PowerWake.ShouldSwallowDiscrete()) { Reply(res, 200, "{\"woke\":true}"); return; }
                         using var doc = JsonDocument.Parse(ReadBody(req));
+                        Interlocked.Increment(ref _playGen); // an explicit pick always beats the automatic default
                         var answer = await Subtitles.Select(int.TryParse(VlcSetup.ReadVlcrcValue("http-port"), out var selectPort) && selectPort is > 0 and <= 65535 ? selectPort : 8080,
                             VlcSetup.EffectivePassword() ?? "", doc.RootElement.GetProperty("trackId").GetInt32(), Program.MoviesFolder ?? "", doc.RootElement.GetProperty("mediaId").GetString());
                         Reply(res, answer.status, answer.body);
