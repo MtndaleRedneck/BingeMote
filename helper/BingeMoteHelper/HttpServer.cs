@@ -366,6 +366,7 @@ internal sealed class HttpServer : IDisposable
                         if (PowerWake.ShouldSwallowDiscrete()) { Reply(res, 200, "{\"woke\":true}"); return; }
                         using var doc = JsonDocument.Parse(ReadBody(req));
                         var data = doc.RootElement;
+                        Interlocked.Increment(ref _playGen); // a loaded subtitle also beats the automatic default
                         var answer = await Subtitles.Load(Program.MoviesFolder ?? "", int.TryParse(VlcSetup.ReadVlcrcValue("http-port"), out var loadPort) && loadPort is > 0 and <= 65535 ? loadPort : 8080, VlcSetup.EffectivePassword() ?? "",
                             data.GetProperty("mediaId").GetString() ?? "", data.GetProperty("id").GetString() ?? "");
                         Reply(res, answer.status, answer.body);
