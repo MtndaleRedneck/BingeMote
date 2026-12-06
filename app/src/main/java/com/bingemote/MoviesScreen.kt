@@ -279,7 +279,7 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
         // `unreachable` gates: vlcClosed/vlcRefused fail fast at play() with their own
         // honest error (and now stop the service), so no message asserts a cause the
         // check did not verify.
-        if (remote.unreachable) {
+        if (!remote.pcReachable) {
             error = "The PC isn't connected. Connect, then pick the movie."
             return
         }
