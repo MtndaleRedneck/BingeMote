@@ -70,27 +70,27 @@ dependencies {
     // (NoClassDefFoundError: androidx.tracing.Trace in AndroidJUnitRunner.onCreate, run
     // 45344979448 logcat). Pinned to 1.0.0: the app classpath carries a strict 1.0.0
     // constraint (run 45347694554 conflict), and debug already runs the runner on 1.0.0.
-    androidTestImplementation("androidx.tracing:tracing:1.0.0")
+    androidTestImplementation("androidx.tracing:tracing:2.0.5")
     // Runtime carrier for the minified release instrumentation process:
     // AndroidJUnitRunner.onCreate needs androidx.tracing.Trace, and R8 strips
     // it from the test APK (test minification does not apply this module's
     // keep rules). Carrying it in the app APK (kept via proguard-rules.pro)
     // resolves it for the shared instrumented classloader. A few KB; also
     // satisfies the existing strict 1.0.0 constraint natively.
-    implementation("androidx.tracing:tracing:1.0.0")
-    implementation(platform("androidx.compose:compose-bom:2025.04.01"))
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.activity:activity-compose:1.9.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0") // the live mouse WebSocket
+    implementation("androidx.tracing:tracing:2.0.5")
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    implementation("androidx.core:core-ktx:1.19.1")
+    implementation("androidx.activity:activity-compose:1.13.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1") // the live mouse WebSocket
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
-    implementation("androidx.security:security-crypto:1.1.0-alpha06")
-    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
-    androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    implementation("androidx.security:security-crypto:1.1.0")
+    testImplementation("com.squareup.okhttp3:mockwebserver:5.5.1")
+    androidTestImplementation("com.squareup.okhttp3:mockwebserver:5.5.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test:core:1.6.1")
     androidTestImplementation("junit:junit:4.13.2")
