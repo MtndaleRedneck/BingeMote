@@ -1,3 +1,10 @@
+## v1.17.0 - (date stamped at publish)
+
+BingeMote's own pop-ups now match its dark look.
+
+**Changed**
+- The pop-ups for an older copy already running, a copy still closing, a failed start and a setup read failure use BingeMote's dark look instead of the plain Windows box, and come to the front.
+
 ## v1.16.0 - (date stamped at publish)
 
 Playing a phone movie with VLC closed now waits longer for VLC to open and says why when it cannot start, and subtitles start off more reliably.

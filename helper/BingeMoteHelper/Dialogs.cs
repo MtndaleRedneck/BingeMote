@@ -171,7 +171,7 @@ internal static class SetupDialog
 /// <summary>A one-button themed note (used for short confirmations).</summary>
 internal static class NoteDialog
 {
-    public static void Show(IWin32Window owner, string text)
+    public static void Show(IWin32Window? owner, string text)
     {
         var dark = HelperWindow.IsDarkMode();
         var bg = dark ? HelperWindow.DarkBg : HelperWindow.LightBg;
@@ -184,7 +184,8 @@ internal static class NoteDialog
             Text = "BingeMote",
             FormBorderStyle = FormBorderStyle.FixedDialog,
             MaximizeBox = false, MinimizeBox = false,
-            StartPosition = FormStartPosition.CenterParent,
+            StartPosition = owner != null ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen,
+            TopMost = owner == null, // no window of ours to sit on: still come to the front (an older copy may be behind other windows)
             BackColor = bg, ForeColor = fg,
         };
         const int clientW = 440;
@@ -192,6 +193,8 @@ internal static class NoteDialog
         var body = DialogLook.Text(text, new Font("Segoe UI", 9.5f), fg, m, m, clientW - 2 * m);
         var ok = DialogLook.Button("OK", new Font("Segoe UI", 8.5f), 90, 30, card, fg, muted);
         ok.DialogResult = DialogResult.OK;
+        body.AccessibleName = text;
+        ok.AccessibleName = "OK";
         DialogLook.RowRight(clientW - m, Math.Max(body.Bottom, m + 40) + 20, ok);
         dlg.ClientSize = new Size(clientW, ok.Bottom + m);
         dlg.Controls.Add(body);
