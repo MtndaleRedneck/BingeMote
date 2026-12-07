@@ -48,7 +48,9 @@ object Vlc {
     class BadAuth(val msg: String) : Exception(msg)
     /** VLC answered, but with an error - NOT a connection failure. [code] is the helper's HTTP
      *  status when one exists (400 = the helper's allow-list refused the page). */
-    class VlcError(val msg: String, val code: Int = 0) : Exception(msg)
+    open class VlcError(val msg: String, val code: Int = 0) : Exception(msg)
+    /** The PC's plain reason a phone stream could not start (shown to the user as is). */
+    class PcStreamError(msg: String, code: Int) : VlcError(msg, code)
     /** The connect itself timed out: VLC (or the PC) is gone; retrying just doubles the wait. */
     class ConnectTimeout(val msg: String) : Exception(msg)
 

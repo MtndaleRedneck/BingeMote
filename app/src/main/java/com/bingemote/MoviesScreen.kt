@@ -834,6 +834,7 @@ internal class PairingChanged : Exception("The pairing changed while that was st
 internal fun plainPlayerError(e: Exception, fallback: String): String {
     val m = e.message ?: return fallback
     if (e is PairingChanged) return m
+    if (e is Vlc.PcStreamError) return m
     if (e is HelperClient.BadPairCode || e is HelperClient.BadToken || e is HelperClient.Unreachable) return m
     if (m.contains("server not ready", true) || m.contains("no wi-fi", true) || m.contains("network is unreachable", true))
         return "Your phone needs to be on Wi-Fi to play from it."

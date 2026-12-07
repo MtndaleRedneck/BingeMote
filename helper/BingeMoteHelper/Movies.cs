@@ -176,13 +176,13 @@ internal static class Movies
             }
             Program.Log("Started VLC for a phone stream.");
         }
-        for (var i = 0; i < 48; i++)
+        for (var i = 0; i < 80; i++)
         {
             await Task.Delay(250);
             var st = await VlcRelay.Forward(httpPort, httpPassword, new VlcRelay.Checked("status.json", ""));
             if (st.status == 200) return null;
         }
-        return Error(504, "vlc not ready", "VLC started but did not answer in time.");
+        return Error(504, "vlc not ready", "VLC opened but did not answer in time. Try again.");
     }
 
     /// <summary>Where is vlc.exe: Windows App Paths first, then the two usual install folders.</summary>
