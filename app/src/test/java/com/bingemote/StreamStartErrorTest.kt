@@ -36,6 +36,16 @@ class StreamStartErrorTest {
         assertEquals("VLC opened but did not answer in time. Try again.", plainPlayerError(e!!, "Couldn't start the stream."))
     }
 
+    @Test fun brokenStoreOnCurrentPcIsNotCalledAnOldPc() {
+        val e = playAgainst(MockResponse().setResponseCode(503).setBody("{\"error\":\"store broken\"}"))
+        assertTrue(e != null && e !is Vlc.PcStreamError)
+    }
+
+    @Test fun plain503FromAnOlderPcGetsTheUpdateMessage() {
+        val e = playAgainst(MockResponse().setResponseCode(503).setBody("{}"))
+        assertTrue(e is Vlc.PcStreamError)
+    }
+
     @Test fun successStillReturnsTheBody() {
         val e = playAgainst(MockResponse().setResponseCode(200).setBody("{}"))
         assertEquals(null, e)
