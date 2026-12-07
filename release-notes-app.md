@@ -1,11 +1,11 @@
 ## v1.25.0 - (date stamped at publish)
 
-Tapping a movie now shows "Starting on your PC..." right away, so you know it is working.
+Tapping a movie now shows a small spinner on it right away, so you know it is working.
 
 Pairs with BingeMote PC v1.19.0 - update both sides.
 
 **Improved**
-- A loading card with a spinner appears while the PC opens VLC and starts the movie.
+- The movie you tapped shows a spinner while the PC opens VLC and starts the movie, then the app returns to its main screen. Other taps are ignored until then.
 
 ## v1.24.0 - (date stamped at publish)
 
