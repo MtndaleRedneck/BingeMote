@@ -200,6 +200,8 @@ object HelperClient {
         return true
     }
 
+    private const val OLD_PC_STREAM = "The PC could not start the stream. Open VLC on the PC first, or update BingeMote on the PC (older versions cannot open VLC for you)."
+
     /** One answer from the PC's VLC relay: VLC's JSON text, or a typed failure. The VLC password never leaves the PC. */
     private fun relayCall(path: String, body: JSONObject, connectMs: Int, readMs: Int): String {
         val c = credential()
@@ -222,6 +224,15 @@ object HelperClient {
             }
             if (code == 401 || code == 403) throw BadToken("The PC rejected the pairing token.")
             if (code == 404) throw MissingRoute()
+            if (path == "/vlc/play-stream") {
+                // A PC that has the closed-VLC start answers 500 with a plain reason. A PC without it
+                // answers 502 when VLC is closed. Say which, instead of a generic failure.
+                if (code == 502 || code == 503) throw Vlc.PcStreamError(OLD_PC_STREAM, code)
+                if (code == 500 || code == 504) {
+                    val detail = try { JSONObject(conn.errorStream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: "").optString("detail", "") } catch (_: Exception) { "" }
+                    if (detail.isNotBlank()) throw Vlc.PcStreamError(detail, code)
+                }
+            }
             if (code == 504) throw Vlc.ConnectTimeout("VLC did not answer in time.")
             // 422: VLC rejected the PC's password (never a dead pairing token - that is 401/403).
             // Surfaced as Vlc.BadAuth so the one allowed adopt-heal runs, exactly as a direct
@@ -250,7 +261,7 @@ object HelperClient {
     /** [name] is the file name he saved on the phone: the PC asks VLC to show it as the item
      *  title (:meta-title). VLC honors it when the file carries no embedded title tag; a file's
      *  own tag always wins (verified against a real VLC 3.0.x), so tagged files are unchanged. */
-    fun playStream(url: String, pinHex: String, subs: List<String>, name: String? = null, connectMs: Int = 4000, readMs: Int = 15000): String =
+    fun playStream(url: String, pinHex: String, subs: List<String>, name: String? = null, connectMs: Int = 4000, readMs: Int = 25000): String =
         relayCall("/vlc/play-stream",
             JSONObject().put("url", url).put("pin", pinHex).put("subs", org.json.JSONArray(subs))
                 .apply { if (!name.isNullOrBlank()) put("name", name) }, connectMs, readMs)
