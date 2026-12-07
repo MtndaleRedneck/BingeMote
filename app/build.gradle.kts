@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.bingemote"
-    compileSdk = 35
+    compileSdk = 36
     testBuildType = if (providers.gradleProperty("recoveryReleaseTest").isPresent) "release" else "debug"
 
     defaultConfig {
