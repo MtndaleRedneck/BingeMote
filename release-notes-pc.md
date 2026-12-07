@@ -1,3 +1,12 @@
+## v1.19.0 - (date stamped at publish)
+
+The pop-ups are sharp on scaled displays, and an update followed by opening BingeMote just works.
+
+**Changed**
+- Pop-ups no longer look blurry on scaled displays. They are smaller, show the BingeMote logo in the title bar, use standard Windows buttons, and put OK in the bottom-right corner.
+- Opening BingeMote right after an update waits for the new copy to finish starting instead of saying an older copy is running.
+- The update line now shows the download percentage, then an "Installing update" step before BingeMote closes and reopens.
+
 ## v1.18.0 - (date stamped at publish)
 
 The orange buttons now have the soft shadow and press feel from BingeMote's design.
