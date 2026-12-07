@@ -332,7 +332,14 @@ internal sealed class HttpServer : IDisposable
                         }
                         var query = "command=in_play&input=" + Uri.EscapeDataString(MediaRelay.Register(movie, pin));
                         foreach (var su in subUris) query += "&option=" + Uri.EscapeDataString(":input-slave=" + MediaRelay.Register(su, pin));
-                        if (!string.IsNullOrEmpty(title)) query += "&option=" + Uri.EscapeDataString(":meta-title=" + title);
+                        if (!string.IsNullOrEmpty(title))
+                        {
+                            query += "&option=" + Uri.EscapeDataString(":meta-title=" + title);
+                            // A file's own embedded title tag beats :meta-title. :video-title sets the playing
+                            // window's title and the on-screen title whatever the file's tags say, so a renamed
+                            // phone file shows its phone name in VLC even when the original torrent title is tagged.
+                            query += "&option=" + Uri.EscapeDataString(":video-title=" + title);
+                        }
                         var (vport, vpw) = VlcLoopbackTarget();
                         var playGen = Interlocked.Increment(ref _playGen);
                         var vlcUp = await Movies.EnsureVlcRunning(vport, vpw, req.LocalEndPoint.Address);
