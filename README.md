@@ -2,7 +2,7 @@
 
 # BingeMote
 
-A full-featured remote for VLC on your PC. Allows full control of starting and controlling VLC remotely, such as while sitting on the couch. Includes full mouse and keyboard support.
+A full-featured remote for VLC on your PC. Control your movie from the couch.
 
 ## How it works
 

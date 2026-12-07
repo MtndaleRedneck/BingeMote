@@ -1,3 +1,10 @@
+## v1.18.0 - (date stamped at publish)
+
+The orange buttons now have the soft shadow and press feel from BingeMote's design.
+
+**Changed**
+- The orange buttons lift with a soft shadow, shrink slightly with a darker tint when pressed, and settle back smoothly. One orange is used everywhere, including the volume pop-up.
+
 ## v1.17.0 - (date stamped at publish)
 
 BingeMote's own pop-ups now match its dark look.
