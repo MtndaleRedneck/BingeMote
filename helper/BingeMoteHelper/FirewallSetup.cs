@@ -160,11 +160,7 @@ internal static class FirewallSetup
     public static void ReportReadFailure()
     {
         Program.Log("firewall setup: the firewall or secure-setup state could not be read; not asking for administrator permission because that would not fix a read failure.");
-        MessageBox.Show(
-            "BingeMote could not read its Windows setup state, so it cannot tell whether setup is complete. Asking for administrator permission would not fix that, so it will not ask. BingeMote will close; see helper.log in %LOCALAPPDATA%\\BingeMote for details.",
-            "BingeMote setup",
-            MessageBoxButtons.OK,
-            MessageBoxIcon.Warning);
+        NoteDialog.Show(null, "BingeMote could not read its Windows setup state, so it cannot tell whether setup is complete. Asking for administrator permission would not fix that, so it will not ask. BingeMote will close; see helper.log in %LOCALAPPDATA%\\BingeMote for details.");
     }
 
     /// <summary>Explains the prompt, then relaunches elevated for the one-time setup. Non-blocking.

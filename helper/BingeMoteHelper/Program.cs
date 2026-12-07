@@ -322,9 +322,7 @@ internal static class Program
             if (oldQuit == null)
             {
                 Log("An older copy (before 1.1.0) is running - asked him to quit it by hand.");
-                MessageBox.Show(
-                    "An older BingeMote is already running. Right-click its icon by the clock (click the ^ arrow if you don't see it) and choose Quit, then open this one again.",
-                    "BingeMote", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                NoteDialog.Show(null, "An older BingeMote is already running. Right-click its icon by the clock (click the ^ arrow if you don't see it) and choose Quit, then open this one again.");
                 return 0;
             }
             Log("Update launched while an older copy ran - asked it to quit, taking over.");
@@ -338,9 +336,7 @@ internal static class Program
             if (!tookOver)
             {
                 Log("The older copy did not exit in time - giving up.");
-                MessageBox.Show(
-                    "The older BingeMote is still closing. Open this one again in a few seconds.",
-                    "BingeMote", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                NoteDialog.Show(null, "The older BingeMote is still closing. Open this one again in a few seconds.");
                 return 0;
             }
         }
@@ -412,8 +408,7 @@ internal static class Program
             Log("Could not start listening: " + ex.Message);
             // Watchdog: no pop-up loop, but not silence either - one quiet tray notice per sign-in.
             if (ensureRunning) { NotifyListenFailureOnce(); return 1; }
-            MessageBox.Show("Could not start listening for the phone. If Windows asked for administrator permission earlier, choose Yes - it is needed once to open the port.\n\n" + ex.Message,
-                "BingeMote", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            NoteDialog.Show(null, "Could not start listening for the phone. If Windows asked for administrator permission earlier, choose Yes - it is needed once to open the port.\n\n" + ex.Message);
             return 1;
         }
         // An installer-run setup cannot show its own result (hidden step, exit code ignored): if it left VLC's firewall rules incomplete it wrote a notice file; show it once here, from a normal launch, AFTER the service is listening (the warning is non-blocking and never delays serving the phone) (never the watchdog's).
