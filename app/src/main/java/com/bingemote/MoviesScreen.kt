@@ -24,6 +24,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.bingemote.stream.PhoneMovies
 import com.bingemote.stream.StreamCoordinator
 import com.bingemote.stream.StreamService
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
