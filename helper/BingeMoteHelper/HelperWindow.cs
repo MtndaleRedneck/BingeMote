@@ -19,7 +19,6 @@ internal sealed class HelperWindow : Form
 {
     // The app's palette: dark mode uses the app's colors, light mode their light counterparts.
     internal static readonly Color Orange = Color.FromArgb(249, 124, 2);
-    internal static readonly Color OrangeLight = Color.FromArgb(251, 158, 46);
     internal static readonly Color OnOrange = Color.FromArgb(27, 27, 30);
     internal static readonly Color DarkBg = Color.FromArgb(27, 27, 30);
     internal static readonly Color DarkCard = Color.FromArgb(38, 38, 45);
@@ -944,6 +943,16 @@ internal sealed class HelperWindow : Form
     {
         private int _radius = 4;
         private bool _hover, _pressed;
+        // Ombre press on the primary button: 0 = at rest, 1 = fully pressed. Eases over
+        // ~90 ms down and ~120 ms up (the design guide's press timing).
+        private float _press;
+        private readonly System.Windows.Forms.Timer _pressTimer = new() { Interval = 15 };
+        // Render scale for stills (1 = normal): lets CI draw the same control at 3x.
+        internal float RenderScale = 1f;
+
+        /// <summary>CI renders only: pin the press progress (0..1) with no animation.</summary>
+        [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden), System.ComponentModel.Browsable(false)]
+        internal float PressProgress { get => _press; set { _press = value; _pressTimer.Stop(); Invalidate(); } }
 
         public ReadableButton()
         {
@@ -951,23 +960,100 @@ internal sealed class HelperWindow : Form
             FlatAppearance.BorderSize = 0;
             SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint
                 | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            _pressTimer.Tick += (_, _) =>
+            {
+                var target = _pressed ? 1f : 0f;
+                var step = _pressed ? 15f / 90f : 15f / 120f;
+                _press = target > _press ? Math.Min(target, _press + step) : Math.Max(target, _press - step);
+                if (_press == target) _pressTimer.Stop();
+                Invalidate();
+            };
         }
+
+        protected override void Dispose(bool disposing) { if (disposing) _pressTimer.Dispose(); base.Dispose(disposing); }
 
         [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
         public int Radius { get => _radius; set { _radius = value; Invalidate(); } }
+
+        /// <summary>The ombre top color: the accent lightened 20% per channel, c + (255 - c) * 0.20.</summary>
+        internal static Color OmbreTop(Color accent) => Color.FromArgb(
+            (int)Math.Round(accent.R + (255 - accent.R) * 0.20),
+            (int)Math.Round(accent.G + (255 - accent.G) * 0.20),
+            (int)Math.Round(accent.B + (255 - accent.B) * 0.20));
 
         private static Color Mix(Color a, Color b, float t) => Color.FromArgb(
             (int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
 
         protected override void OnMouseEnter(EventArgs e) { _hover = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { _hover = false; _pressed = false; Invalidate(); base.OnMouseLeave(e); }
-        protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _pressed = true; Invalidate(); } base.OnMouseDown(e); }
-        protected override void OnMouseUp(MouseEventArgs e) { _pressed = false; Invalidate(); base.OnMouseUp(e); }
+        protected override void OnMouseLeave(EventArgs e) { _hover = false; _pressed = false; _pressTimer.Start(); Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _pressed = true; _pressTimer.Start(); Invalidate(); } base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { _pressed = false; _pressTimer.Start(); Invalidate(); base.OnMouseUp(e); }
         protected override void OnEnabledChanged(EventArgs e) { _hover = _pressed = false; Invalidate(); base.OnEnabledChanged(e); }
         protected override void OnParentBackColorChanged(EventArgs e) { base.OnParentBackColorChanged(e); Invalidate(); }
 
+        private void PaintPrimary(PaintEventArgs e)
+        {
+            var g = e.Graphics;
+            var dp = DeviceDpi / 96f * RenderScale;
+            g.Clear(Parent?.BackColor ?? SystemColors.Control);
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.HighQuality;
+            var accent = BackColor;
+            var top = OmbreTop(accent);
+            if (!Enabled)
+            {
+                var behind = Parent?.BackColor ?? BackColor;
+                accent = Mix(accent, behind, 0.5f); top = Mix(top, behind, 0.5f);
+            }
+            else if (_hover && _press < 0.01f) { accent = Mix(accent, ForeColor, 0.08f); top = Mix(top, ForeColor, 0.08f); }
+            // The body rests inside the control with room below for the 6 dp shadow.
+            float padX = 3 * dp, padTop = 2 * dp, padBottom = 7 * dp;
+            var rest = new RectangleF(padX, padTop, Width - 2 * padX, Height - padTop - padBottom);
+            float s = 1f - 0.06f * _press;                       // pressed: shrink to 0.94
+            var body = new RectangleF(rest.X + rest.Width * (1 - s) / 2f, rest.Y + rest.Height * (1 - s) / 2f, rest.Width * s, rest.Height * s);
+            float elevation = (6f - 4f * _press) * dp;           // 6 dp at rest, 2 dp pressed
+            float radius = Math.Max(1f, _radius * s);
+            // Soft drop shadow: stacked translucent rounded rects, wider and fainter outward.
+            const int layers = 6;
+            for (var i = layers; i >= 1; i--)
+            {
+                var grow = elevation * 0.5f * i / layers;
+                var r = new RectangleF(body.X - grow, body.Y - grow + elevation * 0.45f, body.Width + 2 * grow, body.Height + 2 * grow);
+                using var sp = RoundedRect(r, radius + grow);
+                using var sb = new SolidBrush(Color.FromArgb((int)(60f / layers * (1f + 0.4f * (layers - i) / layers)), 0, 0, 0));
+                g.FillPath(sb, sp);
+            }
+            using (var path = RoundedRect(body, radius))
+            {
+                using (var gradient = new System.Drawing.Drawing2D.LinearGradientBrush(
+                    new RectangleF(body.X, body.Y - 0.5f, body.Width, body.Height + 1f), top, accent, System.Drawing.Drawing2D.LinearGradientMode.Vertical))
+                    g.FillPath(gradient, path);
+                if (_press > 0f)                                  // 15% black overlay when pressed
+                {
+                    using var overlay = new SolidBrush(Color.FromArgb((int)Math.Round(255 * 0.15 * _press), 0, 0, 0));
+                    g.FillPath(overlay, path);
+                }
+            }
+            g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.Default;
+            g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Default;
+            var fg = Enabled ? ForeColor : Mix(ForeColor, accent, 0.5f);
+            using var font = new Font(Font.FontFamily, Font.Size * s, Font.Style, Font.Unit);
+            TextRenderer.DrawText(g, Text, font, Rectangle.Round(body), fg,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
+                | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPadding);
+            if (Focused && ShowFocusCues && Enabled)
+            {
+                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                var inset = body; inset.Inflate(-2.5f * dp, -2.5f * dp);
+                using var ring = RoundedRect(inset, Math.Max(1, radius - 2));
+                using var pen = new Pen(Color.FromArgb(140, ForeColor), 1f) { DashStyle = System.Drawing.Drawing2D.DashStyle.Dot };
+                g.DrawPath(pen, ring);
+            }
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (BackColor.ToArgb() == Orange.ToArgb()) { PaintPrimary(e); return; }
             var fill = BackColor;
             // Disabled reads disabled: the fill leans halfway toward whatever is behind the
             // button and the text halfway toward that.
@@ -976,23 +1062,8 @@ internal sealed class HelperWindow : Form
             else if (_pressed) fill = Mix(BackColor, ForeColor, 0.16f);
             else if (_hover) fill = Mix(BackColor, ForeColor, 0.08f);
             var border = FlatAppearance.BorderSize > 0 ? FlatAppearance.BorderColor : Color.Empty;
-            var primary = BackColor.ToArgb() == Orange.ToArgb();
             PaintRounded(e.Graphics, this, fill, border, _radius);
-            if (primary)
-            {
-                var top = OrangeLight;
-                if (!Enabled) top = Mix(top, Parent?.BackColor ?? BackColor, 0.5f);
-                else if (_pressed) top = Mix(top, ForeColor, 0.16f);
-                else if (_hover) top = Mix(top, ForeColor, 0.08f);
-                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                using var path = RoundedRect(new RectangleF(0, 0, Width, Height), _radius);
-                using var gradient = new System.Drawing.Drawing2D.LinearGradientBrush(
-                    ClientRectangle, top, fill, System.Drawing.Drawing2D.LinearGradientMode.Vertical);
-                e.Graphics.FillPath(gradient, path);
-                e.Graphics.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.Default;
-            }
             var fg = Enabled ? ForeColor : Mix(ForeColor, fill, 0.5f);
-            // Transparent text background preserves the primary button gradient.
             TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, fg,
                 TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter
                 | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);

@@ -76,7 +76,7 @@ internal static class VolumeOsd
         private static readonly Color PanelColor = Color.FromArgb(0x14, 0x14, 0x18);
         private static readonly Color IconColor = Color.FromArgb(0xEB, 0xEB, 0xEB);
         private static readonly Color MutedColor = Color.FromArgb(0xAA, 0xAA, 0xAA);
-        private static readonly Color Orange = Color.FromArgb(0xFF, 0x96, 0x28);
+        private static readonly Color Orange = HelperWindow.Orange;
         private Rectangle _panelBounds;
 
         private int _percent;
