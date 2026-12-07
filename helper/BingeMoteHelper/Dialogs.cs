@@ -17,6 +17,18 @@ namespace BingeMoteHelper;
 /// smooth rounded buttons (4px) right-aligned with 8px gaps.</summary>
 internal class DarkDialog : Form
 {
+    private static readonly Icon? AppIcon = LoadIcon();
+    private static Icon? LoadIcon()
+    {
+        try { return Icon.ExtractAssociatedIcon(Environment.ProcessPath!); } catch { return null; }
+    }
+
+    public DarkDialog()
+    {
+        // The app logo in the title bar corner (FixedDialog hides it, so the pop-ups use FixedSingle).
+        if (AppIcon != null) { Icon = AppIcon; ShowIcon = true; }
+    }
+
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
@@ -36,6 +48,9 @@ internal static class DialogLook
     internal const int Margin = 20;
     internal const int Gap = 8;
 
+    /// <summary>Design pixels (96 dpi) to device pixels.</summary>
+    internal static int Px(int v, float s) => (int)Math.Round(v * s);
+
     /// <summary>A wrapping label exactly as tall as its text at this width.</summary>
     internal static Label Text(string text, Font font, Color fg, int left, int top, int width)
     {
@@ -49,12 +64,12 @@ internal static class DialogLook
     }
 
     /// <summary>The dialogs' button: card fill, 1px muted edge, as before; now drawn smooth.</summary>
-    internal static HelperWindow.ReadableButton Button(string text, Font font, int minWidth, int height, Color card, Color fg, Color edge)
+    internal static HelperWindow.ReadableButton Button(string text, Font font, int minWidth, int height, Color card, Color fg, Color edge, float s = 1f)
     {
         var b = new HelperWindow.ReadableButton
         {
             Text = text, Font = font, Height = height,
-            Width = Math.Max(minWidth, TextRenderer.MeasureText(text, font).Width + 28),
+            Width = Math.Max(minWidth, TextRenderer.MeasureText(text, font).Width + Px(28, s)),
             BackColor = card, ForeColor = fg,
         };
         b.FlatAppearance.BorderSize = 1;
@@ -62,8 +77,24 @@ internal static class DialogLook
         return b;
     }
 
+    /// <summary>The pop-ups' button: a standard Windows Button (flat), text drawn by Windows so it stays crisp at any display scale.</summary>
+    internal static Button StdButton(string text, Font font, int minWidth, int height, Color card, Color fg, Color edge, float s)
+    {
+        var b = new Button
+        {
+            Text = text, Font = font, Height = height, FlatStyle = FlatStyle.Flat,
+            UseVisualStyleBackColor = false, BackColor = card, ForeColor = fg, UseMnemonic = false,
+            Width = Math.Max(minWidth, TextRenderer.MeasureText(text, font).Width + Px(28, s)),
+        };
+        b.FlatAppearance.BorderSize = 1;
+        b.FlatAppearance.BorderColor = edge;
+        b.FlatAppearance.MouseOverBackColor = ControlPaint.Light(card, 0.15f);
+        b.FlatAppearance.MouseDownBackColor = ControlPaint.Dark(card, 0.1f);
+        return b;
+    }
+
     /// <summary>Lay buttons out left to right, ending at <paramref name="right"/>.</summary>
-    internal static void RowRight(int right, int top, params Control[] buttons)
+    internal static void RowRight(float s, int right, int top, params Control[] buttons)
     {
         var x = right;
         for (var i = buttons.Length - 1; i >= 0; i--)
@@ -71,7 +102,7 @@ internal static class DialogLook
             x -= buttons[i].Width;
             buttons[i].Left = x;
             buttons[i].Top = top;
-            x -= Gap;
+            x -= Px(Gap, s);
         }
     }
 }
@@ -89,23 +120,25 @@ internal static class ConfirmDialog
         var answer = false;
         using var dlg = new DarkDialog
         {
-            AutoScaleMode = AutoScaleMode.Dpi,
+            AutoScaleMode = AutoScaleMode.None, // sized in device pixels below (measured text is already at the screen scale)
             Text = "BingeMote",
-            FormBorderStyle = FormBorderStyle.FixedDialog,
+            FormBorderStyle = FormBorderStyle.FixedSingle,
             MaximizeBox = false, MinimizeBox = false,
             StartPosition = FormStartPosition.CenterParent,
             BackColor = bg, ForeColor = fg,
         };
-        const int clientW = 440;
-        var m = DialogLook.Margin;
+        var s = dlg.DeviceDpi / 96f;
+        var clientW = DialogLook.Px(400, s);
+        var edge = DialogLook.Px(12, s); // buttons sit 12 px from the right and bottom edges
+        var m = DialogLook.Px(DialogLook.Margin, s);
         var body = DialogLook.Text(text, new Font("Segoe UI", 9.5f), fg, m, m, clientW - 2 * m);
         var btnFont = new Font("Segoe UI", 8.5f);
-        var yes = DialogLook.Button(confirmLabel, btnFont, 110, 30, card, fg, muted);
+        var yes = DialogLook.StdButton(confirmLabel, btnFont, DialogLook.Px(110, s), DialogLook.Px(30, s), card, fg, muted, s);
         yes.DialogResult = DialogResult.OK;
-        var no = DialogLook.Button("Cancel", btnFont, 90, 30, card, fg, muted);
+        var no = DialogLook.StdButton("Cancel", btnFont, DialogLook.Px(90, s), DialogLook.Px(30, s), card, fg, muted, s);
         no.DialogResult = DialogResult.Cancel;
-        DialogLook.RowRight(clientW - m, Math.Max(body.Bottom, m + 40) + 20, yes, no);
-        dlg.ClientSize = new Size(clientW, yes.Bottom + m);
+        DialogLook.RowRight(s, clientW - edge, body.Bottom + DialogLook.Px(12, s), yes, no);
+        dlg.ClientSize = new Size(clientW, yes.Bottom + edge);
         dlg.Controls.Add(body);
         dlg.Controls.Add(yes);
         dlg.Controls.Add(no);
@@ -136,25 +169,27 @@ internal static class SetupDialog
         var muted = dark ? HelperWindow.DarkMuted : HelperWindow.LightMuted;
         using var dlg = new DarkDialog
         {
-            AutoScaleMode = AutoScaleMode.Dpi,
+            AutoScaleMode = AutoScaleMode.None, // sized in device pixels below (measured text is already at the screen scale)
             Text = "BingeMote",
-            FormBorderStyle = FormBorderStyle.FixedDialog,
+            FormBorderStyle = FormBorderStyle.FixedSingle,
             MaximizeBox = false, MinimizeBox = false,
             StartPosition = owner != null ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen,
             BackColor = bg, ForeColor = fg,
         };
-        const int clientW = 440;
-        var m = DialogLook.Margin;
+        var s = dlg.DeviceDpi / 96f;
+        var clientW = DialogLook.Px(400, s);
+        var edge = DialogLook.Px(12, s); // buttons sit 12 px from the right and bottom edges
+        var m = DialogLook.Px(DialogLook.Margin, s);
         var body = DialogLook.Text(
             "Windows will ask for permission once. Click Yes so your phone can find this PC.",
             new Font("Segoe UI", 9.5f), fg, m, m, clientW - 2 * m);
         var btnFont = new Font("Segoe UI", 8.5f);
-        var go = DialogLook.Button("Continue", btnFont, 110, 30, card, fg, muted);
+        var go = DialogLook.StdButton("Continue", btnFont, DialogLook.Px(110, s), DialogLook.Px(30, s), card, fg, muted, s);
         go.DialogResult = DialogResult.OK;
-        var cancel = DialogLook.Button("Cancel", btnFont, 90, 30, card, fg, muted);
+        var cancel = DialogLook.StdButton("Cancel", btnFont, DialogLook.Px(90, s), DialogLook.Px(30, s), card, fg, muted, s);
         cancel.DialogResult = DialogResult.Cancel;
-        DialogLook.RowRight(clientW - m, Math.Max(body.Bottom, m + 40) + 20, go, cancel);
-        dlg.ClientSize = new Size(clientW, go.Bottom + m);
+        DialogLook.RowRight(s, clientW - edge, body.Bottom + DialogLook.Px(12, s), go, cancel);
+        dlg.ClientSize = new Size(clientW, go.Bottom + edge);
         dlg.Controls.Add(body);
         dlg.Controls.Add(go);
         dlg.Controls.Add(cancel);
@@ -180,23 +215,25 @@ internal static class NoteDialog
         var muted = dark ? HelperWindow.DarkMuted : HelperWindow.LightMuted;
         using var dlg = new DarkDialog
         {
-            AutoScaleMode = AutoScaleMode.Dpi,
+            AutoScaleMode = AutoScaleMode.None, // sized in device pixels below (measured text is already at the screen scale)
             Text = "BingeMote",
-            FormBorderStyle = FormBorderStyle.FixedDialog,
+            FormBorderStyle = FormBorderStyle.FixedSingle,
             MaximizeBox = false, MinimizeBox = false,
             StartPosition = owner != null ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen,
             TopMost = owner == null, // no window of ours to sit on: still come to the front (an older copy may be behind other windows)
             BackColor = bg, ForeColor = fg,
         };
-        const int clientW = 440;
-        var m = DialogLook.Margin;
+        var s = dlg.DeviceDpi / 96f;
+        var clientW = DialogLook.Px(400, s);
+        var edge = DialogLook.Px(12, s); // buttons sit 12 px from the right and bottom edges
+        var m = DialogLook.Px(DialogLook.Margin, s);
         var body = DialogLook.Text(text, new Font("Segoe UI", 9.5f), fg, m, m, clientW - 2 * m);
-        var ok = DialogLook.Button("OK", new Font("Segoe UI", 8.5f), 90, 30, card, fg, muted);
+        var ok = DialogLook.StdButton("OK", new Font("Segoe UI", 8.5f), DialogLook.Px(90, s), DialogLook.Px(30, s), card, fg, muted, s);
         ok.DialogResult = DialogResult.OK;
         body.AccessibleName = text;
         ok.AccessibleName = "OK";
-        DialogLook.RowRight(clientW - m, Math.Max(body.Bottom, m + 40) + 20, ok);
-        dlg.ClientSize = new Size(clientW, ok.Bottom + m);
+        DialogLook.RowRight(s, clientW - edge, body.Bottom + DialogLook.Px(12, s), ok);
+        dlg.ClientSize = new Size(clientW, ok.Bottom + edge);
         dlg.Controls.Add(body);
         dlg.Controls.Add(ok);
         dlg.AcceptButton = ok;
@@ -267,7 +304,7 @@ internal sealed class FeedbackDialog : Form
         _issue = new HelperWindow.ReadableButton { Text = "Open GitHub issue", Width = issueW, Height = 32, FlatStyle = FlatStyle.Flat, Enabled = false };
         _form = new HelperWindow.ReadableButton { Text = "Open private form", Width = formW, Height = 32, FlatStyle = FlatStyle.Flat, Enabled = false };
         // Both actions together at the right, 8px apart; the orange one last.
-        DialogLook.RowRight(clientW - m, y, _issue, _form);
+        DialogLook.RowRight(1f, clientW - m, y, _issue, _form);
         y += 32 + m;
         ClientSize = new Size(clientW, y);
 

@@ -1171,7 +1171,7 @@ internal sealed class HelperWindow : Form
     {
         try
         {
-            SelfUpdate.LaunchAndQuit(path);
+            SelfUpdate.LaunchAndQuit(path, 3000);
         }
         catch (System.ComponentModel.Win32Exception ex) when (ex.NativeErrorCode == 1223)
         {
@@ -1191,7 +1191,7 @@ internal sealed class HelperWindow : Form
         if (u == null || _downloading) return;
         _downloading = true;
         _checkUpdates.Enabled = false;
-        _updatesResult.Text = "Downloading version " + u.Value.Version + "...";
+        _updatesResult.Text = "Downloading version " + u.Value.Version + ": 0%";
         var upd = u.Value;
         // Live numbers, never a bare percent: at a slow speed a percent creeps so slowly the
         // line looks frozen, while megabytes, speed and a time guess always move.
@@ -1205,7 +1205,8 @@ internal sealed class HelperWindow : Form
                 var eta = dp.BytesPerSec > 0
                     ? (left.TotalMinutes >= 1.5 ? ", about " + (int)Math.Ceiling(left.TotalMinutes) + " min left" : ", about " + Math.Max((int)Math.Ceiling(left.TotalSeconds), 1) + " s left")
                     : "";
-                _updatesResult.Text = "Downloading update: " + gotMb + " of " + totalMb + " MB - " + SelfUpdate.FormatSpeed(dp.BytesPerSec) + eta;
+                var pct = (int)Math.Min(100, dp.Got * 100 / dp.Total);
+                _updatesResult.Text = "Downloading update: " + pct + "% (" + gotMb + " of " + totalMb + " MB) - " + SelfUpdate.FormatSpeed(dp.BytesPerSec) + eta;
             }
             else
             {
@@ -1220,7 +1221,7 @@ internal sealed class HelperWindow : Form
                 Program.Log("Update " + upd.Version + " downloaded and verified; opening the installer.");
                 try { BeginInvoke(new Action(() =>
                 {
-                    _updatesResult.Text = "Installing update: Windows will ask for permission once, then it finishes by itself.";
+                    _updatesResult.Text = "Installing update. Windows will ask for permission once. BingeMote closes and reopens by itself in a moment.";
                     LaunchUpdate(path);
                 })); } catch { }
             }

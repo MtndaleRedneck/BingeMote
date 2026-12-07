@@ -174,6 +174,8 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        // Same DPI mode ApplicationConfiguration.Initialize() applies, but set before ANY window: the early pop-ups (older copy running, could not listen) used to show before that call, so Windows stretched them blurry.
+        Application.SetHighDpiMode(HighDpiMode.SystemAware);
         if (args.Contains("--install-firewall"))
         {
             return FirewallSetup.RunElevated(FirewallMarker);
@@ -318,7 +320,12 @@ internal static class Program
                 return 0;
             }
             EventWaitHandle? oldQuit = null;
-            try { oldQuit = EventWaitHandle.OpenExisting(QuitEventName); } catch { }
+            // A copy that just started (after an update, or a double click) holds the mutex a moment
+            // before it creates its quit event: give it up to 10 seconds before calling it an old copy.
+            for (var wait = 0; wait < 40 && oldQuit == null; wait++)
+            {
+                try { oldQuit = EventWaitHandle.OpenExisting(QuitEventName); } catch { Thread.Sleep(250); }
+            }
             if (oldQuit == null)
             {
                 Log("An older copy (before 1.1.0) is running - asked him to quit it by hand.");
