@@ -187,6 +187,7 @@ class MainActivity : ComponentActivity() {
                     // CI screenshot state (debug builds only): Phone origin with a demo listing.
                     "movies-phone" -> MoviesScreen(remote, moviesListState, onBack = { current.value = "main" }, demoPhone = BuildConfig.DEBUG)
                     "movies-resume" -> MoviesScreen(remote, moviesListState, onBack = { current.value = "main" }, demoResumeAsk = BuildConfig.DEBUG)
+                    "movies-starting" -> MoviesScreen(remote, moviesListState, onBack = { current.value = "main" }, demoPhone = BuildConfig.DEBUG, demoStarting = BuildConfig.DEBUG)
                     "settings" -> SettingsScreen(
                         remote,
                         settingsScroll,
