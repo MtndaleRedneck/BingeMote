@@ -229,7 +229,7 @@ object HelperClient {
                 // answers 502 when VLC is closed. Say which, instead of a generic failure.
                 if (code == 502 || code == 503) throw Vlc.PcStreamError(OLD_PC_STREAM, code)
                 if (code == 500 || code == 504) {
-                    val detail = try { JSONObject(conn.errorStream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: "").optString("detail", "") } catch (_: Exception) { "" }
+                    val detail = try { JSONObject(conn.errorStream?.use { it.readNBytes(65536).toString(Charsets.UTF_8) } ?: "").optString("detail", "") } catch (_: Exception) { "" }
                     if (detail.isNotBlank()) throw Vlc.PcStreamError(detail, code)
                 }
             }
