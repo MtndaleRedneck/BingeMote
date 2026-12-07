@@ -19,6 +19,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.platform.LocalContext
 import com.bingemote.stream.PhoneMovies
 import com.bingemote.stream.StreamCoordinator
@@ -768,7 +769,12 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
     }
     // Tapping a movie takes a few seconds (the PC may have to open VLC first): say so right away.
     if (starting) {
-        Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) {
+        Box(
+            Modifier.fillMaxSize().background(Color(0x99000000)).clickable(
+                interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = {},
+            ),
+            contentAlignment = Alignment.Center,
+        ) {
             Column(
                 Modifier.background(Card, RoundedCornerShape(18.dp)).padding(horizontal = 28.dp, vertical = 22.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
