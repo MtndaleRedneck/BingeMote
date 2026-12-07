@@ -1,3 +1,13 @@
+## v1.16.0 - (date stamped at publish)
+
+Playing a phone movie with VLC closed now waits longer for VLC to open and says why when it cannot start, and subtitles start off more reliably.
+
+Pairs with BingeMote Android v1.24.0 - update both sides.
+
+**Improved**
+- The PC waits up to 20 seconds for VLC to open and answer, and tells the phone the reason if it does not.
+- Phone-served movies start with subtitles off even when VLC is slow to open or the movie has only built-in subtitles.
+
 ## v1.15.3 - (date stamped at publish)
 
 Playing a phone movie now opens VLC on the PC if it is closed, and a subtitle pick right after tapping play is no longer wiped.

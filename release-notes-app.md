@@ -1,3 +1,13 @@
+## v1.24.0 - (date stamped at publish)
+
+When a movie from your phone will not start, the app now shows the PC's real reason instead of a generic message.
+
+Pairs with BingeMote PC v1.16.0 - update both sides.
+
+**Improved**
+- The PC's reason is shown when it cannot start the stream, including when the PC app is too old to open VLC for you.
+- The phone waits longer for the PC to start the stream.
+
 ## v1.23.1 - December 6, 2026
 
 Movies played from your phone wait longer for the PC to start streaming instead of giving up early.
