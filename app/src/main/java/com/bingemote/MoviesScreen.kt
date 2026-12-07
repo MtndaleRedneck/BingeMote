@@ -11,6 +11,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import android.content.Intent
@@ -654,6 +655,7 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
     BackHandler(enabled = walkUp) { upOne() }
     BackHandler(enabled = !insidePhoneFolder && !walkUp) { onBack() }
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(Bg)) {
         ScreenHeader("Movies", hapticsOn = remote.store.haptics, onBack = onBack)
         // No banner above the toggle: Home and Movies keep header, toggle and path line at identical
@@ -763,6 +765,20 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
         }
 
         Spacer(Modifier.height(12.dp))
+    }
+    // Tapping a movie takes a few seconds (the PC may have to open VLC first): say so right away.
+    if (starting) {
+        Box(Modifier.fillMaxSize().background(Color(0x99000000)), contentAlignment = Alignment.Center) {
+            Column(
+                Modifier.background(Card, RoundedCornerShape(18.dp)).padding(horizontal = 28.dp, vertical = 22.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                CircularProgressIndicator(color = Orange, modifier = Modifier.size(32.dp))
+                Spacer(Modifier.height(14.dp))
+                Text("Starting on your PC...", color = TextC, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+    }
     }
     resumeAsk?.let { ask ->
         androidx.compose.material3.AlertDialog(
