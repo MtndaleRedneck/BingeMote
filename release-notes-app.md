@@ -7,6 +7,7 @@ Pairs with BingeMote PC v1.16.0 - update both sides.
 **Improved**
 - The PC's reason is shown when it cannot start the stream, including when the PC app is too old to open VLC for you.
 - The phone waits longer for the PC to start the stream.
+- The shade control bar stays up while a movie is served from the phone, and comes back if it was swiped away.
 
 ## v1.23.1 - December 6, 2026
 
