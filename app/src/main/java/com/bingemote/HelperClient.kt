@@ -234,7 +234,13 @@ object HelperClient {
             if (path == "/vlc/play-stream") {
                 // A PC that has the closed-VLC start answers 500 with a plain reason. A PC without it
                 // answers 502 when VLC is closed. Say which, instead of a generic failure.
-                if (code == 502 || code == 503) throw Vlc.PcStreamError(OLD_PC_STREAM, code)
+                if (code == 502) throw Vlc.PcStreamError(OLD_PC_STREAM, code)
+                if (code == 503) {
+                    // A current PC with a damaged pairing store also answers 503 ("store broken"):
+                    // that is not an old PC, so it falls through to the generic handling below.
+                    val body503 = try { conn.errorStream?.use { readCapped(it).toString(Charsets.UTF_8) } ?: "" } catch (_: Exception) { "" }
+                    if (!body503.contains("store broken")) throw Vlc.PcStreamError(OLD_PC_STREAM, code)
+                }
                 if (code == 500 || code == 504) {
                     val detail = try { JSONObject(conn.errorStream?.use { readCapped(it).toString(Charsets.UTF_8) } ?: "").optString("detail", "") } catch (_: Exception) { "" }
                     if (detail.isNotBlank()) throw Vlc.PcStreamError(detail, code)
