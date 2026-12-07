@@ -203,6 +203,13 @@ object HelperClient {
     private const val OLD_PC_STREAM = "The PC could not start the stream. Open VLC on the PC first, or update BingeMote on the PC (older versions cannot open VLC for you)."
 
     /** One answer from the PC's VLC relay: VLC's JSON text, or a typed failure. The VLC password never leaves the PC. */
+    /** At most 64 KB of an error body (the success path caps at 2 MB). */
+    private fun readCapped(ins: java.io.InputStream): ByteArray {
+        val out = java.io.ByteArrayOutputStream(); val buf = ByteArray(4096)
+        while (out.size() < 65536) { val n = ins.read(buf); if (n < 0) break; out.write(buf, 0, n) }
+        return out.toByteArray()
+    }
+
     private fun relayCall(path: String, body: JSONObject, connectMs: Int, readMs: Int): String {
         val c = credential()
         val conn = secureOpen(c.host, c.port, path, c.token, connectMs, readMs)
@@ -229,7 +236,7 @@ object HelperClient {
                 // answers 502 when VLC is closed. Say which, instead of a generic failure.
                 if (code == 502 || code == 503) throw Vlc.PcStreamError(OLD_PC_STREAM, code)
                 if (code == 500 || code == 504) {
-                    val detail = try { JSONObject(conn.errorStream?.use { it.readNBytes(65536).toString(Charsets.UTF_8) } ?: "").optString("detail", "") } catch (_: Exception) { "" }
+                    val detail = try { JSONObject(conn.errorStream?.use { readCapped(it).toString(Charsets.UTF_8) } ?: "").optString("detail", "") } catch (_: Exception) { "" }
                     if (detail.isNotBlank()) throw Vlc.PcStreamError(detail, code)
                 }
             }
