@@ -53,6 +53,7 @@ class StreamService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        serving = true
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Streaming", NotificationManager.IMPORTANCE_LOW)
@@ -149,6 +150,7 @@ class StreamService : Service() {
     }
 
     override fun onDestroy() {
+        serving = false
         watchdogStop = true
         watchdog?.interrupt()
         server?.stop()
@@ -172,6 +174,8 @@ class StreamService : Service() {
     }
 
     companion object {
+        /** True while this service runs: the shade bar (MediaControls) must not give up while a phone movie is being served. */
+        @Volatile var serving = false
         const val CHANNEL = "stream"
         const val NOTIF_ID = 4101
         const val ACTION_STOP = "com.bingemote.stream.STOP_STREAM"

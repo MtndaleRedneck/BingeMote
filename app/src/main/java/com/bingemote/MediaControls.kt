@@ -152,6 +152,12 @@ class MediaControlsService : Service() {
                 stopSelf()
             return START_NOT_STICKY
         }
+        // A start with no button action is a sync (app opened, movie started): post the bar
+        // again even if the text is unchanged, so a swiped-away or lost bar comes back.
+        if (intent?.action == null && foregroundStarted) {
+            lastRender = null
+            postMediaNotification(lastPlaying, 0, 0, lastStatus?.let { Vlc.displayTitle(it, Store(this).lastStreamPlayName) })
+        }
         // Enter foreground immediately, before the first network poll.
         if (!foregroundStarted) {
             postMediaNotification(lastPlaying, 0, 0, null)
@@ -335,6 +341,8 @@ class MediaControlsService : Service() {
             // and slow or silent answers are expected, so they cost no strikes. Outside it the
             // give-up rule stands unchanged.
             if (System.currentTimeMillis() - Store(this).lastStreamPlayAt < HANDBOFF_QUIET_MS) return
+            // While the phone is serving a movie to the PC, VLC's slow answers are not a dead PC.
+            if (com.bingemote.stream.StreamService.serving) return
             failures++
             if (failures >= 5) stopSelf()
         }
