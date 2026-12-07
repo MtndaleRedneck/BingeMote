@@ -24,7 +24,7 @@ internal sealed class HttpServer : IDisposable
     {
         try
         {
-            for (var i = 0; i < 40; i++)
+            for (var i = 0; i < 120; i++)
             {
                 await Task.Delay(250);
                 if (Volatile.Read(ref _playGen) != gen) return;
@@ -340,7 +340,7 @@ internal sealed class HttpServer : IDisposable
                         var answer = await VlcRelay.Forward(vport, vpw, new VlcRelay.Checked("status.json", query));
                         // VLC switches an input-slave subtitle on by itself. A phone stream starts with subtitles OFF:
                         // once the stream is playing and has a subtitle track, turn it off. The phone can still pick one.
-                        if (answer.status == 200 && subUris.Count > 0) _ = SubtitlesOffOnceStarted(vport, vpw, playGen);
+                        if (answer.status == 200) _ = SubtitlesOffOnceStarted(vport, vpw, playGen);
                         Reply(res, answer.status, answer.body);
                     }
                     return;
