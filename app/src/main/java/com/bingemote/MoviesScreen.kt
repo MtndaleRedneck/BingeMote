@@ -766,10 +766,10 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
                             )
                             if (starting && startingPath == item.path) {
                                 Box(
-                                    Modifier.matchParentSize().background(Color(0x99000000), RoundedCornerShape(16.dp)),
+                                    Modifier.matchParentSize().background(Color(0x73000000), RoundedCornerShape(16.dp)),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    CircularProgressIndicator(color = Orange, strokeWidth = 3.dp, modifier = Modifier.size(28.dp))
+                                    RowSpinner()
                                 }
                             }
                         }
@@ -871,4 +871,28 @@ internal fun plainPlayerError(e: Exception, fallback: String): String {
         || m.contains("software caused connection abort", true))
         return "Can't reach the PC. Check it's on and on the same Wi-Fi, then try again."
     return fallback
+}
+
+/** Small rotating ring, always a three-quarter arc so it reads as a spinner in any frame. No text. */
+@Composable
+private fun RowSpinner() {
+    val turn by androidx.compose.animation.core.rememberInfiniteTransition(label = "spin").animateFloat(
+        initialValue = 0f, targetValue = 360f,
+        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+            androidx.compose.animation.core.tween(900, easing = androidx.compose.animation.core.LinearEasing)
+        ),
+        label = "spinAngle",
+    )
+    androidx.compose.foundation.Canvas(Modifier.size(32.dp)) {
+        val w = 4.dp.toPx()
+        drawArc(
+            color = Orange,
+            startAngle = turn,
+            sweepAngle = 270f,
+            useCenter = false,
+            topLeft = androidx.compose.ui.geometry.Offset(w / 2, w / 2),
+            size = androidx.compose.ui.geometry.Size(size.width - w, size.height - w),
+            style = androidx.compose.ui.graphics.drawscope.Stroke(width = w, cap = androidx.compose.ui.graphics.StrokeCap.Round),
+        )
+    }
 }
