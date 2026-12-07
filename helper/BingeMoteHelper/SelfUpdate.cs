@@ -123,7 +123,7 @@ internal static class SelfUpdate
 
     /// <summary>Open the downloaded installer (it asks Windows for permission once) and
     /// quit so it can replace the running exe.</summary>
-    public static void LaunchAndQuit(string path)
+    public static void LaunchAndQuit(string path, int quitDelayMs = 0)
     {
         Program.Log("Starting the downloaded installer silently, quitting for the update.");
         // Tell the watchdog an install is about to run so its 5-minute check cannot start a
@@ -138,6 +138,10 @@ internal static class SelfUpdate
             UseShellExecute = true,
             Arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /LOG=\"" + System.IO.Path.Combine(Program.DataDir, "update-install.log") + "\"",
         });
-        System.Windows.Forms.Application.Exit();
+        if (quitDelayMs <= 0) { System.Windows.Forms.Application.Exit(); return; }
+        // Leave the "Installing update" line on screen for a moment so the window does not just vanish.
+        var t = new System.Windows.Forms.Timer { Interval = quitDelayMs };
+        t.Tick += (_, _) => { t.Stop(); System.Windows.Forms.Application.Exit(); };
+        t.Start();
     }
 }
