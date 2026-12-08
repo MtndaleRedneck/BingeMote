@@ -267,18 +267,25 @@ fun SetupScreen(
         say("", false)
     }
 
-    Column(
-        Modifier.fillMaxSize().background(Bg).verticalScroll(scrollState).padding(16.dp), // 16dp like every other screen
-    ) {
-        Spacer(Modifier.height(24.dp))
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Set up BingeMote", color = TextC, fontSize = 24.sp, fontWeight = FontWeight.Bold)
-            if (onCancel != null) {
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = onCancel) { Text("Cancel", color = AccentText) }
-            }
+    // A clean automatic setup finishes the pairing by itself (no Done to scroll to): the caller closes this screen.
+    // VLC still-running / VLC-closed outcomes keep their card and Done, since the note matters. Demos never auto-close.
+    LaunchedEffect(successVisible, autoSetup, autoState, autoPending, autoNotOpen) {
+        if (!(demo && (demoVlcPending || demoPair)) && successVisible && autoSetup && autoState == "ok" && !autoPending && !autoNotOpen) {
+            store.setupDone = true
+            onDone()
         }
-        Spacer(Modifier.height(18.dp))
+    }
+
+    Column(
+        // Design file: 16dp sides, shared header row, 16dp below the last card, no extra spacers.
+        Modifier.fillMaxSize().background(Bg).verticalScroll(scrollState).padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+    ) {
+        if (onCancel != null) {
+            ScreenHeader("Set up BingeMote", edge = 0.dp, onBack = onCancel)
+            Spacer(Modifier.height(6.dp))
+        } else {
+            Text("Set up BingeMote", color = TextC, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp, bottom = 8.dp))
+        }
 
         when (step) {
             1 -> Column {
@@ -341,7 +348,7 @@ fun SetupScreen(
                     }
                     Spacer(Modifier.height(14.dp))
                 }
-                SetupCard {
+                if (!successVisible) SetupCard {
                     Text("Find your PC", color = TextC, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Spacer(Modifier.height(10.dp))
                     OrangeButton(if (scanning) "Looking\u2026" else "Find my PC", enabled = !scanning, onClick = { scan() })
@@ -402,7 +409,7 @@ fun SetupScreen(
                     }
                     SetupMessage(discoveryMessage, true)
                 }
-                if (chosen != null) {
+                if (chosen != null && !successVisible) {
                 Spacer(Modifier.height(14.dp))
                 SetupCard {
                     Text("Pair", color = TextC, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -441,7 +448,6 @@ fun SetupScreen(
                 // The confirmation lives below the form, not on its
                 // own screen: paired, then the VLC hand-off under it.
                 if (successVisible) {
-                    Spacer(Modifier.height(14.dp))
                     SetupCard {
                         if (justPaired) {
                             Text("\u2713 Paired with $pairedName", color = TextC, fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -527,12 +533,9 @@ fun SetupScreen(
                             }
                         }
                     }
-                    Spacer(Modifier.height(6.dp))
                 }
             }
         }
-
-        Spacer(Modifier.height(24.dp))
     }
 }
 

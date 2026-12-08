@@ -295,14 +295,6 @@ fun SettingsScreen(
         }
         Spacer(Modifier.height(14.dp))
 
-        SettingsSection("Phone can't connect?") {
-            Text(
-                "Check that your phone and PC are on the same Wi-Fi and that the app is open on the PC.",
-                color = TextC, fontSize = 14.sp,
-            )
-        }
-        Spacer(Modifier.height(14.dp))
-
         SettingsSection("Accent color") {
             val accentView = androidx.compose.ui.platform.LocalView.current
             // Saved as a colour, so the order here is free to change. Two rows of four.
@@ -329,6 +321,14 @@ fun SettingsScreen(
                     if (row.size < 4) Spacer(Modifier.weight((4 - row.size) / 2f))
                 }
             }
+        }
+        Spacer(Modifier.height(14.dp))
+
+        SettingsSection("Phone can't connect?") {
+            Text(
+                "Check that your phone and PC are on the same Wi-Fi and that the app is open on the PC.",
+                color = TextC, fontSize = 14.sp,
+            )
         }
         Spacer(Modifier.height(14.dp))
 

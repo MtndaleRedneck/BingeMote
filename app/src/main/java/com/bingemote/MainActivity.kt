@@ -153,6 +153,8 @@ class MainActivity : ComponentActivity() {
                 }
             }
             val setupScroll = rememberScrollState()
+            // True only for the very first setup; after that, finishing a pairing returns to the PC screen.
+            var firstRun by remember { mutableStateOf(!store.setupDone) }
             val yourpcScroll = rememberScrollState()
             val feedbackScroll = rememberScrollState()
             val moviesListState = rememberLazyListState()
@@ -166,8 +168,14 @@ class MainActivity : ComponentActivity() {
                     "setup" -> SetupScreen(
                         remote,
                         setupScroll,
-                        onDone = { remote.start(); current.value = "main" },
-                        onCancel = if (store.setupDone) ({ openSettings() }) else null,
+                        onDone = {
+                            // First setup: Home. Pairing again from the PC screen: back to it, showing Connected.
+                            val first = firstRun
+                            firstRun = false
+                            remote.start()
+                            current.value = if (first) "main" else "yourpc"
+                        },
+                        onCancel = if (store.setupDone) ({ if (store.isConfigured) current.value = "yourpc" else openSettings() }) else null,
                         demoVlcPending = BuildConfig.DEBUG && intent.hasExtra("vlcpending"),
                         demoPair = BuildConfig.DEBUG && intent.hasExtra("pairdemo"),
                         demoPreselect = BuildConfig.DEBUG && intent.hasExtra("pairdemoselect"),

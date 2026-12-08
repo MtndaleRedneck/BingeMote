@@ -93,9 +93,9 @@ class AutomaticOnlySetupTest {
         ctx.startActivity(Intent(ctx, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             .putExtra("screen", "setup").putExtra("pairdemo", "true"))
-        assertTrue(device.wait(Until.hasObject(By.text("Cancel")), 10000))
-        assertFalse(device.hasObject(By.text("Back")))
-        device.findObject(By.text("Cancel")).click()
+        assertTrue(device.wait(Until.hasObject(By.desc("Back")), 10000))
+        assertFalse(device.hasObject(By.text("Cancel")))
+        device.findObject(By.desc("Back")).click()
         assertTrue(device.wait(Until.hasObject(By.text("Settings")), 5000))
         device.takeScreenshot(java.io.File(ctx.getExternalFilesDir(null), "bm-setup-cancel-settings.png"))
     }
