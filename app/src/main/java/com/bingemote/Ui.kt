@@ -246,8 +246,7 @@ fun HeaderIconButton(onClick: () -> Unit, hapticsOn: Boolean? = null, startPad: 
             .clickable(interactionSource = interactionSource, indication = LocalIndication.current, role = Role.Button) {
                 tapHaptic(view, haptics)
                 onClick()
-            }
-            .focusable(interactionSource = interactionSource),
+            },
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.graphicsLayer { alpha = 1f - dim }, content = content)
