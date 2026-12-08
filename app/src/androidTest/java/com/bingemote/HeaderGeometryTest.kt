@@ -49,11 +49,21 @@ class HeaderGeometryTest {
             try {
                 val node = device.wait(Until.findObject(By.desc(desc)), 15000)
                 assertNotNull("'$desc' button not found on $screen", node)
-                val btn = node!!.visibleBounds
+                var btn = node!!.visibleBounds
                 val hdrNode = device.wait(Until.findObject(By.res("screen_header")), 5000)
                 assertNotNull("screen_header container not found on $screen", hdrNode)
-                val hdr = hdrNode!!.visibleBounds
+                var hdr = hdrNode!!.visibleBounds
                 Thread.sleep(700) // let the entry animation settle
+                // Run 48105598710: a mid-settle read caught the mouse Back 6px below its
+                // final centre while the post-failure dump showed it centred. Re-read after
+                // a second settle and keep waiting while the bounds are still moving.
+                var stable = 0
+                while (stable < 2) {
+                    Thread.sleep(400)
+                    val btn2 = device.wait(Until.findObject(By.desc(desc)), 5000)!!.visibleBounds
+                    val hdr2 = device.wait(Until.findObject(By.res("screen_header")), 5000)!!.visibleBounds
+                    if (btn2 == btn && hdr2 == hdr) stable++ else { btn = btn2; hdr = hdr2; stable = 0 }
+                }
                 val all = device.findObjects(By.pkg(context.packageName))
                 val items = all.mapNotNull { n ->
                     try {

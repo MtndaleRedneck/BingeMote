@@ -468,8 +468,13 @@ class AutomaticOnlySetupTest {
         ctx.startActivity(Intent(ctx, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             .putExtra("screen", "setup").putExtra("vlcpending", "true"))
-        assertTrue(device.wait(Until.hasObject(By.text(SETUP_TITLE)), 10000))
-        assertTrue(device.hasObject(By.text("Or type the PC's address:")))
+        // Pairing-fix design: once the paired card is up, the Find/address cards are gone
+        // (success replaces them). A clean automatic setup auto-closes now, but the
+        // VLC-pending demo keeps its card and Done because the note matters.
+        assertTrue(device.wait(Until.hasObject(By.text("\u2713 Paired with MY-PC")), 10000))
+        assertTrue(device.hasObject(By.text("VLC remote control is set up")))
+        assertFalse(device.hasObject(By.text(SETUP_TITLE)))
+        assertFalse(device.hasObject(By.text("Or type the PC's address:")))
         // Done sits at the very bottom of the scroll (paired card below the pair
         // section). Run 46097348603 proved the flow correct and the budget short:
         // Done entered the tree one settle after the 7th swipe (failure pixels show
