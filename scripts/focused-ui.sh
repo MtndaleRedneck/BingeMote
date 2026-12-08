@@ -78,14 +78,14 @@ sleep 3
 adb exec-out screencap -p > focused-ui/status-icon-shade.png
 adb shell cmd statusbar collapse
 # Strict summary: exactly the expected count, and no failure markers anywhere.
-# EXPECTED_TESTS is pinned from SOURCE ENUMERATION of the 7 classes named in the
+# EXPECTED_TESTS is pinned from SOURCE ENUMERATION of the 8 classes named in the
 # -e class list above (never derived from a run's own summary, which could hide
 # omitted tests): AutomaticOnlySetupTest 5 + AutoSetupCheckTest 20 +
 # DisconnectedPlaybackTest 3 + DisconnectedHomeUiTest 3 + SettingsScrollNavTest 1 +
-# ImmediateFlipTest 14 + HapticTickTest 4 (last two live in NotificationFeedbackTest.kt)
-# = 50 @Test methods, no parameterized runners, as of dialog-updater-d1. Update this count
+# ImmediateFlipTest 14 + HapticTickTest 4 (last two live in NotificationFeedbackTest.kt) +
+# HeaderGeometryTest 4 = 54 @Test methods, no parameterized runners. Update this count
 # only with a matching source enumeration in the same commit.
-EXPECTED_TESTS=50
+EXPECTED_TESTS=54
 # Known-flake retry (scripts/flake-retry.sh): a run whose ONLY failures are allowlisted flakes that each pass
 # when re-run alone is accepted, loudly. The run must still have executed all $EXPECTED_TESTS tests, the only
 # failure markers allowed are the plain test-failure ones, and the original output stays as evidence.
