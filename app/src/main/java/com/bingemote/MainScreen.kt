@@ -85,7 +85,7 @@ fun MainScreen(
             // and normal placement (no draw-layer scaling) means nothing can be
             // painted out of place. Gaps are body-edge to body-edge; the card
             // and play halos are decorative glow outside the body and stay out
-            // of the accounting (agreed with Tab).
+            // of the accounting.
             SubcomposeLayout(Modifier.fillMaxWidth().weight(1f)) { constraints ->
                 val d = density
                 val fs = fontScale
@@ -103,7 +103,7 @@ fun MainScreen(
                 // smaller phone shrinks EVERYTHING to scale; a different aspect
                 // ratio re-spaces the rows, content size untouched; nothing ever
                 // grows past how it renders on the reference screen. One uniform factor
-                // from two axes (Tab technical agreement): width vs the INFERRED
+                // from two axes: width vs the INFERRED
                 // 356dp reference width (not confirmed device state); height only
                 // on REAL overflow of the measured content - the WHOLE home then
                 // shrinks uniformly, text included, never tile-only. Applied as a

@@ -1,10 +1,10 @@
-// T-W series: real-Windows runtime checks. These run only on a Windows testhost
+// Real-Windows runtime checks. These run only on a Windows testhost
 // (net10.0-windows); CI runs them on windows-latest via the WinRuntime filter.
-// WinRuntimeTlsTests (T-W3) mutates shared machine TLS state, so that class refuses
+// WinRuntimeTlsTests mutates shared machine TLS state, so that class refuses
 // (fail-LOUD, never skip) anywhere but a fresh hosted GitHub Actions runner.
-// Proof boundaries: T-W1/T-W2 prove parsing/detection against real Windows output;
-// T-W4 proves real File.Replace ACL/metadata semantics; T-W5/W6 prove the deferred
-// vlcrc write against REAL process detection (a fake vlc.exe), not a hook.
+// Proof boundaries: parsing/detection against real Windows output; real
+// File.Replace ACL/metadata semantics; the deferred vlcrc write against REAL
+// process detection (a fake vlc.exe), not a hook.
 // None of these proves phone reachability on a genuine Public-profile LAN.
 using System.Diagnostics;
 using System.Net;
@@ -18,7 +18,7 @@ namespace BingeMoteHelper.Tests;
 // Same non-parallel collection as every other Program.DataDir writer (definition in
 // StoreHardeningTests.cs): both classes in this file redirect/reset the process-wide
 // Program.DataDir; without this the TLS class's Dispose could reset the real dir while a
-// T-W5/W6 SaveConfig in the other class is still writing.
+// SaveConfig in the other class is still writing.
 [Collection("ProgramState")]
 public sealed class WinRuntimeTests : IDisposable
 {
@@ -28,8 +28,8 @@ public sealed class WinRuntimeTests : IDisposable
     {
         Directory.CreateDirectory(_dir);
         VlcSetup.VlcDirOverride = _dir;
-        VlcSetup.VlcRunningForTests = null; // T-W5/W6 must use REAL process detection
-        // DataDir isolation: T-W5/W6's StagePending -> MutateAndPersist/SaveConfig writes
+        VlcSetup.VlcRunningForTests = null; // must use REAL process detection
+        // DataDir isolation: that class's StagePending -> MutateAndPersist/SaveConfig writes
         // config.json. Without this redirect that write lands in the real
         // LocalAppData\BingeMote\config.json with test in-memory state - on any machine,
         // fresh or not. SaveConfig honors Program.DataDir, so the temp dir owns it.
@@ -45,7 +45,7 @@ public sealed class WinRuntimeTests : IDisposable
         try { Directory.Delete(_dir, true); } catch { }
     }
 
-    // T-W1: ACL classification helpers against REAL netsh output on Windows (read-only).
+    // ACL classification helpers against REAL netsh output on Windows (read-only).
     [Fact]
     public void TW1_UrlAclParsingAgainstRealNetshOutput()
     {
@@ -66,7 +66,7 @@ public sealed class WinRuntimeTests : IDisposable
                      FirewallSetup.UrlAclExists());
     }
 
-    // T-W4: File.Replace preserves destination ACL + metadata on a real Windows file.
+    // File.Replace preserves destination ACL + metadata on a real Windows file.
     [Fact]
     public void TW4_VlcrcRewritePreservesAclAndCreationTime()
     {
@@ -107,7 +107,7 @@ public sealed class WinRuntimeTests : IDisposable
             || r.FileSystemRights.HasFlag(FileSystemRights.FullControl));
     }
 
-    // T-W5 + T-W6: deferred vlcrc write vs a REAL running "vlc" process (renamed ping.exe),
+    // Deferred vlcrc write vs a REAL running "vlc" process (renamed ping.exe),
     // then completion after the process exits. No VlcRunningForTests hook involved.
     [Fact]
     public void TW56_DeferredWriteWaitsForRealVlcProcessThenCompletes()
@@ -170,7 +170,7 @@ public sealed class WinRuntimeTlsTests : IDisposable
         HttpServer.PortOverrideForTests = TestPort;
     }
 
-    // Hosted-CI-only mutation gate (fail-LOUD, never skip-as-pass): T-W3 writes a real
+    // Hosted-CI-only mutation gate (fail-LOUD, never skip-as-pass): the TLS test writes a real
     // sslcert binding and identity into state shared with the product, so this class runs
     // only on a disposable hosted runner proven to carry no pre-existing product TLS state.
     // On any ordinary Windows machine (no GITHUB_ACTIONS) or a non-fresh runner, every test
@@ -291,7 +291,7 @@ public sealed class WinRuntimeTlsTests : IDisposable
         catch { return false; }
     }
 
-    // T-W3: REAL loopback pinned-HTTPS round trip on Windows (admin runner) on the isolated
+    // REAL loopback pinned-HTTPS round trip on Windows (admin runner) on the isolated
     // test port. /ping without a token must be 401 (fail-closed), which proves the full
     // TLS + HTTP path with the expected identity. Proves listener/TLS plumbing on Windows;
     // it does not prove phone reachability on a genuine Public-profile LAN.

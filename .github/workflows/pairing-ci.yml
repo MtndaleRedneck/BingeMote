@@ -1,4 +1,4 @@
-# Disposition (2026-12-01): intentionally inert. This workflow was the pairing-refresh
+# Disposition: intentionally inert. This workflow was the pairing-refresh
 # scratch harness; every job is `if: false` and it triggers only on pushes to the
 # tmp/pairing-ci branch, which no longer receives pushes. Kept in the tree so its
 # history and job definitions stay available for reference; the full Build suite

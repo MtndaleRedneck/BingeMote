@@ -249,7 +249,7 @@ public class SaveTransactionTests : IDisposable
     }
 }
 
-/// <summary>W1/W2 (reviewer line fixes on the held S10 helpers): the strict vlcrc read returns
+/// <summary>Reviewer line fixes on the held helpers: the strict vlcrc read returns
 /// null only when the file is really not there, never for an unreadable one; PlanPassword
 /// caches ONE candidate so two callers never plan different passwords from the same empty read;
 /// an existing live password is returned as-is.
@@ -283,7 +283,7 @@ public class VlcrcStrictReadTests : IDisposable
         var first = VlcSetup.PlanPassword();
         Assert.False(string.IsNullOrEmpty(first.Value));
         Assert.True(first.IsFreshCandidate); // branch 6: the pair save must stage it (F12)
-        Assert.Equal(first.Value, VlcSetup.PlanPassword().Value); // same empty read, same candidate (W2)
+        Assert.Equal(first.Value, VlcSetup.PlanPassword().Value); // same empty read, same candidate
     }
 
     [Fact]
@@ -299,7 +299,7 @@ public class VlcrcStrictReadTests : IDisposable
     public void UnreadableVlcrcThrowsNeverReadsAsEmpty()
     {
         // A directory where the file belongs: the read fails with UnauthorizedAccess, which must
-        // surface as VlcrcUnreadableException - never as "nothing configured" (W1).
+        // surface as VlcrcUnreadableException - never as "nothing configured".
         Directory.CreateDirectory(Path.Combine(VlcDirPath, "vlcrc"));
         Assert.Throws<VlcSetup.VlcrcUnreadableException>(() => VlcSetup.PlanPassword());
     }
