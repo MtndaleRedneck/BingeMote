@@ -12,24 +12,17 @@ private fun contrastOf(a: Color, b: Color): Float {
     return (maxOf(x, y) + 0.05f) / (minOf(x, y) + 0.05f)
 }
 
-private val LabelDark = Color(0xFF1B1B1E)
-private val SubInk = Color(0xFF3D2A12)
+private val LabelDark = Color(0xFF0C0C0E)
 
 /** Top of the accent gradient: the accent lightened 20%, for every accent including orange. The same value the OrangeLight getter draws. */
 fun accentTop(accent: Color): Color = lightenAccent(accent, 0.20f)
 
-/** Secondary line on an accent fill: the original warm brown where it is >=4.5 on the base and the top (orange), else the label colour. */
-fun onAccentSubFor(accent: Color): Color {
-    val top = accentTop(accent)
-    return if (minOf(contrastOf(SubInk, accent), contrastOf(SubInk, top)) >= 4.5f) SubInk else onAccentFor(accent)
-}
+/** Secondary line on an accent fill: the same fixed dark as the label, for every accent. */
+fun onAccentSubFor(accent: Color): Color = LabelDark
 val OnAccentSub: Color get() = onAccentSubFor(AccentPrefs.accent)
 
-/** Label colour on an accent fill: the usual dark, or black when the dark label would be under 4.5:1 on the accent (checked on the plain accent and its lighter gradient top). */
-fun onAccentFor(accent: Color): Color {
-    val top = accentTop(accent)
-    return if (minOf(contrastOf(LabelDark, accent), contrastOf(LabelDark, top)) >= 4.5f) LabelDark else Color.Black
-}
+/** Label colour on an accent fill: the fixed dark, for every accent. */
+fun onAccentFor(accent: Color): Color = LabelDark
 
 /** The accent as text on cards: lightened just until it reaches 4.5:1 on Card2 (the lightest card surface; also passes on Card and Bg). Unchanged when it already passes. */
 fun accentTextFor(accent: Color): Color {
