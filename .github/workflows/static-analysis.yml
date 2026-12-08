@@ -5,7 +5,7 @@
 # by an init script; detekt runs as the official standalone CLI (no Gradle
 # plugin application, no build-file changes).
 # detekt CLI pinned: v1.23.8 -all.jar from the official GitHub release,
-# sha256 measured on download 2026-11-23 (detekt publishes no checksums).
+# sha256 measured on download (detekt publishes no checksums).
 # Exit handling (contract verified against the exact pinned jar with
 # controlled clean/findings/invalid-config/missing-input runs):
 #   detekt CLI 1.23.8: 0 = no findings, 2 = findings present, 1 = config/usage
