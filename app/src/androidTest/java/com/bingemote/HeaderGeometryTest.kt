@@ -58,12 +58,15 @@ class HeaderGeometryTest {
                 // final centre while the post-failure dump showed it centred. Re-read after
                 // a second settle and keep waiting while the bounds are still moving.
                 var stable = 0
-                while (stable < 2) {
+                var tries = 0
+                while (stable < 2 && tries < 15) { // bounded: fail loudly instead of hanging
                     Thread.sleep(400)
+                    tries++
                     val btn2 = device.wait(Until.findObject(By.desc(desc)), 5000)!!.visibleBounds
                     val hdr2 = device.wait(Until.findObject(By.res("screen_header")), 5000)!!.visibleBounds
                     if (btn2 == btn && hdr2 == hdr) stable++ else { btn = btn2; hdr = hdr2; stable = 0 }
                 }
+                assertTrue("header bounds never stabilized on $screen after $tries reads", stable >= 2)
                 val all = device.findObjects(By.pkg(context.packageName))
                 val items = all.mapNotNull { n ->
                     try {
