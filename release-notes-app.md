@@ -1,3 +1,7 @@
+## v1.25.2 - (date stamped at publish)
+
+Dialogs, text fields, error text and tiles now match the shared design: rounded dialogs with an accent Update button, rounded text fields, a softer red for error text, and raised tiles.
+
 ## v1.25.1 - (date stamped at publish)
 
 Text and label colors now match the shared design standard: secondary text is a touch lighter, and the labels on colored buttons and the selected Movies tab use the same dark ink on every accent color.
