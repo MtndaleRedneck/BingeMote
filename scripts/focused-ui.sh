@@ -23,7 +23,7 @@ adb shell uiautomator dump /sdcard/focused-ui.xml
 sleep 3
 adb exec-out screencap -p > focused-ui/reconnect.png
 adb exec-out cat /sdcard/focused-ui.xml > focused-ui/reconnect.xml
-adb shell am instrument -w -r -e class com.bingemote.AutomaticOnlySetupTest,com.bingemote.AutoSetupCheckTest,com.bingemote.ImmediateFlipTest,com.bingemote.DisconnectedPlaybackTest,com.bingemote.HapticTickTest,com.bingemote.DisconnectedHomeUiTest,com.bingemote.SettingsScrollNavTest com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee focused-ui/tests.txt || echo "INSTRUMENT DIAG: adb/instrument pipeline failed (rc=$?) - partial output above; the grep assert below records the failure"
+adb shell am instrument -w -r -e class com.bingemote.AutomaticOnlySetupTest,com.bingemote.AutoSetupCheckTest,com.bingemote.ImmediateFlipTest,com.bingemote.DisconnectedPlaybackTest,com.bingemote.HapticTickTest,com.bingemote.DisconnectedHomeUiTest,com.bingemote.SettingsScrollNavTest,com.bingemote.HeaderGeometryTest com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee focused-ui/tests.txt || echo "INSTRUMENT DIAG: adb/instrument pipeline failed (rc=$?) - partial output above; the grep assert below records the failure"
 # Verified pull from the app's files dir (where FailureDumpRule and the setup tests
 # write, via getExternalFilesDir): temp name, per-type signature check, keep-or-log.
 # A failed or error-text pull is deleted and logged, never kept as a fake capture.
