@@ -301,6 +301,8 @@ fun SettingsScreen(
                 color = TextC, fontSize = 14.sp,
             )
         }
+        Spacer(Modifier.height(14.dp))
+
         SettingsSection("Accent color") {
             val accentView = androidx.compose.ui.platform.LocalView.current
             // Saved as a colour, so the order here is free to change. Two rows of four.
@@ -328,8 +330,6 @@ fun SettingsScreen(
                 }
             }
         }
-        Spacer(Modifier.height(14.dp))
-
         Spacer(Modifier.height(14.dp))
 
         SettingsSection("Feedback & bugs") {

@@ -145,14 +145,14 @@ fun PressTile(
 @Composable
 fun DialogConfirm(text: String, onClick: () -> Unit) {
     PressTile(onTap = onClick, background = OrangeGradient, corner = 14.dp, modifier = Modifier.height(48.dp).padding(horizontal = 4.dp)) {
-        Text(text, color = OnAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        Text(text, color = OnAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 16.dp))
     }
 }
 
 @Composable
 fun DialogDismiss(text: String, onClick: () -> Unit) {
     PressTile(onTap = onClick, background = Brush.linearGradient(listOf(Card2, Card2)), corner = 14.dp, modifier = Modifier.height(48.dp).padding(horizontal = 4.dp)) {
-        Text(text, color = TextC, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+        Text(text, color = TextC, fontSize = 14.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 16.dp))
     }
 }
 
