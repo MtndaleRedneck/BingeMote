@@ -399,7 +399,7 @@ public class PasswordDecisionTests : IDisposable
         // R2: the current CHANGED EXTERNALLY after the pending was staged (the pending stood
         // over pre-pw; current-pw landed since - VLC's exit rewrite or a hand edit). Staging a
         // value over the current that is still on disk is a DEFERRAL and stands owed (I2Wip10,
-        // TW56); staleness is exactly the case where the current is no longer the staged-over one.
+        // deferred-write test); staleness is exactly the case where the current is no longer the staged-over one.
         WriteVlcrc("extraintf=http", "http-password=pre-pw", "http-host=127.0.0.1");
         Assert.True(VlcSetup.StagePending("old-pw"));
         WriteVlcrc("extraintf=http", "http-password=current-pw", "http-host=127.0.0.1");
