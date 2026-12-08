@@ -92,8 +92,8 @@ fun FeedbackScreen(scrollState: ScrollState, onBack: () -> Unit) {
             Text("Tell us what is on your mind: a bug, an idea, or general feedback. Reports may become public issues on GitHub, so leave out personal details.", color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(
-                shape = RoundedCornerShape(14.dp),
                 text, { text = it.take(MAX_TEXT) },
+                shape = RoundedCornerShape(14.dp),
                 label = { Text("Your message") },
                 minLines = 4,
                 modifier = Modifier.fillMaxWidth(),
