@@ -12,7 +12,7 @@ val Card = Color(0xFF26262D)
 val Card2 = Color(0xFF2E2E36)
 val HeaderBtn = Color(0xFF232328)
 val TextC = Color(0xFFF5F5F7)
-val Muted = Color(0xFF9696A0)
+val Muted = Color(0xFFA0A0AA)
 val Dimmed = Color(0xFF5C5C66)
 const val ORANGE_ARGB: Long = 0xFFF97C02
 /** The accent: the user's pick from [AccentSwatches] (see [AccentPrefs]); orange unless changed. Read at draw time so a pick applies at once. */

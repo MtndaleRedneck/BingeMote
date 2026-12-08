@@ -685,7 +685,7 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
                         .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Text(o.label, color = if (sel) Bg else Muted, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Text(o.label, color = if (sel) OnAccent else Muted, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
