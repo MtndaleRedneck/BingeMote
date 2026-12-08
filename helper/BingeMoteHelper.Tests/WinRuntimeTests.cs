@@ -133,7 +133,7 @@ public sealed class WinRuntimeTests : IDisposable
         finally
         {
             // A failed assert must never leak the fake vlc.exe: a later test's REAL process
-            // detection would see it and defer its write (run-2's TW4 cascade was exactly this).
+            // detection would see it and defer its write (the earlier cascade failure was exactly this).
             try { if (!fakeVlc.HasExited) { fakeVlc.Kill(); fakeVlc.WaitForExit(10_000); } } catch { }
         }
     }
