@@ -68,7 +68,7 @@ public sealed class WinRuntimeTests : IDisposable
 
     // File.Replace preserves destination ACL + metadata on a real Windows file.
     [Fact]
-    public void TW4_VlcrcRewritePreservesAclAndCreationTime()
+    public void VlcrcRewritePreservesAclAndCreationTime()
     {
         VlcSetup.WriteVlcrc("first-pass");
         var path = Path.Combine(_dir, "vlcrc");

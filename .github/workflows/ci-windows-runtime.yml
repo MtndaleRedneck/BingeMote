@@ -70,7 +70,7 @@ jobs:
           $expected = @('TW1_UrlAclParsingAgainstRealNetshOutput',
                         'TW2_DefaultRouteProfileIsRealAndClassified',
                         'TW3_RealLoopbackPinnedHttpsRoundTrip',
-                        'TW4_VlcrcRewritePreservesAclAndCreationTime',
+                        'VlcrcRewritePreservesAclAndCreationTime',
                         'TW56_DeferredWriteWaitsForRealVlcProcessThenCompletes')
           foreach ($e in $expected) { if ($names -notcontains $e) { $fail += "missing fact: $e" } }
           foreach ($r in $w.TestRun.Results.UnitTestResult) { if ($r.outcome -ne 'Passed') { $fail += "non-passed fact: $($r.testName) = $($r.outcome)" } }
