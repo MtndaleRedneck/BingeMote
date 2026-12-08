@@ -83,13 +83,15 @@ fun SettingsScreen(
     if (permissionPopup) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { permissionPopup = false },
-            title = { Text("Enable notification controls?") },
-            text = { Text("Allow notifications to show the playback controls in your notification shade.") },
-            confirmButton = { TextButton(onClick = {
+            containerColor = Card,
+            shape = RoundedCornerShape(20.dp),
+            title = { Text("Enable notification controls?", color = TextC, fontWeight = FontWeight.Bold) },
+            text = { Text("Allow notifications to show the playback controls in your notification shade.", color = Muted) },
+            confirmButton = { DialogConfirm("Enable notifications") {
                 permissionPopup = false
                 (context as? android.app.Activity)?.let(MediaControls::requestOrOpenSettings)
-            }) { Text("Enable notifications") } },
-            dismissButton = { TextButton(onClick = { permissionPopup = false }) { Text("Not now") } },
+            } },
+            dismissButton = { DialogDismiss("Not now") { permissionPopup = false } },
         )
     }
     val configScope = rememberCoroutineScope()
@@ -293,6 +295,12 @@ fun SettingsScreen(
         }
         Spacer(Modifier.height(14.dp))
 
+        SettingsSection("Phone can't connect?") {
+            Text(
+                "Check that your phone and PC are on the same Wi-Fi and that the app is open on the PC.",
+                color = TextC, fontSize = 14.sp,
+            )
+        }
         SettingsSection("Accent color") {
             val accentView = androidx.compose.ui.platform.LocalView.current
             // Saved as a colour, so the order here is free to change. Two rows of four.
@@ -322,12 +330,6 @@ fun SettingsScreen(
         }
         Spacer(Modifier.height(14.dp))
 
-        SettingsSection("Phone can't connect?") {
-            Text(
-                "Check that your phone and PC are on the same Wi-Fi and that the app is open on the PC.",
-                color = TextC, fontSize = 14.sp,
-            )
-        }
         Spacer(Modifier.height(14.dp))
 
         SettingsSection("Feedback & bugs") {
@@ -424,17 +426,17 @@ fun SettingsScreen(
 @Composable
 fun fieldColors(outline: Color = TrackGray) = OutlinedTextFieldDefaults.colors(
     focusedTextColor = TextC, unfocusedTextColor = TextC,
-    focusedBorderColor = Orange, unfocusedBorderColor = outline,
+    focusedBorderColor = TextC, unfocusedBorderColor = outline,
     cursorColor = Orange,
 )
 
 @Composable
 fun SettingsSection(title: String, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
     Column(
-        modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(CardGradient).padding(16.dp),
+        modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(CardGradient).padding(16.dp),
     ) {
         if (title.isNotEmpty()) {
-            Text(title, color = TextC, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+            Text(title, color = TextC, fontSize = 16.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(10.dp))
         }
         content()

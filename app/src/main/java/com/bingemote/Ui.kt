@@ -15,6 +15,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -75,6 +78,7 @@ fun PressTile(
     content: @Composable BoxScope.(pressed: Boolean) -> Unit,
 ) {
     var pressed by remember { mutableStateOf(false) }
+    var tileFocused by remember { mutableStateOf(false) }
     // Press feedback per the UI spec: sink to 0.94 and dim ~15%, 90 ms down / 120 ms up.
     val scale by animateFloatAsState(if (pressed) 0.94f else 1f, tween(if (pressed) 90 else 120), label = "sink")
     val dim by animateFloatAsState(if (pressed) 0.15f else 0f, tween(if (pressed) 90 else 120), label = "dim")
@@ -95,9 +99,11 @@ fun PressTile(
                 onClick { if (enabled) { tap(); true } else false }
             }
             .graphicsLayer { scaleX = scale; scaleY = scale; alpha = if (enabled) 1f else 0.45f }
-            .shadow(if (pressed || !enabled) 2.dp else 6.dp, RoundedCornerShape(corner))
+            .shadow(if (!enabled) 0.dp else if (pressed) 2.dp else 6.dp, RoundedCornerShape(corner))
             .clip(RoundedCornerShape(corner))
             .background(background)
+            .onFocusChanged { tileFocused = it.isFocused }
+            .border(2.dp, if (tileFocused) TextC else Color.Transparent, RoundedCornerShape(corner))
             .pointerInput(enabled) {
                 if (!enabled) return@pointerInput
                 awaitEachGesture {
@@ -125,11 +131,28 @@ fun PressTile(
                         pressed = false
                     }
                 }
-            },
+            }
+            .focusable(),
         contentAlignment = Alignment.Center,
     ) {
         content(pressed)
         if (dim > 0f) Box(Modifier.matchParentSize().graphicsLayer { alpha = dim }.background(Color.Black))
+    }
+}
+
+/** Dialog buttons per the shared spec: the confirm is the accent ombre with the fixed dark
+ * label, the dismiss is a flat dark tile. Both 48dp-high pills with 14dp corners. */
+@Composable
+fun DialogConfirm(text: String, onClick: () -> Unit) {
+    PressTile(onTap = onClick, background = OrangeGradient, corner = 14.dp, modifier = Modifier.height(48.dp).padding(horizontal = 4.dp)) {
+        Text(text, color = OnAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+    }
+}
+
+@Composable
+fun DialogDismiss(text: String, onClick: () -> Unit) {
+    PressTile(onTap = onClick, background = Brush.linearGradient(listOf(Card2, Card2)), corner = 14.dp, modifier = Modifier.height(48.dp).padding(horizontal = 4.dp)) {
+        Text(text, color = TextC, fontSize = 14.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -179,15 +202,15 @@ fun Modifier.headerContainer(): Modifier = this
     .semantics { testTagsAsResourceId = true }
     .testTag("screen_header")
 
-/** The one header every sub-screen uses: 12dp / 44dp / 12dp, back tile at the 16dp edge, title centred on it. */
+/** The one header every sub-screen uses: 12dp top / 48dp tiles / 8dp bottom, back tile at the 16dp edge, title 8dp after it. */
 @Composable
 fun ScreenHeader(title: String, fontSize: androidx.compose.ui.unit.TextUnit = 20.sp, hapticsOn: Boolean? = null, edge: androidx.compose.ui.unit.Dp = 16.dp, matchHomeRow: Boolean = false, onBack: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().headerContainer().padding(horizontal = edge, vertical = 12.dp).heightIn(min = 44.dp),
+        Modifier.fillMaxWidth().headerContainer().padding(horizontal = edge).padding(top = 12.dp, bottom = 8.dp).heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         HeaderIconButton(onBack, hapticsOn) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextC) }
-        Spacer(Modifier.width(12.dp))
+        Spacer(Modifier.width(8.dp))
         Text(title, color = TextC, fontSize = fontSize, fontWeight = FontWeight.Bold)
         // Settings only: Home's row is max(44dp, the status pill) and the pill grows with font scale. A zero-width,
         // unplaced, semantics-free copy of the REAL pill gives this row the same height rule, measured not estimated.
@@ -210,17 +233,21 @@ fun HeaderIconButton(onClick: () -> Unit, hapticsOn: Boolean? = null, startPad: 
     val sink by animateFloatAsState(if (isPressed) 0.94f else 1f, tween(if (isPressed) 90 else 120), label = "sink")
     val dim by animateFloatAsState(if (isPressed) 0.15f else 0f, tween(if (isPressed) 90 else 120), label = "dim")
     // startPad defaults to 0 so back buttons line up with the 16dp screen edge like every card.
+    var headerFocused by remember { mutableStateOf(false) }
     Box(
         Modifier
             .padding(start = startPad)
-            .size(40.dp)
+            .size(48.dp)
             .graphicsLayer { scaleX = sink; scaleY = sink }
             .clip(RoundedCornerShape((32f / 3f).dp))
             .background(HeaderBtn)
+            .onFocusChanged { headerFocused = it.isFocused }
+            .border(2.dp, if (headerFocused) TextC else Color.Transparent, RoundedCornerShape((32f / 3f).dp))
             .clickable(interactionSource = interactionSource, indication = LocalIndication.current, role = Role.Button) {
                 tapHaptic(view, haptics)
                 onClick()
-            },
+            }
+            .focusable(interactionSource = interactionSource),
         contentAlignment = Alignment.Center,
     ) {
         Box(Modifier.graphicsLayer { alpha = 1f - dim }, content = content)

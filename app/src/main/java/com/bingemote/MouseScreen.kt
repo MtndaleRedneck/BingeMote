@@ -440,7 +440,7 @@ if (lastX != 0f || lastY != 0f) fire { HelperClient.move(host, port, token, last
         if (!helperOk) {
             Text(
                 "Can't reach BingeMote on the PC.\nIs it open?",
-                color = ErrorRed, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
+                color = ErrorText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -559,6 +559,7 @@ private fun KeyboardSheet(onClose: () -> Unit, onType: (String) -> Unit, onKey: 
                 Text("Keyboard", color = TextC, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                 Spacer(Modifier.height(14.dp))
                 OutlinedTextField(
+                    shape = RoundedCornerShape(14.dp),
                     value = text,
                     onValueChange = { new ->
                         // Diff against the common prefix: autocorrect and suggestion taps replace

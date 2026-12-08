@@ -680,7 +680,7 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(if (sel) OrangeGradient else androidx.compose.ui.graphics.Brush.linearGradient(listOf(Card, Card)))
+                        .background(if (sel) OrangeGradient else TileGradient)
                         .clickable { switchOrigin(o) }
                         .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center,
@@ -802,18 +802,19 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
                 )
             },
             confirmButton = {
-                androidx.compose.material3.TextButton(onClick = {
+                DialogConfirm("Resume") {
                     resumeAsk = null
                     startPlay(ask.path, true)
-                }) { Text("Resume", color = AccentText, fontWeight = FontWeight.Bold) }
+                }
             },
             dismissButton = {
-                androidx.compose.material3.TextButton(onClick = {
+                DialogDismiss("Start over") {
                     resumeAsk = null
                     startPlay(ask.path, false)
-                }) { Text("Start over", color = Muted) }
+                }
             },
             containerColor = Card,
+            shape = RoundedCornerShape(20.dp),
         )
     }
 }

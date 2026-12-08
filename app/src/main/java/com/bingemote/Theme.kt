@@ -26,6 +26,8 @@ val TrackGray = Color(0xFF4A4A52)
 
 val OrangeGradient: Brush get() = Brush.verticalGradient(listOf(OrangeLight, Orange))
 val CardGradient = Brush.verticalGradient(listOf(Card2, Card))
+/** Raised unselected tiles (choice tiles, tabs): the raised-tile ombre. */
+val TileGradient: Brush get() = Brush.verticalGradient(listOf(Color(0xFF383842), Card2))
 
 @Composable
 fun BingeMoteTheme(content: @Composable () -> Unit) {
