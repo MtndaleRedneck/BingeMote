@@ -6,8 +6,8 @@
 # plugin application, no build-file changes).
 # detekt CLI pinned: v1.23.8 -all.jar from the official GitHub release,
 # sha256 measured on download 2026-11-23 (detekt publishes no checksums).
-# Exit handling (instinct1 patch, contract VERIFIED 2026-11-23 against the exact
-# pinned jar with controlled clean/findings/invalid-config/missing-input runs):
+# Exit handling (contract verified against the exact pinned jar with
+# controlled clean/findings/invalid-config/missing-input runs):
 #   detekt CLI 1.23.8: 0 = no findings, 2 = findings present, 1 = config/usage
 #   error (no SARIF written). Accept ONLY 0 and 2; anything else fails red.
 #   Outputs are deleted before each run and a fresh, non-empty, parseable SARIF

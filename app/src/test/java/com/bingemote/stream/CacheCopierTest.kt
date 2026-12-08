@@ -74,7 +74,7 @@ class CacheCopierTest {
         assertTrue(fin.exists()); assertFalse(tmp.exists())
     }
 
-    /** M1/Tab: a provider that ends its stream EARLY (or long) vs its declared
+    /** M1: a provider that ends its stream EARLY (or long) vs its declared
      *  length must never see its copy committed - validation runs before commit. */
     @Test fun declaredLengthMismatch_neverCommits() {
         val d = dir(); val tmp = File(d, "x.part"); val fin = File(d, "x")
@@ -91,7 +91,7 @@ class CacheCopierTest {
         assertFalse("nothing committed", fin.exists())
     }
 
-    /** R3/Tab: a provider declaring SIZE 0 (or negative) declares nothing -
+    /** R3: a provider declaring SIZE 0 (or negative) declares nothing -
      *  the copy completes on EOF exactly like an unknown length. Regression
      *  guard for the 502-vs-1.3 compatibility break. */
     @Test fun zeroOrNegativeDeclaredLength_treatedAsUnknown() {
@@ -105,7 +105,7 @@ class CacheCopierTest {
         assertTrue("negative declaration: committed as unknown length", fin2.exists())
     }
 
-    /** R3/Tab: a clean EOF BEYOND a stale positive declaration is accepted and
+    /** R3: a clean EOF BEYOND a stale positive declaration is accepted and
      *  reported (never a 502); a SHORT EOF still never commits. */
     @Test fun stalePositiveDeclaredLength_cleanEofBeyondCommitsAndReports() {
         val d = dir(); val tmp = File(d, "x.part"); val fin = File(d, "x")

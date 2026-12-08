@@ -37,7 +37,7 @@ public class VlcRelayTests
         Assert.False(string.IsNullOrEmpty(why));
     }
 
-    // Real VLC 3.0.16 lua http capture shape (2026-12-03): the playing item sits in the
+    // Real VLC 3.0.16 lua http capture shape: the playing item sits in the
     // "Playlist" node's children, flagged current, next to a "Media Library" subtree.
     private const string RealPlaylist = "{\"type\":\"node\",\"ro\":\"rw\",\"id\":\"0\",\"name\":\"\",\"children\":["
         + "{\"type\":\"node\",\"ro\":\"ro\",\"id\":\"1\",\"name\":\"Playlist\",\"children\":["

@@ -435,7 +435,7 @@ class StreamServerAndroidTest {
         }
     }
 
-    /** M1/Tab: the process-wide provider budget rejects new streams immediately
+    /** M1: the process-wide provider budget rejects new streams immediately
      *  when exhausted - no queue, no unbounded parked workers. (Exhaustion is
      *  injected by holding all permits; the end-to-end hold/release wiring is
      *  proven by the deadline tests.) */
@@ -446,7 +446,7 @@ class StreamServerAndroidTest {
         } finally { StreamServer.providerBudget.release(8) }
     }
 
-    /** M1/Tab: the budget gate is process-wide and shared across clients: every
+    /** M1: the budget gate is process-wide and shared across clients: every
      *  concurrent new stream is refused while exhausted. (One loopback peer
      *  stands in for multiple clients; the per-peer accept cap is 4, so three
      *  concurrent requests stay under it and all reach the gate.) */
@@ -461,7 +461,7 @@ class StreamServerAndroidTest {
         } finally { StreamServer.providerBudget.release(8) }
     }
 
-    /** M1/Tab: the budget survives a service restart - a fresh session must not
+    /** M1: the budget survives a service restart - a fresh session must not
      *  pretend old parked providers are gone. */
     @Test fun providerBudgetSurvivesRestart_newSessionRefusesUntilPermitsReturn() {
         assertTrue(StreamServer.providerBudget.tryAcquire(8))
@@ -479,7 +479,7 @@ class StreamServerAndroidTest {
         }
     }
 
-    /** M1/Tab: a provider permit is held for the provider's whole lifetime -
+    /** M1: a provider permit is held for the provider's whole lifetime -
      *  from before the open through the reads until the close completes - and
      *  never freed by request abandonment alone. Pipe fakes prove the
      *  ownership/wiring, not a physically blocked close (declared). */
@@ -509,7 +509,7 @@ class StreamServerAndroidTest {
         }
     }
 
-    /** M1/Tab: commit vs abandonment - complete entry or none, never partial,
+    /** M1: commit vs abandonment - complete entry or none, never partial,
      *  never a leftover temp. Rounds vary the deadline around the copy; the
      *  atomic ownership itself is unit-tested in RequestStateTest. */
     @Test fun abandonVsCacheCommit_completeEntryOrNone() {
@@ -556,7 +556,7 @@ class StreamServerAndroidTest {
         }
     }
 
-    /** M1/Tab: a provider that ends its stream EARLY vs its declared length -
+    /** M1: a provider that ends its stream EARLY vs its declared length -
      *  the truncated copy must never be committed (validation before the
      *  commit gate), never left as a temp, and the answer is a clear error. */
     @Test fun shortProviderCopy_neverCommits() {
@@ -590,7 +590,7 @@ class StreamServerAndroidTest {
         }
     }
 
-    /** R3/Tab: a non-seekable provider that declares SIZE 0 for streamed content
+    /** R3: a non-seekable provider that declares SIZE 0 for streamed content
      *  (common for streamed/generated media) must play as UNKNOWN length: EOF
      *  completes the copy and the entry commits. On bd80f63 this ended in 502 -
      *  a regression vs 1.3, which had no declared-length validation. */
@@ -626,7 +626,7 @@ class StreamServerAndroidTest {
         }
     }
 
-    /** M1/Tab: the stop drain is bounded even with a provider that never
+    /** M1: the stop drain is bounded even with a provider that never
      *  returns - the drain thread itself never runs a close, so it must reach
      *  its end (cache sweep + token release) within the drain budget instead
      *  of parking one drain thread per stopped session. Pipe fakes cannot

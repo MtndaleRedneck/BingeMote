@@ -174,7 +174,7 @@ class StreamServer(private val context: Context, private val wifiAddr: InetAddre
      *  locks. The parked provider thread/FD stays until the provider returns
      *  (declared residual), holding a process-wide provider-budget permit. */
     internal class RequestState(val client: Socket, val peer: String, private val release: (RequestState) -> Unit) {
-        /** Two INDEPENDENT arbitration points (M1/Tab), deliberately not one state
+        /** Two INDEPENDENT arbitration points (M1), deliberately not one state
          *  machine: cache-commit ownership and request cleanup must not wait on
          *  each other. */
         private val released = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -411,7 +411,7 @@ class StreamServer(private val context: Context, private val wifiAddr: InetAddre
         /** How long a successful handoff keeps the service alive while waiting for the player's first fetch. */
         const val AWAITING_FIRST_FETCH_MS = 30_000L
         private val activeTokens = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
-        /** M1/Tab: PROCESS-WIDE concurrent-provider budget, shared across
+        /** M1: PROCESS-WIDE concurrent-provider budget, shared across
          *  sessions: a parked provider thread/FD survives its own session (it
          *  stays until the provider returns), so the accounting must too - a
          *  fresh session must not pretend old parked providers are gone. One
@@ -599,13 +599,13 @@ class StreamServer(private val context: Context, private val wifiAddr: InetAddre
                                     tmp = tmp, final = cached,
                                     freeSpace = { context.cacheDir.usableSpace },
                                     maxBytes = MAX_CACHE_COPY_BYTES, minFree = MIN_FREE_BYTES, cancelled = { !running || !req.isActive },
-                                    // Fully-read AND validated before the commit CAS (M1/Tab).
+                                    // Fully-read AND validated before the commit CAS (M1).
                                     expectedBytes = { expectedBytes },
-                                    // R3/Tab: clean EOF beyond a stale positive declaration is accepted;
+                                    // R3: clean EOF beyond a stale positive declaration is accepted;
                                     // log a FIXED message - no URI, name or byte counts (a size can
                                     // fingerprint content).
                                     onStaleDeclared = { _, _ -> android.util.Log.w("StreamServer", "provider streamed past its declared length; accepted clean EOF") },
-                                    // Atomic commit-vs-abandon ownership (M1/Tab):
+                                    // Atomic commit-vs-abandon ownership (M1):
                                     // the rename runs only while still ACTIVE.
                                     commit = { t, f -> req.withCommit { t.renameTo(f) } ?: false },
                                 )

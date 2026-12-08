@@ -96,10 +96,10 @@ class VlcTest {
     }
 
 
-    /** Real captures, VLC 3.0.16 lua http, phone-relay playback (2026-12-03): status.json meta
+    /** Real captures, VLC 3.0.16 lua http, phone-relay playback: status.json meta
      *  carries NO url field (filename/ENCODER/DURATION only) and the playlist endpoint carries
      *  the true MRL. The fixtures this replaces assumed meta.url held the MRL, which let the
-     *  subtitle-wipe and remembered-title regressions through review on synthetic data. */
+     *  subtitle-wipe and remembered-title regressions locked in on synthetic data. */
     private val realRelayStatusEarly = """
         {"state":"playing","time":0,"length":0,"volume":256,"currentplid":3,"information":{"category":{"meta":{"filename":"e53571cf7f9010937ac2dfdaf2c006a7-notag","ENCODER":"Lavf62.12.103","DURATION":"00:00:30.023000000"}}}}
         """.trimIndent()

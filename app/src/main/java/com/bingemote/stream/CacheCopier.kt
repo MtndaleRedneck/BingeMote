@@ -36,7 +36,7 @@ internal object CacheCopier {
         cancelled: () -> Boolean = { false },
         expectedBytes: () -> Long? = { null },
         commit: (File, File) -> Boolean = { t, f -> t.renameTo(f) },
-        // R3/Tab: invoked (declared, actual) when a clean EOF runs BEYOND a stale
+        // R3: invoked (declared, actual) when a clean EOF runs BEYOND a stale
         // positive declaration; the copy is accepted. Sizes only - the caller
         // decides what is safe to log.
         onStaleDeclared: (Long, Long) -> Unit = { _, _ -> },
@@ -62,7 +62,7 @@ internal object CacheCopier {
                 }
             }
             if (cancelled()) throw java.io.InterruptedIOException("copy stopped")
-            // R3/Tab: zero/negative declarations are not known lengths - EOF only.
+            // R3: zero/negative declarations are not known lengths - EOF only.
             val expected = expectedBytes()?.takeIf { it > 0 }
             // EOF SHORT of a positive declaration: clear provider error, never commit.
             if (expected != null && total < expected) throw SizeMismatch(expected, total)

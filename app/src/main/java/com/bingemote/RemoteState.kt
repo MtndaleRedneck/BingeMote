@@ -501,7 +501,7 @@ class RemoteState(
         // First press while the PC's screen is dark only wakes it - the tap itself does
         // nothing. VLC-direct commands are gated here; helper-routed
         // ones are also swallowed PC-side, so one tap never half-lands. When the screen
-        // state can't be learned, the tap is wake-only too (fail-safe, settled with Tab).
+        // state can't be learned, the tap is wake-only too (fail-safe).
         // ONE capture owns the whole command: the gate and the command target the SAME
         // pairing, and a re-pair between gate and send drops the command like an expired
         // tap instead of redirecting it onto the new pairing. A null sequence (poisoned

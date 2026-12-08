@@ -33,7 +33,7 @@ jobs:
           $p = [System.Security.Principal.WindowsPrincipal]$id
           "runner user: $($id.Name)"
           "admin: $($p.IsInRole([System.Security.Principal.WindowsBuiltInRole]::Administrator))"
-          # T-W1's read-only parse + T-W2/T-W4/T-W5/T-W6 make no elevation claim.
+          # The read-only parse job and the remaining runtime jobs make no elevation claim.
           # Any future step claiming UNELEVATED must prove it here, not assert it.
 
       - name: Build tests
@@ -47,7 +47,7 @@ jobs:
           dotnet test helper/BingeMoteHelper.Tests/BingeMoteHelper.Tests.csproj -c Release --no-build --filter 'FullyQualifiedName!~RealVlc&FullyQualifiedName!~WinRuntime' --logger "trx;LogFileName=unit.trx" --results-directory results
           if ($LASTEXITCODE -ne 0) { throw "unit tests failed rc=$LASTEXITCODE" }
 
-      - name: Windows lifecycle/runtime tests T-W1..W6 (hosted-only guard inside the test class; fail-loud with TRX counts)
+      - name: Windows lifecycle/runtime tests (hosted-only guard inside the test class; fail-loud with TRX counts)
         if: always() && !cancelled() && steps.build.outcome == 'success'
         shell: pwsh
         run: |
@@ -122,9 +122,9 @@ jobs:
           $global:LASTEXITCODE = 0
           exit 0
 
-# Proof boundaries: T-W1/T-W2 prove parse/detection vs real Windows output; T-W3 proves
-# pinned-HTTPS loopback plumbing on an isolated test identity; T-W4 real File.Replace
-# ACL/metadata semantics; T-W5/W6 deferred vlcrc write vs a real process. NONE proves phone
+# Proof boundaries: parse/detection vs real Windows output; pinned-HTTPS loopback
+# plumbing on an isolated test identity; real File.Replace ACL/metadata semantics;
+# deferred vlcrc write vs a real process. NONE proves phone
 # reachability on a genuine Public-profile LAN - that stays a device-verified gate.
 # Freshness is enforced, not assumed: WinRuntimeTlsTests refuses (fail-loud) unless
 # GITHUB_ACTIONS=true and no pre-existing product TLS marker/journal/8488 binding exists.
