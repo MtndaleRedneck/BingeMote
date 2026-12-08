@@ -1,3 +1,7 @@
+## v1.25.3 - (date stamped at publish)
+
+The PC / Phone switch at the top of Movies now shows a solid color on the side that is off, and gives a small vibration when you flip it.
+
 ## v1.25.2 - (date stamped at publish)
 
 Dialogs, text fields, error text and tiles now match the shared design: rounded dialogs with an accent Update button, rounded text fields, a softer red for error text, and raised tiles.
