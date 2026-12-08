@@ -3,6 +3,7 @@ package com.bingemote
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.verticalScroll
@@ -84,18 +85,14 @@ fun FeedbackScreen(scrollState: ScrollState, onBack: () -> Unit) {
     val c = remember { Feedback.context(ctx) }
     fun open(url: String) = ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
     Column(Modifier.fillMaxSize().background(Bg).verticalScroll(scrollState).padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            HeaderIconButton(onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextC) }
-            Spacer(Modifier.width(12.dp))
-            Text("Feedback", color = TextC, fontSize = 20.sp, fontWeight = FontWeight.Bold)
-        }
-        Spacer(Modifier.height(18.dp))
+        ScreenHeader(title = "Feedback", edge = 0.dp, onBack = onBack)
         BackHandler { onBack() }
 
         SettingsSection("") {
             Text("Tell us what is on your mind: a bug, an idea, or general feedback. Reports may become public issues on GitHub, so leave out personal details.", color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
             Spacer(Modifier.height(10.dp))
             OutlinedTextField(
+                shape = RoundedCornerShape(14.dp),
                 text, { text = it.take(MAX_TEXT) },
                 label = { Text("Your message") },
                 minLines = 4,

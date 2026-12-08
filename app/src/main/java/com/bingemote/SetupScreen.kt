@@ -371,6 +371,7 @@ fun SetupScreen(
                     Text("Or type the PC's address:", color = Muted, fontSize = 13.sp)
                     Spacer(Modifier.height(6.dp))
                     OutlinedTextField(
+                        shape = RoundedCornerShape(14.dp),
                         value = manualHost,
                         onValueChange = { manualHost = it; chosen = null; code = ""; justPaired = false; continueVlc = false; discoveryMessage = null; say("", false) },
                         modifier = Modifier.fillMaxWidth(),
@@ -411,6 +412,7 @@ fun SetupScreen(
                     Text("Enter the code BingeMote is showing on your PC. No code on screen? Open BingeMote from the icon by the clock, type a name under Pair new phone, and tap Pair.", color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
                     Spacer(Modifier.height(10.dp))
                     OutlinedTextField(
+                        shape = RoundedCornerShape(14.dp),
                         value = code,
                         onValueChange = {
                             code = it.filter(Char::isDigit).take(6)

@@ -202,7 +202,7 @@ fun FolderPickerScreen(remote: RemoteState, listState: LazyListState, onPick: (S
             }
             saveError?.let {
                 Spacer(Modifier.height(8.dp))
-                Text(it, color = ErrorRed, fontSize = 13.sp, lineHeight = 18.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                Text(it, color = ErrorText, fontSize = 13.sp, lineHeight = 18.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
             }
             TextButton(onClick = onCancel) { Text("Cancel", color = Muted) }
         }

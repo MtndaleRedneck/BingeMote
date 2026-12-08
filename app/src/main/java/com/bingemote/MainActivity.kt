@@ -17,6 +17,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
@@ -343,7 +344,8 @@ fun UpdateHost(store: Store) {
         when (u) {
             is UpdateUi.Offer -> AlertDialog(
                 onDismissRequest = { updateUi = null },
-                containerColor = Card2,
+                containerColor = Card,
+                shape = RoundedCornerShape(20.dp),
                 title = { Text("BingeMote ${u.info.versionName} is available", color = TextC) },
                 text = {
                     Column {
@@ -365,18 +367,19 @@ fun UpdateHost(store: Store) {
                         }
                     }
                 },
-                confirmButton = { TextButton({ startUpdate(u.info) }) { Text("Update", color = AccentText, fontWeight = FontWeight.Bold) } },
+                confirmButton = { DialogConfirm("Update") { startUpdate(u.info) } },
                 // Skip sits with the other choices instead of floating, indented, inside the notes.
                 dismissButton = {
                     Row {
-                        TextButton({ store.skippedUpdate = u.info.versionName; updateUi = null }) { Text("Skip this version", color = Muted) }
-                        TextButton({ updateUi = null }) { Text("Later", color = Muted) }
+                        DialogDismiss("Skip this version") { store.skippedUpdate = u.info.versionName; updateUi = null }
+                        DialogDismiss("Later") { updateUi = null }
                     }
                 },
             )
             is UpdateUi.Downloading -> AlertDialog(
                 onDismissRequest = {},
-                containerColor = Card2,
+                containerColor = Card,
+                shape = RoundedCornerShape(20.dp),
                 title = { Text("Downloading ${u.info.versionName}", color = TextC) },
                 text = {
                     Column {
@@ -390,14 +393,15 @@ fun UpdateHost(store: Store) {
                         Text("${(u.progress * 100).toInt()}%", color = Muted)
                     }
                 },
-                confirmButton = { TextButton({ updateJob?.cancel() }) { Text("Cancel", color = Muted) } },
+                confirmButton = { DialogDismiss("Cancel") { updateJob?.cancel() } },
             )
             is UpdateUi.Failed -> AlertDialog(
                 onDismissRequest = { updateUi = null },
-                containerColor = Card2,
+                containerColor = Card,
+                shape = RoundedCornerShape(20.dp),
                 title = { Text("Update not installed", color = TextC) },
                 text = { Text(u.message, color = Muted) },
-                confirmButton = { TextButton({ updateUi = null }) { Text("OK", color = AccentText) } },
+                confirmButton = { DialogConfirm("OK") { updateUi = null } },
             )
         }
     }
