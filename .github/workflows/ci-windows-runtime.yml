@@ -67,11 +67,11 @@ jobs:
           }
           if ([int]$wt.total -ne 5) { $fail += "WinRuntime leg must run exactly the 5 authored facts" }
           $names = @($w.TestRun.Results.UnitTestResult | ForEach-Object { ($_.testName -split '\.')[-1] })
-          $expected = @('TW1_UrlAclParsingAgainstRealNetshOutput',
-                        'TW2_DefaultRouteProfileIsRealAndClassified',
-                        'TW3_RealLoopbackPinnedHttpsRoundTrip',
+          $expected = @('UrlAclParsingAgainstRealNetshOutput',
+                        'DefaultRouteProfileIsRealAndClassified',
+                        'RealLoopbackPinnedHttpsRoundTrip',
                         'VlcrcRewritePreservesAclAndCreationTime',
-                        'TW56_DeferredWriteWaitsForRealVlcProcessThenCompletes')
+                        'DeferredWriteWaitsForRealVlcProcessThenCompletes')
           foreach ($e in $expected) { if ($names -notcontains $e) { $fail += "missing fact: $e" } }
           foreach ($r in $w.TestRun.Results.UnitTestResult) { if ($r.outcome -ne 'Passed') { $fail += "non-passed fact: $($r.testName) = $($r.outcome)" } }
           if ($fail.Count -gt 0) { throw ($fail -join ' | ') }

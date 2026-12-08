@@ -47,7 +47,7 @@ public sealed class WinRuntimeTests : IDisposable
 
     // ACL classification helpers against REAL netsh output on Windows (read-only).
     [Fact]
-    public void TW1_UrlAclParsingAgainstRealNetshOutput()
+    public void UrlAclParsingAgainstRealNetshOutput()
     {
         var raw = Run("netsh", "http", "show", "urlacl");
         // Parse-free invariants: the classifier must never throw on real rows, and
@@ -110,7 +110,7 @@ public sealed class WinRuntimeTests : IDisposable
     // Deferred vlcrc write vs a REAL running "vlc" process (renamed ping.exe),
     // then completion after the process exits. No VlcRunningForTests hook involved.
     [Fact]
-    public void TW56_DeferredWriteWaitsForRealVlcProcessThenCompletes()
+    public void DeferredWriteWaitsForRealVlcProcessThenCompletes()
     {
         VlcSetup.WriteVlcrc("on-disk-a");
         Assert.True(VlcSetup.StagePending("fresh-b"));
@@ -296,7 +296,7 @@ public sealed class WinRuntimeTlsTests : IDisposable
     // TLS + HTTP path with the expected identity. Proves listener/TLS plumbing on Windows;
     // it does not prove phone reachability on a genuine Public-profile LAN.
     [Fact]
-    public async System.Threading.Tasks.Task TW3_RealLoopbackPinnedHttpsRoundTrip()
+    public async System.Threading.Tasks.Task RealLoopbackPinnedHttpsRoundTrip()
     {
         Assert.Equal(0, TlsSetup.Run(TestPort, explicitSetup: true));
         Assert.True(HelperTls.RuntimeReady(TestPort, out var why), why);
