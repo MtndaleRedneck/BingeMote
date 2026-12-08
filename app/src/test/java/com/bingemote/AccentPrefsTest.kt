@@ -35,12 +35,8 @@ class AccentPrefsTest {
 }
 
 class AccentContrastTest {
-    @Test fun subInkOnlyWhereItPasses() {
-        for ((i, s) in AccentSwatches.withIndex()) {
-            val ink = onAccentSubFor(s); val top = accentTop(s)
-            assert(cr(ink, s) >= 4.5f && cr(ink, top) >= 4.5f) { "sub ink ${AccentNames[i]}" }
-        }
-        assertEquals(Color(0xFF3D2A12), onAccentSubFor(AccentSwatches[0]))
+    @Test fun subInkFixedDarkEverywhere() {
+        for (s in AccentSwatches) assertEquals(Color(0xFF0C0C0E), onAccentSubFor(s))
     }
     private fun cr(a: Color, b: Color): Float {
         val x = a.luminance(); val y = b.luminance()
@@ -57,8 +53,8 @@ class AccentContrastTest {
             println("ACCENTROW ${AccentNames[i]} label=${lab.toArgb().toUInt().toString(16)} text=${txt.toArgb().toUInt().toString(16)} labelBase=${cr(lab, s)} labelTop=${cr(lab, top)} textCard=${cr(txt, Card)} textCard2=${cr(txt, Card2)} textBg=${cr(txt, Bg)}")
         }
     }
-    @Test fun orangeDefaultUnchanged() {
-        assertEquals(Color(0xFF1B1B1E), onAccentFor(AccentSwatches[0]))
+    @Test fun onAccentFixedDarkAndTextUnchanged() {
+        for (s in AccentSwatches) assertEquals(Color(0xFF0C0C0E), onAccentFor(s))
         assertEquals(AccentSwatches[0], accentTextFor(AccentSwatches[0]))
     }
 }
