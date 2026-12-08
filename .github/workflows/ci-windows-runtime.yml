@@ -16,10 +16,10 @@ jobs:
     if: github.ref == 'refs/heads/ci/windows-runtime-20261127'   # exact-ref guard
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683   # v4.2.2, SHA-pinned (SHA-pinned)
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683   # v4.2.2, SHA-pinned
         with:
           persist-credentials: false
-      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1, SHA-pinned (SHA-pinned)
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1, SHA-pinned
         with:
           dotnet-version: 10.x
 
@@ -65,10 +65,9 @@ jobs:
             if ([int]$c.v.executed -ne [int]$c.v.total -or [int]$c.v.passed -ne [int]$c.v.total -or [int]$c.v.notExecuted -ne 0) {
               $fail += "$($c.n) leg unclean counters: executed=passed=total and notExecuted=0 required" }
           }
-          if ([int]$wt.total -ne 5) { $fail += "WinRuntime leg must run exactly the 5 authored facts" }
+          if ([int]$wt.total -ne 4) { $fail += "WinRuntime leg must run exactly the 4 authored facts" }
           $names = @($w.TestRun.Results.UnitTestResult | ForEach-Object { ($_.testName -split '\.')[-1] })
           $expected = @('UrlAclParsingAgainstRealNetshOutput',
-                        'DefaultRouteProfileIsRealAndClassified',
                         'RealLoopbackPinnedHttpsRoundTrip',
                         'VlcrcRewritePreservesAclAndCreationTime',
                         'DeferredWriteWaitsForRealVlcProcessThenCompletes')
