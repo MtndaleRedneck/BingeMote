@@ -226,7 +226,7 @@ fun HeaderIconButton(onClick: () -> Unit, hapticsOn: Boolean? = null, startPad: 
     val view = LocalView.current
     val haptics = hapticsOn ?: Store(LocalContext.current).haptics
     // Sinks on press like every other button (the settings gear read as inert without it).
-    // Tab: the dark tile must stay visible while held, so only the icon dims (~15%
+    // The dark tile must stay visible while held, so only the icon dims (~15%
     // toward the tile); the tile itself keeps its released color and just scales.
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()

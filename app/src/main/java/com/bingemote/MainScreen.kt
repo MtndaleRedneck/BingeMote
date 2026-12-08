@@ -78,7 +78,7 @@ fun MainScreen(
                 },
             )
 
-            // the layout, measured not estimated (Tab's ruling):
+            // the layout, measured not estimated:
             // a probe pass measures the true content height, then the main pass
             // places the rows with the REAL leftover split into equal gaps. No
             // fitted constants: equality holds on any profile, font or nav mode,
@@ -339,7 +339,7 @@ private fun SeekBlock(remote: RemoteState, marginDp: Float, drag: SeekDrag) {
         }
     }
 
-    // Tab's call (and the right one): kill the invisible font padding in the
+    // Kill the invisible font padding in the
     // source instead of draw offsets, so the seek block's visible edges are its
     // glyphs and the five row gaps measure equal.
     val tight = TextStyle(

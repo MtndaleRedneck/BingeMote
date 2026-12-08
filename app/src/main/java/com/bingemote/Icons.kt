@@ -328,7 +328,7 @@ fun SkipIcon(forward: Boolean, label: String, pressed: Boolean, tint: Color, siz
         }) {
             val w = this.size.width
             val inset = w * 0.10f
-            // Skip/replay arrow (Tab's v2 drop-in file): plain
+            // Skip/replay arrow: plain
             // butt-ended ring (no tail dot), stroke 28/118 of the radius, arrowhead
             // turned 7.8 deg inward from the tangent.
             drawArc(
