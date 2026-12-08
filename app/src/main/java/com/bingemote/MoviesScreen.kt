@@ -21,6 +21,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import com.bingemote.stream.PhoneMovies
 import com.bingemote.stream.StreamCoordinator
 import com.bingemote.stream.StreamService
@@ -648,6 +649,7 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
     }
 
     // Inside a folder, Back goes up one level first (never above the assigned folder).
+    val view = LocalView.current
     val insidePhoneFolder = origin == Origin.PHONE && phoneStack.isNotEmpty()
     BackHandler(enabled = insidePhoneFolder) {
         phoneStack.removeAt(phoneStack.size - 1)
@@ -680,8 +682,8 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
                     Modifier
                         .weight(1f)
                         .clip(RoundedCornerShape(16.dp))
-                        .background(if (sel) OrangeGradient else TileGradient)
-                        .clickable { switchOrigin(o) }
+                        .background(if (sel) OrangeGradient else androidx.compose.ui.graphics.Brush.linearGradient(listOf(Card, Card)))
+                        .clickable { tapHaptic(view, remote.store.haptics); switchOrigin(o) }
                         .padding(vertical = 10.dp),
                     contentAlignment = Alignment.Center,
                 ) {
