@@ -37,6 +37,11 @@ internal class DarkDialog : Form
         try { DwmSetWindowAttribute(Handle, 20, ref dark, sizeof(int)); }
         catch (DllNotFoundException) { }
         catch (EntryPointNotFoundException) { }
+        // Round the window itself (Windows 11 DWMWCP_ROUND), like the main window.
+        var round = 2;
+        try { DwmSetWindowAttribute(Handle, 33, ref round, sizeof(int)); }
+        catch (DllNotFoundException) { }
+        catch (EntryPointNotFoundException) { }
     }
 
     [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
@@ -107,41 +112,75 @@ internal static class DialogLook
     }
 }
 
-/// <summary>A small themed box whose confirm button says what it does (MessageBox can't relabel).</summary>
-internal static class ConfirmDialog
+/// <summary>Builds the small pop-ups in the main window's own look: the same dark
+/// background and 24 px margin, the message on a rounded card (8 px, like the window's cards),
+/// 4 px rounded buttons, and a width narrower than the main window (360 vs 440+).</summary>
+internal static class PopupLook
 {
-    public static bool Ask(IWin32Window owner, string text, string confirmLabel)
+    internal const int ClientWidth = 360;
+
+    internal static DarkDialog Build(string text, out HelperWindow.ReadableButton[] buttons, string[] labels, int[] minWidths, bool ownerless = false)
     {
         var dark = HelperWindow.IsDarkMode();
         var bg = dark ? HelperWindow.DarkBg : HelperWindow.LightBg;
         var card = dark ? HelperWindow.DarkCard : HelperWindow.LightCard;
         var fg = dark ? HelperWindow.DarkText : HelperWindow.LightText;
-        var muted = dark ? HelperWindow.DarkMuted : HelperWindow.LightMuted;
-        var answer = false;
-        using var dlg = new DarkDialog
+        var border = dark ? HelperWindow.DarkBorder : HelperWindow.LightBorder;
+        var dlg = new DarkDialog
         {
             AutoScaleMode = AutoScaleMode.None, // sized in device pixels below (measured text is already at the screen scale)
             Text = "BingeMote",
             FormBorderStyle = FormBorderStyle.FixedSingle,
             MaximizeBox = false, MinimizeBox = false,
-            StartPosition = FormStartPosition.CenterParent,
+            StartPosition = ownerless ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent,
+            TopMost = ownerless, // no window of ours to sit on: still come to the front (an older copy may be behind other windows)
             BackColor = bg, ForeColor = fg,
         };
         var s = dlg.DeviceDpi / 96f;
-        var clientW = DialogLook.Px(400, s);
-        var edge = DialogLook.Px(12, s); // buttons sit 12 px from the right and bottom edges
-        var m = DialogLook.Px(DialogLook.Margin, s);
-        var body = DialogLook.Text(text, new Font("Segoe UI", 9.5f), fg, m, m, clientW - 2 * m);
+        var clientW = DialogLook.Px(ClientWidth, s);
+        var m = DialogLook.Px(24, s);          // same outer margin as the main window
+        var pad = DialogLook.Px(16, s);        // inner padding of a card
+        var cardW = clientW - 2 * m;
+        var label = DialogLook.Text(text, new Font("Segoe UI", 9.5f), fg, pad, pad, cardW - 2 * pad);
+        label.BackColor = card;
+        label.AccessibleName = text;
+        var panel = new HelperWindow.RoundedPanel
+        {
+            Left = m, Top = m, Width = cardW, Height = label.Bottom + pad,
+            Radius = DialogLook.Px(8, s), BackColor = card, BorderColor = border,
+        };
+        panel.Controls.Add(label);
         var btnFont = new Font("Segoe UI", 8.5f);
-        var yes = DialogLook.StdButton(confirmLabel, btnFont, DialogLook.Px(110, s), DialogLook.Px(30, s), card, fg, muted, s);
+        buttons = new HelperWindow.ReadableButton[labels.Length];
+        for (var i = 0; i < labels.Length; i++)
+        {
+            var b = DialogLook.Button(labels[i], btnFont, DialogLook.Px(minWidths[i], s), DialogLook.Px(32, s), card, fg, border, s);
+            b.Radius = DialogLook.Px(4, s);
+            b.UseMnemonic = false;
+            buttons[i] = b;
+        }
+        var rowTop = panel.Bottom + DialogLook.Px(14, s);
+        DialogLook.RowRight(s, clientW - m, rowTop, buttons);
+        dlg.ClientSize = new Size(clientW, buttons[0].Bottom + m);
+        dlg.Controls.Add(panel);
+        foreach (var b in buttons) dlg.Controls.Add(b);
+        return dlg;
+    }
+}
+
+/// <summary>A small themed box whose confirm button says what it does (MessageBox can't relabel).</summary>
+internal static class ConfirmDialog
+{
+    public static bool Ask(IWin32Window owner, string text, string confirmLabel)
+    {
+        var answer = false;
+        using var dlg = PopupLook.Build(text, out var btns, new[] { confirmLabel, "Cancel" }, new[] { 110, 90 });
+        var yes = btns[0];
+        var no = btns[1];
+        // Every confirm here is a removal: raised dark button with the light-red label from the design spec.
+        yes.ForeColor = Color.FromArgb(255, 138, 142);
         yes.DialogResult = DialogResult.OK;
-        var no = DialogLook.StdButton("Cancel", btnFont, DialogLook.Px(90, s), DialogLook.Px(30, s), card, fg, muted, s);
         no.DialogResult = DialogResult.Cancel;
-        DialogLook.RowRight(s, clientW - edge, body.Bottom + DialogLook.Px(12, s), yes, no);
-        dlg.ClientSize = new Size(clientW, yes.Bottom + edge);
-        dlg.Controls.Add(body);
-        dlg.Controls.Add(yes);
-        dlg.Controls.Add(no);
         yes.TabIndex = 1;
         no.TabIndex = 0;
         dlg.ActiveControl = no;
@@ -162,37 +201,14 @@ internal static class SetupDialog
 {
     public static bool Ask(IWin32Window? owner)
     {
-        var dark = HelperWindow.IsDarkMode();
-        var bg = dark ? HelperWindow.DarkBg : HelperWindow.LightBg;
-        var card = dark ? HelperWindow.DarkCard : HelperWindow.LightCard;
-        var fg = dark ? HelperWindow.DarkText : HelperWindow.LightText;
-        var muted = dark ? HelperWindow.DarkMuted : HelperWindow.LightMuted;
-        using var dlg = new DarkDialog
-        {
-            AutoScaleMode = AutoScaleMode.None, // sized in device pixels below (measured text is already at the screen scale)
-            Text = "BingeMote",
-            FormBorderStyle = FormBorderStyle.FixedSingle,
-            MaximizeBox = false, MinimizeBox = false,
-            StartPosition = owner != null ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen,
-            BackColor = bg, ForeColor = fg,
-        };
-        var s = dlg.DeviceDpi / 96f;
-        var clientW = DialogLook.Px(400, s);
-        var edge = DialogLook.Px(12, s); // buttons sit 12 px from the right and bottom edges
-        var m = DialogLook.Px(DialogLook.Margin, s);
-        var body = DialogLook.Text(
+        using var dlg = PopupLook.Build(
             "Windows will ask for permission once. Click Yes so your phone can find this PC.",
-            new Font("Segoe UI", 9.5f), fg, m, m, clientW - 2 * m);
-        var btnFont = new Font("Segoe UI", 8.5f);
-        var go = DialogLook.StdButton("Continue", btnFont, DialogLook.Px(110, s), DialogLook.Px(30, s), card, fg, muted, s);
+            out var btns, new[] { "Continue", "Cancel" }, new[] { 110, 90 }, ownerless: owner == null);
+        var go = btns[0];
+        var cancel = btns[1];
+        HelperWindow.StylePrimary(go);
         go.DialogResult = DialogResult.OK;
-        var cancel = DialogLook.StdButton("Cancel", btnFont, DialogLook.Px(90, s), DialogLook.Px(30, s), card, fg, muted, s);
         cancel.DialogResult = DialogResult.Cancel;
-        DialogLook.RowRight(s, clientW - edge, body.Bottom + DialogLook.Px(12, s), go, cancel);
-        dlg.ClientSize = new Size(clientW, go.Bottom + edge);
-        dlg.Controls.Add(body);
-        dlg.Controls.Add(go);
-        dlg.Controls.Add(cancel);
         go.TabIndex = 0;
         cancel.TabIndex = 1;
         dlg.ActiveControl = go;
@@ -208,34 +224,11 @@ internal static class NoteDialog
 {
     public static void Show(IWin32Window? owner, string text)
     {
-        var dark = HelperWindow.IsDarkMode();
-        var bg = dark ? HelperWindow.DarkBg : HelperWindow.LightBg;
-        var card = dark ? HelperWindow.DarkCard : HelperWindow.LightCard;
-        var fg = dark ? HelperWindow.DarkText : HelperWindow.LightText;
-        var muted = dark ? HelperWindow.DarkMuted : HelperWindow.LightMuted;
-        using var dlg = new DarkDialog
-        {
-            AutoScaleMode = AutoScaleMode.None, // sized in device pixels below (measured text is already at the screen scale)
-            Text = "BingeMote",
-            FormBorderStyle = FormBorderStyle.FixedSingle,
-            MaximizeBox = false, MinimizeBox = false,
-            StartPosition = owner != null ? FormStartPosition.CenterParent : FormStartPosition.CenterScreen,
-            TopMost = owner == null, // no window of ours to sit on: still come to the front (an older copy may be behind other windows)
-            BackColor = bg, ForeColor = fg,
-        };
-        var s = dlg.DeviceDpi / 96f;
-        var clientW = DialogLook.Px(400, s);
-        var edge = DialogLook.Px(12, s); // buttons sit 12 px from the right and bottom edges
-        var m = DialogLook.Px(DialogLook.Margin, s);
-        var body = DialogLook.Text(text, new Font("Segoe UI", 9.5f), fg, m, m, clientW - 2 * m);
-        var ok = DialogLook.StdButton("OK", new Font("Segoe UI", 8.5f), DialogLook.Px(90, s), DialogLook.Px(30, s), card, fg, muted, s);
+        using var dlg = PopupLook.Build(text, out var btns, new[] { "OK" }, new[] { 90 }, ownerless: owner == null);
+        var ok = btns[0];
+        HelperWindow.StylePrimary(ok);
         ok.DialogResult = DialogResult.OK;
-        body.AccessibleName = text;
         ok.AccessibleName = "OK";
-        DialogLook.RowRight(s, clientW - edge, body.Bottom + DialogLook.Px(12, s), ok);
-        dlg.ClientSize = new Size(clientW, ok.Bottom + edge);
-        dlg.Controls.Add(body);
-        dlg.Controls.Add(ok);
         dlg.AcceptButton = ok;
         dlg.CancelButton = ok;
         dlg.ShowDialog(owner);
