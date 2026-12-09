@@ -509,7 +509,7 @@ jobs:
             # The in-flight version's heading may carry the literal placeholder
             # "(date stamped at publish)"; stamp it with the publish date here so the
             # live page never shows the placeholder (Android v1.19.0 / PC v1.11.0 did).
-            sed -i "s/(date stamped at publish)/$(date -u +'%B %-d, %Y')/" /tmp/notes.md
+            sed -i "s/(date stamped at publish)/$(TZ=America/New_York date +'%B %-d, %Y')/" /tmp/notes.md
             gh release create "android-v$V" "artifacts/BingeMote-Android-$V.apk" --target "$(git rev-parse HEAD)" --title "BingeMote Android v$V" --notes-file /tmp/notes.md
           else
             V=$(grep -oP '<Version>\K[^<]+' helper/BingeMoteHelper/BingeMoteHelper.csproj | sed 's/\.0$//')
@@ -519,6 +519,6 @@ jobs:
             # The in-flight version's heading may carry the literal placeholder
             # "(date stamped at publish)"; stamp it with the publish date here so the
             # live page never shows the placeholder (Android v1.19.0 / PC v1.11.0 did).
-            sed -i "s/(date stamped at publish)/$(date -u +'%B %-d, %Y')/" /tmp/notes.md
+            sed -i "s/(date stamped at publish)/$(TZ=America/New_York date +'%B %-d, %Y')/" /tmp/notes.md
             gh release create "pc-v$V" "artifacts/BingeMote-PC-$V.exe" --target "$(git rev-parse HEAD)" --title "BingeMote PC v$V" --notes-file /tmp/notes.md --latest=false
           fi

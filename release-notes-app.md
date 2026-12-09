@@ -1,3 +1,7 @@
+## v1.25.4 - (date stamped at publish)
+
+Skip this version is gone from the update pop-up, so every new version is shown. Release dates now use New York time.
+
 ## v1.25.3 - (date stamped at publish)
 
 The PC / Phone switch at the top of Movies now shows a solid color on the side that is off, and gives a small vibration when you flip it.
