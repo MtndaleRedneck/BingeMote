@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [tmp/pc-1712, tmp/pairing-refresh, tmp-bm-1254]
+    branches: [tmp/pc-1712, tmp/pairing-refresh]
   workflow_dispatch:
     inputs:
       publish:
