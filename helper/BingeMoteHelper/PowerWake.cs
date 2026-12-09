@@ -111,7 +111,7 @@ internal static class PowerWake
         return true;
     }
 
-    // Presses the wake swallowed, per owner (the phone's pairing token, the same on the live connection and on HTTP)
+    // Presses the wake swallowed, per phone (the phone's pairing token, the same on the live connection and on HTTP)
     // and button. Only these are matched: the release that belongs to a swallowed press is consumed too, so the wake
     // tap never reaches the PC as a lone button-up (a lone right-up opens a context menu). Nothing else is tracked.
     private static readonly Dictionary<string, HashSet<string>> SwallowedDowns = new();
