@@ -67,7 +67,7 @@ fun MainScreen(
     Box(Modifier.fillMaxSize().background(Bg)) {
         Column(Modifier.fillMaxSize()) {
             TopBar(
-                pill = { StatusPill(connected = remote.pcReachable) },
+                pill = { StatusPill(paired = remote.store.helperPairing() is PairedCredential.State.Secure, connected = remote.pcReachable) },
                 settings = {
                     HeaderIconButton(onSettings, remote.store.haptics, startPad = 6.dp) {
                         androidx.compose.material3.Icon(
@@ -248,7 +248,7 @@ private fun HomeContent(
 
 /** The connection state, top right: a quiet dot + word. An indicator only - not tappable. */
 @Composable
-internal fun StatusPill(connected: Boolean, modifier: Modifier = Modifier) {
+internal fun StatusPill(paired: Boolean, connected: Boolean, modifier: Modifier = Modifier) {
     Row(
         modifier
             .clip(RoundedCornerShape(24.dp))
@@ -260,11 +260,11 @@ internal fun StatusPill(connected: Boolean, modifier: Modifier = Modifier) {
             Modifier
                 .size(9.dp)
                 .clip(CircleShape)
-                .background(if (connected) OkGreen else ErrorRed),
+                .background(if (!paired) Dimmed else if (connected) OkGreen else ErrorRed),
         )
         Spacer(Modifier.width(8.dp))
         Text(
-            if (connected) "Connected" else "Disconnected",
+            if (!paired) "Not paired" else if (connected) "Connected" else "Disconnected",
             color = TextC, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
             maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
