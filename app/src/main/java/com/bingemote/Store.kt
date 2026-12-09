@@ -148,11 +148,6 @@ class Store internal constructor(
         get() = prefs.getBoolean("setupDone", false)
         set(v) = prefs.edit().putBoolean("setupDone", v).apply()
 
-    /** A version the user chose to skip; not offered again. */
-    var skippedUpdate: String?
-        get() = prefs.getString("skipped_update", null)
-        set(v) = prefs.edit().putString("skipped_update", v).apply()
-
     var vlcPassword: String
         get() = secretBox.read("vlcPassword")
         set(v) = synchronized(pairingLock) { try { secretBox.write("vlcPassword", v) } finally { bumpPairingGenerationLocked() } }

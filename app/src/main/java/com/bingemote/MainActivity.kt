@@ -335,12 +335,10 @@ fun UpdateHost(store: Store) {
     LaunchedEffect(Unit) {
         val current = BuildConfig.VERSION_NAME
         val info = withContext(Dispatchers.IO) { Updater.check(current) } ?: return@LaunchedEffect
-        if (info.versionName == store.skippedUpdate) return@LaunchedEffect
         updateUi = UpdateUi.Offer(info)
     }
 
-    // The Settings "Check for updates" button drops its find here; a manual ask always
-    // shows the offer, even for a version he skipped before.
+    // The Settings "Check for updates" button drops its find here.
     LaunchedEffect(ManualUpdate.offer) {
         ManualUpdate.offer?.let {
             updateUi = UpdateUi.Offer(it)
@@ -376,13 +374,7 @@ fun UpdateHost(store: Store) {
                     }
                 },
                 confirmButton = { DialogConfirm("Update") { startUpdate(u.info) } },
-                // Skip sits with the other choices instead of floating, indented, inside the notes.
-                dismissButton = {
-                    Row {
-                        DialogDismiss("Skip this version") { store.skippedUpdate = u.info.versionName; updateUi = null }
-                        DialogDismiss("Later") { updateUi = null }
-                    }
-                },
+                dismissButton = { DialogDismiss("Later") { updateUi = null } },
             )
             is UpdateUi.Downloading -> AlertDialog(
                 onDismissRequest = {},
