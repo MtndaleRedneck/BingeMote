@@ -147,11 +147,17 @@ object HelperClient {
      */
     private fun failure(c: HttpURLConnection): Exception {
         val code = c.responseCode
-        if (code == 401 || code == 403) return BadToken("The PC rejected the pairing token.")
-        val detail = try {
-            c.errorStream?.use { JSONObject(it.readBytes().toString(Charsets.UTF_8)).optString("detail") }
-                ?.takeIf { it.isNotBlank() }
+        val json = try {
+            c.errorStream?.use { JSONObject(it.readBytes().toString(Charsets.UTF_8)) }
         } catch (e: Exception) { null }
+        // The helper's IP guard also answers 403 ("not a private address") - that is a
+        // network path problem, not a revoked pairing (Zephyr I5). Only a 401, or a 403
+        // whose body says "bad token", means pair again.
+        if (code == 401 || code == 403) {
+            val err = json?.optString("error")
+            if (code == 401 || err == "bad token") return BadToken("The PC rejected the pairing token.")
+        }
+        val detail = json?.optString("detail")?.takeIf { it.isNotBlank() }
         if (detail != null) return Unreachable(detail)
         if (code == 404) return MissingRoute()
         return Unreachable("BingeMote PC answered with error $code.")
@@ -198,7 +204,10 @@ object HelperClient {
                 }
                 return out.toByteArray().toString(Charsets.UTF_8)
             }
-            if (code == 401 || code == 403) throw BadToken("The PC rejected the pairing token.")
+            // Only 401 is a dead pairing token: the helper always answers token rejections 401.
+            // A 403 here is the helper's IP guard ("not a private address") - a network path
+            // problem (Zephyr I5), never a re-pair, so it falls through to the generic error below.
+            if (code == 401) throw BadToken("The PC rejected the pairing token.")
             if (code == 404) throw MissingRoute()
             if (path == "/vlc/play-stream") {
                 // A PC that has the closed-VLC start answers 500 with a plain reason. A PC without it
