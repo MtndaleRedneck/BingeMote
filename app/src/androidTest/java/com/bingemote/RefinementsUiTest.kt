@@ -16,15 +16,23 @@ class RefinementsUiTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val ctx get() = inst.targetContext
     private val device = UiDevice.getInstance(inst)
-    private fun launch(screen: String) {
-        ctx.startActivity(Intent(ctx, MainActivity::class.java)
+    private fun launch(screen: String, paired: Boolean = false) {
+        val i = Intent(ctx, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-            .putExtra("screen", screen).putExtra("pcdemo", "true").putExtra("statuscase", "cur-g"))
+            .putExtra("screen", screen).putExtra("pcdemo", "true").putExtra("statuscase", "cur-g")
+        if (paired) i.putExtra("demopaired", "true")   // the rig's paired state; a fake token is not a real pairing and is now shown honestly as not connected
+        ctx.startActivity(i)
+    }
+    @Test fun yourPcUnpairedIsHonest() {
+        Store(ctx).helperToken = ""
+        launch("yourpc")
+        assertNotNull("unpaired Your PC must say not connected", device.wait(Until.findObject(By.text("Not connected yet")), 30000))
+        assertTrue(!device.hasObject(By.text("Everything is set up. Nothing to do here.")))
     }
     @Test fun yourPcCaptionAndPairButtonFit() {
         // Model an existing paired install, not the prior test's empty token.
         Store(ctx).helperToken = "fixture-paired-token"
-        launch("yourpc")
+        launch("yourpc", paired = true)
         val caption = device.wait(Until.findObject(By.text("Attempting to reconnect in the background")), 30000)
         assertNotNull("caption missing/truncated", caption)
         val button = device.findObject(By.text("Pair again"))
@@ -50,11 +58,20 @@ class RefinementsUiTest {
         // Scan with a deadline instead of a fixed swipe count: a loaded CI emulator
         // can need many seconds just to compose the screen before scrolling helps.
         val deadline = System.currentTimeMillis() + 30000
-        while (!device.hasObject(By.text("Button flash")) && System.currentTimeMillis() < deadline) {
+        while (!FreshUi.has("Button flash") && System.currentTimeMillis() < deadline) {
             device.swipe(device.displayWidth/2, device.displayHeight*4/5, device.displayWidth/2, device.displayHeight/3, 30)
             Thread.sleep(300)
         }
-        assertTrue("Button flash removed", device.hasObject(By.text("Button flash")))
+        if (!FreshUi.has("Button flash")) {
+            Triage.tree("settings never showed Button flash"); Triage.freshProbe("button flash", "Button flash")
+        }
+        assertTrue("Button flash removed", FreshUi.has("Button flash"))
+        // The label can land at the very bottom edge, so keep scrolling until its options are on screen too.
+        val optionsDeadline = System.currentTimeMillis() + 15000
+        while (!device.hasObject(By.text("Skip rings only")) && System.currentTimeMillis() < optionsDeadline) {
+            device.swipe(device.displayWidth/2, device.displayHeight*4/5, device.displayWidth/2, device.displayHeight*3/5, 20)
+            Thread.sleep(300)
+        }
         assertFalse("retired selector remains", device.hasObject(By.text("Cancel button style")))
         assertTrue(device.hasObject(By.text("Skip rings only")))
         device.swipe(device.displayWidth/2, device.displayHeight*4/5, device.displayWidth/2, device.displayHeight*3/5, 20)

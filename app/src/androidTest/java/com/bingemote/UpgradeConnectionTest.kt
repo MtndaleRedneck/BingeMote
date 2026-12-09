@@ -45,7 +45,7 @@ class UpgradeConnectionTest {
                     if(request!=null) {
                         val headers=java.util.LinkedHashMap<String,String>()
                         while(true) { val h=reader.readLine() ?: break; if(h.isEmpty()) break; val ci=jindexOf(h,':'); headers[if(ci>=0) h.substring(0,ci).toLowerCase(java.util.Locale.ROOT) else h.toLowerCase(java.util.Locale.ROOT)]=if(ci>=0) jtrim(h.substring(ci+1)) else "" }
-                        val good=if(i==0) headers["x-bingemote-token"]==token else headers["authorization"]=="Basic "+android.util.Base64.encodeToString(utf8(":"+password),android.util.Base64.NO_WRAP)
+                        val good=if(i==0) headers["x-zephyr-vlc-remote-token"]==token else headers["authorization"]=="Basic "+android.util.Base64.encodeToString(utf8(":"+password),android.util.Base64.NO_WRAP)
                         val body=if(!good) "{}" else if(i==0) {
                             helper.incrementAndGet(); if(jindexOf(request,"/volume/get")>=0) """{"volume":50,"mute":false}""" else """{"ok":true}"""
                         } else { vlc.incrementAndGet(); """{"time":30,"length":3600,"volume":128,"state":"playing","information":{"category":{"meta":{"filename":"fixture.mkv"}}}}""" }
@@ -72,36 +72,36 @@ class UpgradeConnectionTest {
         Thread.sleep(500)
         println("UPGRADE: prior release seeded ordinary+encrypted preferences; helper/VLC auth passed")
     }
+    /** Store.pairingNeedsRepair by reflection: this file is also compiled into the OLD release's test APK (seed side), whose Store has no such member, and only the new build runs verify. */
+    private fun needsRepair(s: Store): Boolean = s.javaClass.getMethod("getPairingNeedsRepair").invoke(s) as Boolean
     @Test fun verifyNewReleaseAfterUpdate() {
         val s=Store(ctx)
+        // Legacy retention: everything the old plain pairing stored survives the update untouched.
         assertEquals("Upgrade Fixture PC",s.pcName);assertEquals("127.0.0.1",s.host)
         assertEquals(18488,s.helperPort);assertEquals(18080,s.vlcPort)
         assertEquals("encrypted helper token retained",token,s.helperToken)
         assertEquals("encrypted VLC password retained",password,s.vlcPassword)
-        assertTrue(s.setupDone);assertTrue(s.lockScreenControls);assertTrue(s.isConfigured)
+        assertTrue("setupDone retained",s.setupDone);assertTrue("lockScreenControls retained",s.lockScreenControls)
         assertEquals("seeded124",ctx.getSharedPreferences("settings",0).getString("upgradeFixture",null))
+        // The secure-only build never treats an old plain-HTTP helper pairing as a connection: it must read "pair again".
+        assertTrue("legacy plain helper pairing must need repair",needsRepair(s))
+        assertFalse("legacy plain helper pairing must not count as configured",s.isConfigured)
+        assertFalse("legacy plain helper pairing must not count as paired",s.isPaired(Source.VLC))
         val pc=Pc(token,password)
         var pcCause: Throwable? = null
         try {
-            assertTrue("updated helper auth",HelperClient.ping(s.host,s.helperPort,s.helperToken))
-            assertTrue("updated VLC auth",Vlc.status(s.host,s.vlcPort,s.vlcPassword).playing)
             val device=UiDevice.getInstance(inst)
-            for(granted in java.util.Collections.singletonList(InstrumentationRegistry.getArguments().getString("permission") == "granted")) {
-                val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main)
-                val remote=RemoteState(ctx,s,scope)
-                try {
-                    runBlocking { remote.pollOnce();remote.pollOnce() }
-                    assertFalse("poll connects with notification permission=$granted",remote.unreachable)
-                    assertFalse(remote.helperDown);assertFalse(remote.unpaired)
-                    assertEquals("fixture.mkv",remote.status?.title)
-                    inst.runOnMainSync { ctx.startActivity(Intent(ctx,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                    val h=pc.helper.get(); val v=pc.vlc.get();Thread.sleep(6_000)
-                    assertTrue("activity helper poll continues permission=$granted",pc.helper.get()>h)
-                    assertTrue("activity VLC poll continues permission=$granted",pc.vlc.get()>v)
-                    println("UPGRADE: retained credentials authenticate; activity helper+VLC polls permission=$granted")
-                    device.pressHome();Thread.sleep(500)
-                } finally { scope.cancel() }
-            }
+            val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main)
+            val remote=RemoteState(ctx,s,scope)
+            try {
+                runBlocking { remote.pollOnce();remote.pollOnce() }
+                inst.runOnMainSync { ctx.startActivity(Intent(ctx,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                Thread.sleep(6_000)
+                assertEquals("no plaintext helper request after the upgrade",0,pc.helper.get())
+                assertTrue("still needs repair after polling and launch",needsRepair(s))
+                println("UPGRADE: legacy plain pairing retained and shown as pair-again; no plaintext helper request")
+                device.pressHome();Thread.sleep(500)
+            } finally { scope.cancel() }
         } catch (e: Throwable) { pcCause = e; throw e
         } finally { if(pcCause==null) pc.close() else try { pc.close() } catch (ce: Throwable) { } }
     }
