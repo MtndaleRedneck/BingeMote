@@ -80,37 +80,60 @@ internal object SecurePairSave {
         return if (done) Outcome.SAVED else Outcome.FAILED_BLOCKED
     }
 
-    /**
-     * Moves the stored PC to an address that already proved the stored key (see SecureHttp.probe). It changes only host and
-     * port: identity, pin and token are copied from the record the probe used. [expectedRecord] is the exact snapshot probed;
-     * if the stored record is no longer that (pair, forget or another change ran meanwhile) nothing is written. It never
-     * clears a latched or key-changed state, and uses the same write-ahead marker and readback as save().
-     */
-    fun updateAddress(s: SecurePairStore, expectedRecord: String, host: String, port: Int): Boolean =
-        synchronized(pairingLock) { try { updateAddressInner(s, expectedRecord, host, port) } finally { bumpPairingGenerationLocked() } }
+    /** Result of an address move. Only [COMMITTED] means the store reported the commit as successful. */
+    enum class MoveResult {
+        /** One commit reported success and the record read back as written. A commit report is not a power-loss guarantee. */
+        COMMITTED,
+        /** The record already had this address; nothing was written. */
+        UNCHANGED,
+        /** The commit was refused or threw, but a re-read after the failure shows a healthy, strictly decodable record with the same
+         *  PC id, pin and token and the new address. Usable in this process; NOT proven saved, and not latched. */
+        SESSION_USABLE,
+        /** Nothing was written: stale snapshot, key-changed PC, latched or marker-busy store, unhealthy or unreadable before the write. */
+        REFUSED,
+        /** A write was attempted and the state afterwards could not be verified (unreadable, undecodable, different identity). Latched. */
+        BLOCKED;
+        val usable: Boolean get() = this == COMMITTED || this == UNCHANGED || this == SESSION_USABLE
+    }
 
-    private fun updateAddressInner(s: SecurePairStore, expectedRecord: String, host: String, port: Int): Boolean {
-        if (isLatched(s)) return false
+    /**
+     * Moves the stored PC to an address that already proved the stored key (see SecureHttp.verify). It changes only host and
+     * port: identity, pin and token are copied from the record the probe used. [VerifiedAddress] is a code convention, not a
+     * security boundary; the record check here and the pin on every later connection carry the safety. If the stored record is no
+     * longer the probed snapshot (pair, forget or another change ran meanwhile) nothing is written. It never clears a latched or
+     * key-changed state.
+     *
+     * A move is ONE assignment of ONE record: there is no write-ahead marker, no flush and no restore, because pin and token are
+     * copied unchanged and the record is a single string, so no mixed record can exist. Save and forget keep their marker.
+     * What the commit reports is the store's report, scoped to the Android SharedPreferences implementation: it is not a claim that the
+     * new address survives power loss, and after a failed commit the reopened state is unproven (old or new address).
+     */
+    fun updateAddress(s: SecurePairStore, v: SecureHttp.VerifiedAddress): MoveResult = updateAddress(s, v.record, v.host, v.port)
+
+    internal fun updateAddress(s: SecurePairStore, expectedRecord: String, host: String, port: Int): MoveResult =
+        synchronized(pairingLock) { try { updateAddressLocked(s, expectedRecord, host, port) } finally { bumpPairingGenerationLocked() } }
+
+    private fun updateAddressLocked(s: SecurePairStore, expectedRecord: String, host: String, port: Int): MoveResult {
+        if (isLatched(s)) return MoveResult.REFUSED
         val old: PairedCredential; val oldRaw: String
         try {
-            if (!s.healthy() || s.intent.isNotEmpty()) return false
+            if (!s.healthy() || s.intent.isNotEmpty()) return MoveResult.REFUSED
             oldRaw = s.credential
-            if (oldRaw != expectedRecord) return false
-            old = PairedCredential.decode(oldRaw) ?: return false
-        } catch (e: Exception) { return false }
-        if (KeyChangeState.isChanged(old.pcId)) return false
-        val newRec = PairedCredential.of(old.pcId, old.pinHex, host, port, old.token)?.encode() ?: return false
-        if (newRec == oldRaw) return true
-        if (!runCatching { s.intent = "saving"; s.flush() }.getOrDefault(false)) { runCatching { s.intent = ""; s.flush() }; return false }
-        val wrote = runCatching { s.credential = newRec; s.flush() && s.credential == newRec }.getOrDefault(false)
-        if (!wrote) {
-            val restored = runCatching { s.credential = oldRaw; s.flush() && s.credential == oldRaw && run { s.intent = ""; s.flush() && s.intent.isEmpty() } }.getOrDefault(false)
-            if (!restored) latched.add(s)
-            return false
-        }
-        val done = runCatching { s.intent = ""; s.flush() && s.intent.isEmpty() }.getOrDefault(false)
-        if (!done) { latched.add(s); return false }
-        return true
+            if (oldRaw != expectedRecord) return MoveResult.REFUSED
+            old = PairedCredential.decode(oldRaw) ?: return MoveResult.REFUSED
+        } catch (e: Exception) { return MoveResult.REFUSED }
+        if (KeyChangeState.isChanged(old.pcId)) return MoveResult.REFUSED
+        val newRec = PairedCredential.of(old.pcId, old.pinHex, host, port, old.token)?.encode() ?: return MoveResult.REFUSED
+        if (newRec == oldRaw) return MoveResult.UNCHANGED
+        val committed = try { s.credential = newRec; true } catch (e: Exception) { false }
+        val after = try { if (s.healthy()) s.credential else null } catch (e: Exception) { null }
+        if (committed && after == newRec) return MoveResult.COMMITTED
+        // The commit threw or the read-back differs. Judge by a fresh read taken AFTER the failure.
+        val c = after?.let { PairedCredential.decode(it) }
+        if (c != null && after == oldRaw && !committed) return MoveResult.REFUSED          // the write never reached the store's memory
+        if (c != null && after == newRec) return MoveResult.SESSION_USABLE                  // new address in memory, commit not confirmed
+        latched.add(s)                                                                       // unreadable, undecodable, other identity or other address
+        return MoveResult.BLOCKED
     }
 
     /** Persisted reset: the only way out of a secure pairing. Same write-ahead rule. True only when fully reset. */

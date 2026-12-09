@@ -175,7 +175,7 @@ class HelperPairSavePinTest {
         KeyChangeState.resetForTests()
         val d = Disk(); save(d)
         val s = d.store(); val before = d.m["cred"]!!
-        assertTrue(SecurePairSave.updateAddress(s, before, "10.9.8.7", 9000))
+        assertTrue(SecurePairSave.updateAddress(s, before, "10.9.8.7", 9000).usable)
         val c = secure(SecurePairSave.load(s))
         assertEquals(listOf(pc, pin, "10.9.8.7", 9000, TOK), listOf(c.pcId, c.pinHex, c.host, c.port, c.token))
         assertEquals("", d.m["intent"])
@@ -186,10 +186,10 @@ class HelperPairSavePinTest {
         val d = Disk(); save(d)
         val s = d.store(); val probed = d.m["cred"]!!
         save(d, token = TOK2, pcId = pc2, pinHex = pin2)            // a re-pair ran after the probe
-        assertEquals(false, SecurePairSave.updateAddress(s, probed, "10.9.8.7", 9000))
+        assertEquals(SecurePairSave.MoveResult.REFUSED, SecurePairSave.updateAddress(s, probed, "10.9.8.7", 9000))
         assertEquals(pc2, secure(SecurePairSave.load(s)).pcId)
         KeyChangeState.mark(pc2)
-        assertEquals(false, SecurePairSave.updateAddress(s, d.m["cred"]!!, "10.9.8.7", 9000))
+        assertEquals(SecurePairSave.MoveResult.REFUSED, SecurePairSave.updateAddress(s, d.m["cred"]!!, "10.9.8.7", 9000))
         assertTrue(KeyChangeState.isChanged(pc2))               // update never clears it
         KeyChangeState.resetForTests()
     }

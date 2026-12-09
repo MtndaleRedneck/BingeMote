@@ -15,14 +15,16 @@ import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 
 /**
- * DHCP rediscovery through the PRODUCTION seam (applySecureRediscovery -> HelperClient.probePaired
- * -> Store.updateSecureAddressAndGeneration -> SecurePairSave.updateAddress) over real TLS
+ * DHCP rediscovery through the PRODUCTION seam (rediscoverOnce -> HelperMove -> SecureHttp.verify
+ * -> Store.moveVerifiedAddress -> SecurePairSave.updateAddress) over real TLS
  * handshakes with throwaway keytool identities, the same fixture style as SecureHttpTest.
  */
 class RediscoveryTest {
     private class Identity(val ctx: SSLContext, val spki: ByteArray)
     private class Srv(val port: Int, val stop: () -> Unit)
 
+    /** Every HTTP request line any fake helper has read: a key handshake alone adds none. */
+    private val requestsSeen = java.util.concurrent.atomic.AtomicInteger(0)
     private val pc = "cd".repeat(16)      // 32 hex, the stored pcId
     private val tok = "ab".repeat(32)     // 64 hex, the helper-issued token shape
     private val otherTok = "ef".repeat(32)
@@ -45,6 +47,7 @@ class RediscoveryTest {
             s.soTimeout = 5000
             val r = java.io.BufferedReader(java.io.InputStreamReader(s.getInputStream()))
             val requestLine = r.readLine() ?: return
+            requestsSeen.incrementAndGet()
             var token: String? = null; var length = 0
             while (true) {
                 val line = r.readLine() ?: break
@@ -106,6 +109,10 @@ class RediscoveryTest {
         return s to s.pollSnapshot().encode!!
     }
 
+    /** The production seam with the saved-endpoint ping fixed to "down" (the old address is dead in every test here). */
+    private fun rediscover(store: Store, candidates: List<DiscoveredHelper>): RediscoveryResult.Moved? =
+        rediscoverOnce(store, pingSaved = { false }, discover = { candidates }) as? RediscoveryResult.Moved
+
     private fun candidate(port: Int) = DiscoveredHelper("127.0.0.1", port, "FakePC")
 
     @Test fun samePcAtNewAddressMovesOnlyHostPortAndReturnsTheCasGeneration() {
@@ -117,7 +124,7 @@ class RediscoveryTest {
         val b = server(id, requiredToken = tok)
         try {
             val before = store.pairingGeneration
-            val r = applySecureRediscovery(store, listOf(candidate(b.port)))
+            val r = rediscover(store, listOf(candidate(b.port)))
             assertNotNull(r)
             assertEquals(b.port, r!!.port)
             assertEquals(tok, r.token)
@@ -128,7 +135,7 @@ class RediscoveryTest {
             assertEquals(b.port, after.helperPort)
             assertEquals(pc, after.pcId)
             assertEquals(tok, after.helperToken)
-            assertTrue(HelperClient.ping("127.0.0.1", b.port, tok)) // the gate flows to the new address
+            assertTrue(HelperClient.ping("127.0.0.1", b.port, tok)) // the token goes to the new address only after the move, via the pinned ping
         } finally { b.stop(); KeyChangeState.resetForTests() }
     }
 
@@ -140,39 +147,41 @@ class RediscoveryTest {
         a.stop()
         val rogue = server(identity(), requiredToken = tok) // a different key, valid TLS
         try {
-            assertNull(applySecureRediscovery(store, listOf(candidate(rogue.port))))
+            assertNull(rediscover(store, listOf(candidate(rogue.port))))
             assertEquals(false, KeyChangeState.isChanged(pc)) // an unverified address must not latch
             assertEquals(expected, store.pollSnapshot().encode) // record untouched
         } finally { rogue.stop(); KeyChangeState.resetForTests() }
     }
 
-    @Test fun keyFlipBetweenProbeAndPingIsRefusedAndNeverLatches() {
+    @Test fun theStoredTokenNeverReachesADiscoveredHost() {
         KeyChangeState.resetForTests()
         val id = identity()
         val a = server(id, requiredToken = tok)
-        val (store, expected) = pairedStore(id, a.port)
+        val (store, _) = pairedStore(id, a.port)
         a.stop()
-        val flip = flipServer(id, identity()) // handshake 1 matches the pin, handshake 2 does not
+        val b = server(id, requiredToken = otherTok) // same key; it would reject the stored token if it were ever sent
         try {
-            val c = PairedCredential.decode(expected)!!
-            assertEquals(false, HelperClient.probePaired(c, "127.0.0.1", flip.port))
-            assertEquals(false, KeyChangeState.isChanged(pc))
-            assertNull(applySecureRediscovery(store, listOf(candidate(flip.port))))
-            assertEquals(expected, store.pollSnapshot().encode)
-        } finally { flip.stop(); KeyChangeState.resetForTests() }
+            val before = requestsSeen.get()
+            val r = rediscover(store, listOf(candidate(b.port)))
+            assertNotNull(r)                                   // the key alone proves the PC
+            assertEquals(b.port, store.pollSnapshot().helperPort)
+            assertEquals(before, requestsSeen.get())           // no request, so no token header, ever reached the discovered address
+        } finally { b.stop(); KeyChangeState.resetForTests() }
     }
 
-    @Test fun rightKeyWrongTokenExpectationIsRefused() {
+    @Test fun anImpostorThatNeverHandsOverTheKeyReceivesNoRequestEither() {
         KeyChangeState.resetForTests()
         val id = identity()
         val a = server(id, requiredToken = tok)
         val (store, expected) = pairedStore(id, a.port)
         a.stop()
-        val b = server(id, requiredToken = otherTok) // same key, but the helper rejects our token
+        val rogue = server(identity(), requiredToken = tok)
         try {
-            assertNull(applySecureRediscovery(store, listOf(candidate(b.port))))
+            val before = requestsSeen.get()
+            assertNull(rediscover(store, listOf(candidate(rogue.port))))
+            assertEquals(before, requestsSeen.get())
             assertEquals(expected, store.pollSnapshot().encode)
-        } finally { b.stop(); KeyChangeState.resetForTests() }
+        } finally { rogue.stop(); KeyChangeState.resetForTests() }
     }
 
     @Test fun plaintextResponderIsRefused() {
@@ -184,7 +193,7 @@ class RediscoveryTest {
         val ss = ServerSocket(0)
         val t = Thread { try { while (true) ss.accept().close() } catch (e: Exception) { } }.apply { isDaemon = true; start() }
         try {
-            assertNull(applySecureRediscovery(store, listOf(candidate(ss.localPort))))
+            assertNull(rediscover(store, listOf(candidate(ss.localPort))))
             assertEquals(expected, store.pollSnapshot().encode)
         } finally { ss.close(); t.interrupt(); KeyChangeState.resetForTests() }
     }
@@ -224,7 +233,7 @@ class RediscoveryTest {
         a.stop()
         val b = server(id, requiredToken = tok)
         try {
-            val r = applySecureRediscovery(store, listOf(candidate(b.port)))
+            val r = rediscover(store, listOf(candidate(b.port)))
             assertNotNull(r)
             // No mutation since the CAS: the gate runs the publish.
             val published = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -255,7 +264,7 @@ class RediscoveryTest {
         a.stop()
         val b = server(id, requiredToken = tok)
         try {
-            val r = applySecureRediscovery(store, listOf(candidate(b.port)))
+            val r = rediscover(store, listOf(candidate(b.port)))
             assertNotNull(r)
             // A repair (re-pair) after the move bumps the generation: the captured one is stale,
             // so the publish gate drops the old address/token instead of lending it to the new pairing.
@@ -264,10 +273,10 @@ class RediscoveryTest {
                 SecurePairSave.save(store.securePairStore, "127.0.0.1", b.port, "PC", "pw2", SecureHttp.BoundPin(pinHex, otherTok), "f0".repeat(16)))
             assertNotEquals(r!!.generation, store.pairingGeneration)
             // The stale pre-repair record can never be CAS-moved afterwards.
-            assertNull(store.updateSecureAddressAndGeneration(expected, "127.0.0.1", b.port))
+            assertEquals(SecurePairSave.MoveResult.REFUSED, store.moveVerifiedAddress(SecureHttp.VerifiedAddress(pc, "127.0.0.1", b.port, expected)) {})
             // After a forget there is no record to move at all.
             assertTrue(SecurePairSave.forget(store.securePairStore))
-            assertNull(store.updateSecureAddressAndGeneration(store.pollSnapshot().encode ?: "v3|x", "127.0.0.1", b.port))
+            assertEquals(SecurePairSave.MoveResult.REFUSED, store.moveVerifiedAddress(SecureHttp.VerifiedAddress(pc, "127.0.0.1", b.port, store.pollSnapshot().encode ?: "v3|x")) {})
         } finally { b.stop(); KeyChangeState.resetForTests() }
     }
 }

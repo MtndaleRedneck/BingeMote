@@ -379,54 +379,21 @@ class RemoteState(
         rediscovering = true
         scope.launch(Dispatchers.IO) {
             try {
-                // The saved address usually still answers (VLC was the one down): one quick ping first.
-                // ONE capture for both pings (uniform with the command sequences); the address
-                // write below stays gen-gated under pairingLock exactly as before.
-                val seq = store.pairingSequence()
-                if (seq != null && HelperClient.ping(seq.snapshot.host, seq.snapshot.helperPort, seq.snapshot.helperToken)) {
-                    failures = 0
-                    return@launch
-                }
-                val found = HelperClient.discover(3000)
-                // A SECURE pairing moves only to an address that proves the stored key and
-                // answers with the stored token (applySecureRediscovery); the record is the
-                // identity, never the discovery data. The plain ping below runs only for
-                // legacy records, which read as "pair again" anyway - their behavior is
-                // unchanged.
-                if (store.pollSnapshot().secure) {
-                    val r = applySecureRediscovery(store, found)
-                    if (r != null) {
-                        withContext(Dispatchers.Main) {
-                            // Check+publish are ONE atomic section under pairingLock (the CAS
-                            // captured the generation under that same lock): a repair or forget
-                            // can never slip between them and lend the old address and token to
-                            // the new pairing.
-                            if (store.runIfPairingCurrent(r.generation) { publishAddress(r.host, r.port, r.token) } != null) {
-                                failures = 0
-                            }
+                // One attempt, the same rule as Zephyr (HelperMove): the saved endpoint is pinged first (pinned, the token goes only to the
+                // SAVED endpoint). Otherwise discovered helpers are handshake-checked against the STORED key with no token and no application
+                // bytes, and only a key match can move the stored address. The token is never sent to a discovered host. The record is the
+                // identity, never the discovery data. A legacy (non-secure) record reads as "pair again": nothing moves for it.
+                val r = rediscoverOnce(store, pingSaved = { c -> HelperClient.ping(c.host, c.port, c.token) }, discover = { HelperClient.discover(3000) })
+                when (r) {
+                    is RediscoveryResult.SavedEndpointSeen -> failures = 0
+                    is RediscoveryResult.Moved -> withContext(Dispatchers.Main) {
+                        // Check+publish are ONE atomic section under pairingLock (the generation was captured under that same lock
+                        // with the write): a repair or forget can never slip between them and lend the old address and token to the new pairing.
+                        if (store.runIfPairingCurrent(r.generation) { publishAddress(r.host, r.port, r.token) } != null) {
+                            failures = 0
                         }
                     }
-                } else {
-                    // The pairing token is the legacy PC's identity; its name is only a label.
-                    val match = found.firstOrNull { HelperClient.ping(it.host, it.port, seq?.snapshot?.helperToken ?: "") }
-                    if (match != null) {
-                        // Storage writes on IO (the locked setters do disk IO and wait on pairingLock);
-                        // the token read rides the SAME locked section, so (writes, token, generation)
-                        // are one atomic unit. Main receives only the in-memory state publish, gated by
-                        // the storage-free generation captured with it: a newer mutation drops the publish.
-                        val applied = withContext(Dispatchers.IO) {
-                            synchronized(pairingLock) {
-                                store.host = match.host
-                                store.helperPort = match.port
-                                store.pairingGeneration to store.helperToken
-                            }
-                        }
-                        withContext(Dispatchers.Main) {
-                            if (store.runIfPairingCurrent(applied.first) { publishAddress(match.host, match.port, applied.second) } != null) {
-                                failures = 0
-                            }
-                        }
-                    }
+                    null -> Unit
                 }
             } finally {
                 rediscovering = false
@@ -922,20 +889,25 @@ class RemoteState(
 }
 
 
-/** The verified result of a secure rediscovery: the endpoint that proved the stored identity
- *  plus the post-CAS pairing generation for the publish gate. */
-internal class RediscoveredEndpoint(val host: String, val port: Int, val token: String, val generation: Long)
+/** The decision of one rediscovery attempt, for the live state. */
+internal sealed interface RediscoveryResult {
+    /** The pinned check of the saved endpoint answered: nothing moved. */
+    object SavedEndpointSeen : RediscoveryResult
+    /** The stored PC moved to [host]:[port] after that address proved the STORED key (no token, no application bytes sent to it).
+     *  [generation] was captured under the same lock as the write, for the publish gate. */
+    class Moved(val host: String, val port: Int, val token: String, val generation: Long) : RediscoveryResult
+}
 
-/** One seam for the whole secure-rediscovery decision, used by RemoteState.rediscover and by
- *  tests: probe each discovered candidate against the STORED identity (pin + token; discovery
- *  data only ever picks candidates) and CAS the first proof into the record. Returns the
- *  verified endpoint with the generation captured under the CAS lock, or null when nothing
- *  moved (no proof, record changed underneath, store latched). Never publishes itself. */
-internal fun applySecureRediscovery(store: Store, candidates: List<DiscoveredHelper>): RediscoveredEndpoint? {
-    val snap = store.pollSnapshot()
-    val expected = if (snap.secure) snap.encode else null
-    val cred = expected?.let { PairedCredential.decode(it) } ?: return null
-    val match = candidates.firstOrNull { HelperClient.probePaired(cred, it.host, it.port) } ?: return null
-    val gen = store.updateSecureAddressAndGeneration(expected, match.host, match.port) ?: return null
-    return RediscoveredEndpoint(match.host, match.port, cred.token, gen)
+/** One seam for the whole rediscovery decision, used by RemoteState.rediscover and by tests (BingeMote's own lock idiom around Zephyr's HelperMove).
+ *  The stored token goes only to the SAVED endpoint (pingSaved); discovered hosts see a key handshake and nothing else. Null = nothing moved. Never publishes itself. */
+internal fun rediscoverOnce(store: Store, pingSaved: (PairedCredential) -> Boolean, discover: () -> List<DiscoveredHelper>,
+    addressOk: (String) -> Boolean = HelperRediscover::isPrivateLiteral): RediscoveryResult? {
+    var gen: Long? = null
+    val out = HelperMove.attempt(store.securePairStore, pingSaved = pingSaved, discover = discover, addressOk = addressOk,
+        commit = { v -> store.moveVerifiedAddress(v) { gen = it } })
+    return when (out) {
+        is HelperMove.Outcome.SavedEndpointSeen -> RediscoveryResult.SavedEndpointSeen
+        is HelperMove.Outcome.Moved -> gen?.let { RediscoveryResult.Moved(out.credential.host, out.credential.port, out.credential.token, it) }
+        else -> null
+    }
 }

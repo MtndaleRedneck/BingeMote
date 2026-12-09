@@ -296,13 +296,14 @@ class Store internal constructor(
     val isConfigured: Boolean
         get() = setupDone && helperPairing() is PairedCredential.State.Secure && host.isNotBlank() && vlcPassword.isNotBlank()
 
-    /** Rediscovery write: CAS the stored PC's address (updateAddress copies pcId/pin/token from
-     *  the record the probe used and writes nothing when the record moved on) AND capture the
-     *  post-CAS generation under the SAME lock - an intervening repair can no longer lend this
-     *  address move its generation. Null = refused; the next unreachable cycle retries. */
-    internal fun updateSecureAddressAndGeneration(expectedRecord: String, host: String, port: Int): Long? =
+    /** Rediscovery write for a VERIFIED address (see HelperMove): CAS the stored PC's address (updateAddress copies pcId/pin/token
+     *  from the record the key check used and writes nothing when the record moved on) AND capture the post-write generation under
+     *  the SAME lock - an intervening repair can no longer lend this address move its generation. [onGeneration] runs under the lock. */
+    internal fun moveVerifiedAddress(v: SecureHttp.VerifiedAddress, onGeneration: (Long) -> Unit): SecurePairSave.MoveResult =
         synchronized(pairingLock) {
-            if (SecurePairSave.updateAddress(securePairStore, expectedRecord, host, port)) pairingMutationGeneration else null
+            val r = SecurePairSave.updateAddress(securePairStore, v)
+            if (r.usable) onGeneration(pairingMutationGeneration)
+            r
         }
 
     /** Pair save with its outcome and post-bump generation captured under the SAME lock: the

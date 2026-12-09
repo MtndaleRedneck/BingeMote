@@ -424,11 +424,13 @@ class AutoSetupCheckTest {
     }
 
     @Test
-    fun dhcpMoveProbesKeyAndTokenThenMovesStoredAddress() {
+    fun dhcpMoveProvesKeyWithoutTokenThenMovesStoredAddress() {
         // The PC's address changes (DHCP / new network): the old address is dead and the same
         // PC (same HelperTls key) answers at a new one. Goes through the PRODUCTION seam
-        // (applySecureRediscovery): the probe must prove key + token, the CAS must move only
-        // host/port, and the gate must then flow requests to the new address.
+        // (rediscoverOnce -> HelperMove): the discovered host must prove the STORED key with a
+        // handshake that carries no token, the move changes only host/port, and the gate must
+        // then flow requests to the new address. The loopback test servers are allowed through
+        // the private-address filter explicitly (the emulator has no LAN address to use).
         val store = freshStore()
         val pings = { _: String, path: String, _: String?, _: String ->
             if (path == "/ping") 200 to "{}" else 404 to "{}"
@@ -439,21 +441,25 @@ class AutoSetupCheckTest {
             val before = store.pollSnapshot()
             assertEquals(helperA.port, before.helperPort)
             helperA.stop() // the old address dies
+            val ping = { c: PairedCredential -> HelperClient.ping(c.host, c.port, c.token) }
+            val anyAddress = { _: String -> true }
             // A plaintext listener at another address is not the PC: the seam must refuse it.
             FakeServer(pings, requiredToken = helperToken).start().use { plain ->
-                assertEquals(null, applySecureRediscovery(store, listOf(DiscoveredHelper("127.0.0.1", plain.port, "rogue"))))
+                assertEquals(null, rediscoverOnce(store, ping, { listOf(DiscoveredHelper("127.0.0.1", plain.port, "rogue")) }, anyAddress))
             }
-            // The right key with the WRONG token expected by the server is not a proof either.
-            FakeServer(pings, HelperTls.context, requiredToken = "ef".repeat(32)).start().use { wrongTok ->
-                assertEquals(null, applySecureRediscovery(store, listOf(DiscoveredHelper("127.0.0.1", wrongTok.port, "rogue"))))
-            }
-            // The same PC at a new address: proof passes, the CAS moves the address, identity stays.
-            val helperB = FakeServer(pings, HelperTls.context, requiredToken = helperToken).start()
+            // The right key is the proof; a server that demands a different token still proves the key, and the stored token is never sent to it.
+            val seen = java.util.concurrent.CopyOnWriteArrayList<String?>()
+            val spy = { h: String, path: String, tok: String?, b: String -> seen.add(tok); pings(h, path, tok, b) }
+            // The same PC at a new address: the key proves it, the stored address moves, identity stays.
+            val helperB = FakeServer(spy, HelperTls.context, requiredToken = helperToken).start()
             try {
-                val r = applySecureRediscovery(store, listOf(DiscoveredHelper("127.0.0.1", helperB.port, "FakePC")))
-                org.junit.Assert.assertNotNull(r)
-                assertEquals(helperB.port, r!!.port)
+                val r = rediscoverOnce(store, ping, { listOf(DiscoveredHelper("127.0.0.1", helperB.port, "FakePC")) }, anyAddress)
+                org.junit.Assert.assertTrue(r is RediscoveryResult.Moved)
+                r as RediscoveryResult.Moved
+                assertEquals(helperB.port, r.port)
                 assertEquals(before.helperToken, r.token)
+                // Discovery sent no application bytes carrying the token to the discovered host.
+                assertTrue(seen.none { it == before.helperToken })
                 val after = store.pollSnapshot()
                 assertEquals(helperB.port, after.helperPort)
                 assertEquals(before.pcId, after.pcId)
