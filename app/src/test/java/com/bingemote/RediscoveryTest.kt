@@ -109,9 +109,9 @@ class RediscoveryTest {
         return s to s.pollSnapshot().encode!!
     }
 
-    /** The production seam with the saved-endpoint ping fixed to "down" (the old address is dead in every test here). */
+    /** The production seam with the saved-endpoint ping fixed to "down" (the old address is dead in every test here); loopback servers pass the private-address filter explicitly. */
     private fun rediscover(store: Store, candidates: List<DiscoveredHelper>): RediscoveryResult.Moved? =
-        rediscoverOnce(store, pingSaved = { false }, discover = { candidates }) as? RediscoveryResult.Moved
+        rediscoverOnce(store, pingSaved = { false }, discover = { candidates }, addressOk = { true }) as? RediscoveryResult.Moved
 
     private fun candidate(port: Int) = DiscoveredHelper("127.0.0.1", port, "FakePC")
 
