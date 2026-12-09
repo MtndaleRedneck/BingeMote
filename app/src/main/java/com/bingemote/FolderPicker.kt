@@ -32,6 +32,9 @@ import kotlinx.coroutines.withContext
 fun FolderPickerScreen(remote: RemoteState, listState: LazyListState, onPick: (String) -> Unit, onCancel: () -> Unit) {
     val scope = rememberCoroutineScope()
     var path by remember { mutableStateOf(remote.store.moviesPath.trim()) }
+    // The locked snapshot the current listing came from. Saving the folder targets THIS PC
+    // only: a re-pair since the listing can never redirect the save onto the new pairing.
+    var listedSnap by remember { mutableStateOf<HelperVlcSnapshot?>(null) }
     var dirs by remember { mutableStateOf<List<BrowseItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -73,6 +76,7 @@ fun FolderPickerScreen(remote: RemoteState, listState: LazyListState, onPick: (S
                     val names = withContext(Dispatchers.IO) {
                         HelperClient.browse(snap.host, snap.helperPort, snap.helperToken, dir)
                     }
+                    listedSnap = snap
                     dirs = names.map { BrowseItem(name = it, isDir = true, path = childPath(dir, it), uri = "", sizeBytes = 0L) }
                     viaHelper = true
                     path = dir
@@ -87,6 +91,7 @@ fun FolderPickerScreen(remote: RemoteState, listState: LazyListState, onPick: (S
                     val vt = remote.store.vlcTarget() ?: throw Vlc.Unreachable("Could not reach VLC.")
                     Vlc.browse(vt.host, vt.port, vt.password, dir)
                 }
+                listedSnap = snap
                 dirs = raw.filter { it.isDir }
                 viaHelper = false
                 path = dir
@@ -177,9 +182,11 @@ fun FolderPickerScreen(remote: RemoteState, listState: LazyListState, onPick: (S
                     scope.launch {
                         // Save on the PC so Movies works with VLC closed; only then close.
                         val saved = withContext(Dispatchers.IO) {
-                            if (remote.store.helperToken.isBlank()) false
-                            else try {
-                                HelperClient.setMoviesFolder(remote.store.host, remote.store.helperPort, remote.store.helperToken, path)
+                            // Save on the PC the folder was listed from, never a pairing
+                            // swapped in since: the captured snapshot owns the save.
+                            val snap = listedSnap ?: return@withContext false
+                            try {
+                                HelperClient.setMoviesFolder(snap.host, snap.helperPort, snap.helperToken, path)
                                 true
                             } catch (e: Exception) { false }
                         }
