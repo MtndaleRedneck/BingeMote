@@ -161,7 +161,7 @@ class VlcTargetTest {
         assertTrue(s.pairingGeneration > g); g = s.pairingGeneration
 
         val rec = s.securePairStore.credential
-        assertTrue(SecurePairSave.updateAddress(s.securePairStore, rec, "10.0.0.6", 8492))
+        assertTrue(SecurePairSave.updateAddress(s.securePairStore, rec, "10.0.0.6", 8492).usable)
         assertTrue(s.pairingGeneration > g); g = s.pairingGeneration
 
         s.host = "10.0.0.7";   assertTrue(s.pairingGeneration > g); g = s.pairingGeneration
