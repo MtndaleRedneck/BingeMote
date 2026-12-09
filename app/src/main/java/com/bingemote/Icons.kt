@@ -73,7 +73,7 @@ fun CursorIcon(color: Color, size: Dp = 21.dp) {
 
 /** Speaker body, shared by the volume icons: small base rect + full-height horn.
  * Corners blunted with the same roundedPoly treatment as the cursor/fullscreen
- * artwork (option A, r = 0.035w). */
+ * artwork (slightly blunted corners, r = 0.035w). */
 private fun DrawScope.drawSpeaker(color: Color, w: Float, h: Float) {
     val pts = listOf(
         Offset(w * 0.02f, h * 0.34f), Offset(w * 0.20f, h * 0.34f),
@@ -93,7 +93,7 @@ private fun DrawScope.drawWave(color: Color, w: Float, h: Float, radius: Float, 
     )
 }
 
-/** Volume down (approved v4): speaker with Vol up's inner wave alone - down reads
+/** Volume down: speaker with Vol up's inner wave alone - down reads
  * as "up minus the outer two rings", a matched pair with VolumeUpIcon. */
 @Composable
 fun VolumeDownIcon(color: Color, size: Dp = 22.dp, extraWave: Boolean = false) {
@@ -105,7 +105,7 @@ fun VolumeDownIcon(color: Color, size: Dp = 22.dp, extraWave: Boolean = false) {
     }
 }
 
-/** Volume up: speaker with three sound waves (the approved render's look). */
+/** Volume up: speaker with three sound waves. */
 @Composable
 fun VolumeUpIcon(color: Color, size: Dp = 22.dp, extraWave: Boolean = false) {
     Canvas(Modifier.size(size)) {
@@ -154,7 +154,7 @@ fun FullscreenIcon(color: Color, size: Dp = 22.dp, pressed: Boolean = false) {
     }
 }
 
-/** Chunky cross arrows for the Keyboard sheet (preferred over the thin text
+/** Chunky cross arrows for the Keyboard sheet (chosen over the thin text
  * glyphs): one filled polygon per direction, sharp clean tips. */
 enum class ArrowDir { Up, Down, Left, Right }
 
@@ -271,10 +271,15 @@ fun KeyboardIcon(color: Color, size: Dp = 22.dp) {
 /** Play triangle. Corners slightly blunted (roundedPoly, r = 0.025w) to match
  * the cursor/fullscreen/speaker artwork; straight sides and pointed shape kept. */
 @Composable
-fun PlayIcon(color: Color, size: Dp = 40.dp) {
+fun PlayIcon(color: Color, size: Dp = 40.dp, equilateral: Boolean = false) {
     Canvas(Modifier.size(size)) {
         val w = this.size.width; val h = this.size.height
-        val pts = listOf(
+        // equilateral: same 0.60h height, width = 0.866 * height, centroid kept at x = 0.5 (same as the default shape).
+        val pts = if (equilateral) listOf(
+            Offset(w * 0.327f, h * 0.20f),
+            Offset(w * 0.327f, h * 0.80f),
+            Offset(w * 0.847f, h * 0.50f),
+        ) else listOf(
             Offset(w * 0.34f, h * 0.20f),
             Offset(w * 0.34f, h * 0.80f),
             Offset(w * 0.82f, h * 0.50f),
