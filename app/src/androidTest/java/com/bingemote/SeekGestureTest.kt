@@ -9,6 +9,7 @@ import androidx.test.uiautomator.Until
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import kotlin.concurrent.thread
 
@@ -30,18 +31,24 @@ import kotlin.concurrent.thread
  * pipeline (runs 39955727138/39956293965), freezing every later tree query.
  */
 class SeekGestureTest {
+    @get:Rule val failureDump = FailureDumpRule()
     @Test
     fun continuousHoldThenSlide() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val device = UiDevice.getInstance(instrumentation)
+        val pkg = instrumentation.targetContext.packageName
         // am instrument force-stops the app, so the shell's seeded launch is gone:
         // relaunch with the rig extras from here (runs as shell).
-        device.executeShellCommand(
-            "am start -n com.bingemote/.MainActivity --es screen main --ez demostatus true"
+        device.wakeUp()
+        device.executeShellCommand("wm dismiss-keyguard")
+        val launchOut = device.executeShellCommand(
+            "am start -n " + pkg + "/com.bingemote.MainActivity --es screen main --ez demostatus true"
         )
         // Seed: 25:00 elapsed / -1:25:24 remaining / 1:50:24 total.
         val seeded = device.wait(Until.findObject(By.text("25:00")), 15000)
-        assertNotNull("seeded demo seek block did not appear", seeded)
+        val diag = "launch='" + launchOut + "' pid='" + device.executeShellCommand("pidof " + pkg) +
+            "' focus='" + device.executeShellCommand("dumpsys window | grep mCurrentFocus") + "'"
+        assertNotNull("seeded demo seek block did not appear; " + diag, seeded)
         assertNotNull("play/pause button not found after launch",
             device.wait(Until.findObject(By.desc("Pause")), 8000))
         Thread.sleep(1500)
