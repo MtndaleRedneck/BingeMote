@@ -21,11 +21,19 @@ class RefinementsUiTest {
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
             .putExtra("screen", screen).putExtra("pcdemo", "true").putExtra("statuscase", "cur-g"))
     }
+    @Test fun yourPcUnpairedIsHonest() {
+        Store(ctx).helperToken = ""
+        launch("yourpc")
+        assertNotNull("unpaired Your PC must say not paired", device.wait(Until.findObject(By.text("Not paired")), 30000))
+        assertNotNull(device.findObject(By.text("This phone isn't paired with a PC yet.")))
+        assertTrue(!device.hasObject(By.text("Everything is set up. Nothing to do here.")))
+    }
     @Test fun yourPcCaptionAndPairButtonFit() {
-        // Model an existing paired install, not the prior test's empty token.
+        // Model an existing install with an old plain token, not the prior test's empty token.
         Store(ctx).helperToken = "fixture-paired-token"
         launch("yourpc")
-        val caption = device.wait(Until.findObject(By.text("Attempting to reconnect in the background")), 30000)
+        // A fake plain token is an old-style pairing: the honest state is "Needs re-pairing" with this caption (never a green Connected).
+        val caption = device.wait(Until.findObject(By.text("This phone's saved pairing no longer connects. Pair again to fix it.")), 30000)
         assertNotNull("caption missing/truncated", caption)
         val button = device.findObject(By.text("Pair again"))
         assertNotNull(button)
