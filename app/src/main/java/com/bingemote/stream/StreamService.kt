@@ -55,12 +55,19 @@ class StreamService : Service() {
         super.onCreate()
         serving = true
         val nm = getSystemService(NotificationManager::class.java)
-        // Android forces exactly one thing here: a foreground service must show SOME notification
-        // while it runs (startForeground requires one) - there is no supported way to run it with
-        // none. The smallest result the platform allows: a MIN-importance channel - silent, no
-        // status-bar icon, no badge, collapsed at the bottom of the shade. Channel importance is
-        // frozen once a channel exists on a device, so this is a NEW channel id and the old one
+        // Android forces exactly one thing here: a FOREGROUND service must show SOME notification
+        // while it runs. Two cases: when the shade-controls service (MediaControlsService) is
+        // already foreground, its controls card keeps this whole process foreground-imported, so
+        // this service stays simply STARTED - no second card at all (the owner's standing ask),
+        // and the 6h/24h dataSync budget is not even touched. When the controls are not up, the
+        // smallest result the platform allows: a MIN-importance channel - silent, no status-bar
+        // icon, no badge, collapsed at the bottom of the shade. Channel importance is frozen once
+        // a channel exists on a device, so this is a NEW channel id and the old one
         // (IMPORTANCE_LOW) is deleted; the leftover channel entry vanishes from Settings on upgrade.
+        // If the controls service ever stops mid-stream, this service keeps running started with
+        // its wake + Wi-Fi locks and the watchdog still ends it on idle; re-promoting to foreground
+        // from the background is not attempted (Android 12+ can refuse it, and a refusal must never
+        // kill a playing movie).
         nm.deleteNotificationChannel(OLD_CHANNEL)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Streaming", NotificationManager.IMPORTANCE_MIN).apply {
@@ -83,7 +90,8 @@ class StreamService : Service() {
             .build()
         try {
             if (com.bingemote.BuildConfig.DEBUG && testForegroundRefusal) throw IllegalStateException("test: foreground start refused")
-            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) // type under verification
+            if (com.bingemote.MediaControlsService.foregroundUp) ev("created-under-controls") // controls card carries the ongoing state; no card of our own
+            else startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) // type under verification
         } catch (e: Exception) { fgRefused = true; ev("created-refused"); stopSelf() } // foreground start refused: end the service instead of crashing
     }
 

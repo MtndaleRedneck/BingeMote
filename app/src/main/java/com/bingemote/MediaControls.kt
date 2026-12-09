@@ -292,6 +292,11 @@ class MediaControlsService : Service() {
 
         /** Test seam: instrumented tests watch every real bar post (true = play glyph). */
         internal var postProbe: ((Boolean) -> Unit)? = null
+
+        /** True while this service runs foreground: its card already keeps the process
+         * foreground-imported, so StreamService serves under it WITHOUT its own card. */
+        @Volatile var foregroundUp = false
+            private set
         /** Debug-only barrier before atomic poll commit, never a production hook. */
         internal var beforePollCommit: (() -> Unit)? = null
         internal var beforePlaybackDelivery: (() -> Unit)? = null
@@ -492,6 +497,7 @@ class MediaControlsService : Service() {
             startForeground(NOTIF_ID, n)
         }
         foregroundStarted = true
+        foregroundUp = true
         lastRender = key
     }
 
@@ -507,6 +513,7 @@ class MediaControlsService : Service() {
             pollVersion.incrementAndGet()
             commandEpoch.incrementAndGet()
         }
+        foregroundUp = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         scope.cancel()
         super.onDestroy()
