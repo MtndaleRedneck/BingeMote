@@ -17,14 +17,18 @@ internal static class SelfUpdate
     /// says it, and the average speed since the download started.</summary>
     internal readonly record struct DownloadProgress(long Got, long Total, double BytesPerSec);
 
-    /// <summary>Fetch the installer to the temp folder and verify its SHA-256 when the
-    /// release published one. Returns the local path; throws on any failure. A download that
+    /// <summary>Fetch the installer to the temp folder and verify its SHA-256 (a release
+    /// without a digest is refused outright). Returns the local path; throws on any failure. A download that
     /// stalls for 60 seconds is canceled so the button never sits on "Downloading..." forever.
     /// Slow connections may take as long as they need: only silence counts. The watchdog's
     /// updating marker stays fresh for the whole download, so a long download followed by
     /// the install never looks like two separate gaps to the watchdog.</summary>
     public static async Task<string> Download(string version, string exeUrl, string? sha256, IProgress<DownloadProgress>? progress = null)
     {
+        // Zephyr round-5: no verified checksum, no execute - an undigested release asset is
+        // refused outright instead of being run unverified.
+        if (string.IsNullOrWhiteSpace(sha256))
+            throw new InvalidOperationException("The release has no SHA-256 digest; the download was not started.");
         using var stall = new CancellationTokenSource(TimeSpan.FromSeconds(60));
         var current = exeUrl;
         var markerWritten = false;
