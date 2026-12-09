@@ -110,4 +110,18 @@ object SecureHttp {
         } catch (e: Exception) { ProbeResult.UNREACHABLE }
         finally { try { s?.close() } catch (e: Exception) { } }
     }
+
+    /**
+     * An address that completed a handshake against the key stored in [record]. By convention [verify] is the only code that
+     * makes one, so address, port and the record it was proven against travel together. This is a code invariant inside the
+     * module, not a security boundary: the record check in updateAddress and the pin on every later connection carry the safety.
+     */
+    class VerifiedAddress internal constructor(val pcId: String, val host: String, val port: Int, val record: String)
+
+    /** Handshake-only check of [host]:[port] against the stored [record] (no application bytes). Null unless it matched. */
+    fun verify(record: String, host: String, port: Int, timeoutMs: Int = 3000): VerifiedAddress? {
+        val c = PairedCredential.decode(record) ?: return null
+        if (PairedCredential.of(c.pcId, c.pinHex, host, port, c.token) == null) return null
+        return if (probe(c.policy(), c.pcId, host, port, timeoutMs) == ProbeResult.MATCH) VerifiedAddress(c.pcId, host, port, record) else null
+    }
 }
