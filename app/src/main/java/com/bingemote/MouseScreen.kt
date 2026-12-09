@@ -112,8 +112,13 @@ fun MouseScreen(remote: RemoteState, startKeyboardOpen: Boolean = false, onBack:
     }
     DisposableEffect(commands) { onDispose {
         commands.close()
-        // Always release a held mouse button when leaving this screen.
+        // Best-effort release of EVERY button this screen can hold (left and
+        // right) when leaving: releasing only "left" would strand a held right
+        // button pressed on the PC. Not a guarantee: a press already draining
+        // through the command channel can land after these releases, and the
+        // fire-and-forget queue itself can drop them if the line is down.
         HelperClient.io.execute { try { HelperClient.button(host, port, token, "left", false) } catch (_: Exception) {} }
+        HelperClient.io.execute { try { HelperClient.button(host, port, token, "right", false) } catch (_: Exception) {} }
     } }
     fun fire(block: () -> Unit): Boolean {
         val queued = commands.trySend(block).isSuccess
@@ -143,12 +148,11 @@ fun MouseScreen(remote: RemoteState, startKeyboardOpen: Boolean = false, onBack:
                             var lastSentAt = 0L
                             while (isActive) {
                                 // Send-when-free: the next batch leaves the moment the previous one
-                                // landed (paced to at most ~60/sec), so the rate follows the
+                                // landed (paced to at most ~120/sec), so the rate follows the
                                 // connection - fast on a healthy LAN, self-throttling when it's not.
                                 val sendStarted = System.currentTimeMillis()
                                 landed?.await()
                                 val stalledMs = if (landed != null) System.currentTimeMillis() - sendStarted else 0L
-                                // 8 ms floor: ~120 batches/sec, trackpad-like update rate.
                                 val pace = lastSentAt + 8 - System.currentTimeMillis()
                                 if (pace > 0) delay(pace)
                                 // Moves ride the same channel as buttons and scrolls, so a
