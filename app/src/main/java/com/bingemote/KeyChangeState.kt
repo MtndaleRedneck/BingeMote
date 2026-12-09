@@ -13,8 +13,16 @@ import java.util.concurrent.ConcurrentHashMap
  */
 internal object KeyChangeState {
     private val changed: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    fun mark(pcId: String) { changed.add(pcId) }
+    private val generations = ConcurrentHashMap<String, Long>()
+    private val lock = Any()
+    /** Every mismatch bumps the PC's generation, even when the latch is already set, so a probe can tell a newer mismatch from the one it started with. */
+    fun mark(pcId: String) { synchronized(lock) { generations.merge(pcId, 1L) { a, b -> a + b }; changed.add(pcId) } }
     fun clear(pcId: String) { changed.remove(pcId) }
+    fun generation(pcId: String): Long = generations[pcId] ?: 0L
+    /** Lifts the latch only if no mismatch was recorded since [expectedGeneration] was read (atomic with [mark]). */
+    fun clearIfUnchanged(pcId: String, expectedGeneration: Long): Boolean = synchronized(lock) {
+        if ((generations[pcId] ?: 0L) != expectedGeneration) false else { changed.remove(pcId); true }
+    }
     fun isChanged(pcId: String?): Boolean = pcId != null && changed.contains(pcId)
-    internal fun resetForTests() = changed.clear()
+    internal fun resetForTests() { changed.clear(); generations.clear() }
 }
