@@ -441,7 +441,7 @@ internal sealed class HttpServer : IDisposable
 
                 default:
                     if (!Authorized(req)) { Reply(res, 401, "{\"error\":\"bad token\"}"); return; }
-                    RouteCommand(path, ReadBody(req), res);
+                    RouteCommand(path, ReadBody(req), res, req.Headers["X-BingeMote-Token"] ?? "");
                     return;
             }
         }
@@ -808,7 +808,22 @@ internal sealed class HttpServer : IDisposable
         return true;
     }
 
-    private static void RouteCommand(string path, string body, HttpListenerResponse res)
+    /// <summary>A button frame over HTTP from the phone with this token: a press can be swallowed, a release only when it
+    /// matches a press swallowed for the same phone and button (see PowerWake.ShouldSwallowButton). A body that cannot be read
+    /// falls back to the old rule (the command parse below then fails the same way it always did).</summary>
+    private static bool SwallowHttpButton(string body, string token)
+    {
+        try
+        {
+            using var d = JsonDocument.Parse(string.IsNullOrWhiteSpace(body) ? "{}" : body);
+            var r = d.RootElement;
+            var button = r.TryGetProperty("button", out var bp) && bp.ValueKind == JsonValueKind.String ? bp.GetString() : null;
+            return PowerWake.ShouldSwallowButton(token, button, r.GetProperty("down").GetBoolean());
+        }
+        catch (Exception) { return PowerWake.ShouldSwallowDiscrete(); }
+    }
+
+    private static void RouteCommand(string path, string body, HttpListenerResponse res, string token)
     {
         // First press while the screen is dark only wakes it - the tap's action is
         // swallowed whole, never half-applied. Continuous touchpad/scroll input is
@@ -817,6 +832,7 @@ internal sealed class HttpServer : IDisposable
         {
             "/volume/get" => false,
             "/mouse/move" or "/mouse/scroll" or "/mouse/zoom" => PowerWake.ShouldSwallowContinuous(),
+            "/mouse/button" => SwallowHttpButton(body, token),
             _ => PowerWake.ShouldSwallowDiscrete(),
         };
         if (swallowed)
@@ -981,7 +997,9 @@ internal sealed class HttpServer : IDisposable
             }
             // First touch while the screen is dark only wakes it: the frame is consumed
             // whole (no half-gestures, no leaked clicks) and nothing is injected.
-            if (cmd == "button" ? PowerWake.ShouldSwallowDiscrete() : PowerWake.ShouldSwallowContinuous()) return;
+            if (cmd == "button"
+                ? PowerWake.ShouldSwallowButton(token, r.TryGetProperty("button", out var wb) && wb.ValueKind == JsonValueKind.String ? wb.GetString() : null, r.GetProperty("down").GetBoolean())
+                : PowerWake.ShouldSwallowContinuous()) return;
             switch (cmd)
             {
                 case "move": MoveDiag.RecordMove(viaLiveSocket: true); InputSender.Move((float)r.GetProperty("dx").GetDouble(), (float)r.GetProperty("dy").GetDouble()); break;
