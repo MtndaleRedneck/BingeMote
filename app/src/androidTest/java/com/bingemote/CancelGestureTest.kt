@@ -10,6 +10,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
 import kotlin.concurrent.thread
 
@@ -33,16 +34,24 @@ import kotlin.concurrent.thread
  * interruption test takes focus away with a real activity switch instead.
  */
 class CancelGestureTest {
+    @get:Rule val failureDump = FailureDumpRule()
     private val instrumentation = InstrumentationRegistry.getInstrumentation()
     private val device = UiDevice.getInstance(instrumentation)
+    private var lastLaunch: String? = null
+    private val pkg = instrumentation.targetContext.packageName
 
     private fun launch(style: String): android.graphics.Rect {
-        device.executeShellCommand(
-            "am start -n com.bingemote/.MainActivity --es screen main --es cancelstyle $style --ez demostatus true"
+        device.wakeUp()
+        device.executeShellCommand("wm dismiss-keyguard")
+        lastLaunch = device.executeShellCommand(
+            "am start -n " + pkg + "/com.bingemote.MainActivity --es screen main --es cancelstyle $style --ez demostatus true"
         )
+        val seeded = device.wait(Until.findObject(By.text("25:00")), 15000)
         assertNotNull(
-            "seeded demo seek block did not appear",
-            device.wait(Until.findObject(By.text("25:00")), 15000),
+            "seeded demo seek block did not appear; launch='" + lastLaunch + "' pid='" +
+                device.executeShellCommand("pidof " + pkg) + "' focus='" +
+                device.executeShellCommand("dumpsys window | grep mCurrentFocus") + "'",
+            seeded,
         )
         // Cold launches place the measured layout a beat after the first text
         // composes; a gesture fired at the not-yet-placed bar lands on whatever
@@ -219,8 +228,10 @@ class CancelGestureTest {
         assertFalse("interrupted drag issued a seek: $log", log.contains("seekTo"))
         assertFalse("interrupted drag toggled play/pause: $log", log.contains("togglePause"))
         // Back to the seeded main screen; the counters sit at the polled seed.
-        device.executeShellCommand(
-            "am start -n com.bingemote/.MainActivity --es screen main --es cancelstyle ring --ez demostatus true"
+        device.wakeUp()
+        device.executeShellCommand("wm dismiss-keyguard")
+        lastLaunch = device.executeShellCommand(
+            "am start -n " + pkg + "/com.bingemote.MainActivity --es screen main --es cancelstyle ring --ez demostatus true"
         )
         assertNotNull(
             "main screen did not come back after the interruption",
