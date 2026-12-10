@@ -38,6 +38,7 @@ class MoviesStaleLoadTest {
     private var savedPrefs: Map<String, Any?>? = null
     private var savedVlcPassword: String? = null
     private var savedHelperToken: String? = null
+    private var savedRelayTarget: Int = Int.MIN_VALUE
     private var scenario: ActivityScenario<MainActivity>? = null
 
     // Leave no trace for the next class. This test seeds the shared "settings" prefs and the two secrets the VLC stub
@@ -48,6 +49,7 @@ class MoviesStaleLoadTest {
         savedPrefs = ctx.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).all.toMap()
         savedVlcPassword = Store(ctx).vlcPassword
         savedHelperToken = Store(ctx).helperToken
+        savedRelayTarget = HapticTickTest.StatusStub.relayTargetPort
     }
 
     @After fun restoreStateAndFinishActivity() {
@@ -71,6 +73,11 @@ class MoviesStaleLoadTest {
                 savedVlcPassword?.let { Store(ctx).vlcPassword = it }
                 savedHelperToken?.let { Store(ctx).helperToken = it }
             }
+            if (savedRelayTarget != Int.MIN_VALUE) HapticTickTest.StatusStub.relayTargetPort = savedRelayTarget
+            savedRelayTarget = Int.MIN_VALUE
+            // The test pairs through the real secure save path; pairing residue is process-
+            // and disk-wide, so forget it through the production path too.
+            SecurePairSave.forget(Store(ctx).securePairStore)
         }
     }
 
@@ -124,7 +131,12 @@ class MoviesStaleLoadTest {
         val releaseA = CountDownLatch(1)
         TwoRequestVlc(releaseA).use { stub ->
             stub.start()
-            HapticTickTest.seedPrefs(ctx, false, stub.port)
+            // Post-pairing-rework the phone reaches VLC ONLY through the paired helper's
+            // /vlc/relay: an unpaired seed makes every request fail closed before any bytes
+            // reach the stub. Pair through the real secure save path and aim the fake
+            // helper's relay at this test's plaintext stub, so request A and B are real.
+            HapticTickTest.StatusStub.relayTargetPort = stub.port
+            HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
             Store(ctx).moviesPath = "C:\\Movies"
             Store(ctx).moviesPhoneTreeUri = ""
             scenario = ActivityScenario.launch(Intent(ctx, MainActivity::class.java)
