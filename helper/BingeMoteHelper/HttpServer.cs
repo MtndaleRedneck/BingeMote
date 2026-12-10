@@ -20,6 +20,15 @@ internal sealed class HttpServer : IDisposable
     // so the automatic command can never land after a pick that bumped the counter.
     private static readonly SemaphoreSlim _subGate = new(1, 1);
 
+    // A play bumps the generation under the same gate, held only for the increment, so the automatic
+    // command's check-then-send cannot interleave with a new play.
+    private static async Task<int> BumpPlayGen()
+    {
+        await _subGate.WaitAsync();
+        try { return Interlocked.Increment(ref _playGen); }
+        finally { _subGate.Release(); }
+    }
+
     private static async Task SubtitlesOffOnceStarted(int vport, string vpw, int gen)
     {
         try
@@ -359,7 +368,7 @@ internal sealed class HttpServer : IDisposable
                             query += "&option=" + Uri.EscapeDataString(":video-title=" + title);
                         }
                         var (vport, vpw) = VlcLoopbackTarget();
-                        var playGen = Interlocked.Increment(ref _playGen);
+                        var playGen = await BumpPlayGen();
                         var vlcUp = await Movies.EnsureVlcRunning(vport, vpw, req.LocalEndPoint.Address);
                         if (vlcUp != null) { Reply(res, 500, vlcUp); return; }
                         var answer = await VlcRelay.Forward(vport, vpw, new VlcRelay.Checked("status.json", query));
