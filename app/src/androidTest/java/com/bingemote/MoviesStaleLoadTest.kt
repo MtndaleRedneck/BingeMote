@@ -145,7 +145,33 @@ class MoviesStaleLoadTest {
             assertNotNull("Home Movies button", btn)
             LoadGate.successes.clear()
             btn.click()
-            assertTrue("request A is in flight (held by the stub)", stub.aHeld.await(15, TimeUnit.SECONDS))
+            // DIAGNOSTIC BRANCH ONLY (tmp-bm-sc-diag2): the same 15s bound and the same final
+            // assertion as the candidate; the poll loop only CAPTURES evidence while waiting.
+            var aInFlight = stub.aHeld.await(0, TimeUnit.MILLISECONDS)
+            val aDeadline = android.os.SystemClock.elapsedRealtime() + 15_000
+            var diagN = 0
+            while (!aInFlight && android.os.SystemClock.elapsedRealtime() < aDeadline) {
+                Thread.sleep(1000)
+                aInFlight = stub.aHeld.await(0, TimeUnit.MILLISECONDS)
+                if (diagN < 5) {
+                    diagN += 1
+                    val dir = ctx.getExternalFilesDir(null)
+                    runCatching { device.takeScreenshot(java.io.File(dir, "bm-dumpscdiag-$diagN.png")) }
+                    runCatching { device.dumpWindowHierarchy(java.io.File(dir, "bm-dumpscdiag-$diagN.uix")) }
+                    runCatching {
+                        java.io.File(dir, "bm-dumpscdiag-$diagN.txt").writeText(buildString {
+                            appendLine("t=${System.currentTimeMillis()}")
+                            appendLine("browseRequests=${stub.browseRequests.get()} aHeldCount=${stub.aHeld.count}")
+                            appendLine("anrDialog=${device.findObject(By.textContains("isn't responding")) != null}")
+                            appendLine("relayTargetPort=${HapticTickTest.StatusStub.relayTargetPort}")
+                            appendLine("sharedTlsHelperPort=${HapticTickTest.sharedTlsHelper.port}")
+                            appendLine("sharedTlsHelper reqLog tail:")
+                            HapticTickTest.sharedTlsHelper.reqLog.takeLast(20).forEach { appendLine(it) }
+                        })
+                    }
+                }
+            }
+            assertTrue("request A is in flight (held by the stub)", aInFlight)
 
             val phone = device.wait(Until.findObject(By.text("Phone")), 10000)
             assertNotNull("PC | Phone selector shows Phone", phone)
