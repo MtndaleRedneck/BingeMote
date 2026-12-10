@@ -153,7 +153,31 @@ class MoviesStaleLoadTest {
             assertNotNull("Home Movies button", btn)
             LoadGate.successes.clear()
             btn.click()
-            assertTrue("request A is in flight (held by the stub)", stub.aHeld.await(15, TimeUnit.SECONDS))
+            // DIAGNOSTIC BRANCH ONLY (tmp-bm-sc-diag3*): same 15s bound and same final
+            // assertions as the candidate; the poll loops only CAPTURE evidence while waiting.
+            fun capDiag(n: Int, phase: String) {
+                val dir = ctx.getExternalFilesDir(null)
+                runCatching { device.takeScreenshot(java.io.File(dir, "bm-dump3-$phase-$n.png")) }
+                runCatching { device.dumpWindowHierarchy(java.io.File(dir, "bm-dump3-$phase-$n.uix")) }
+                runCatching {
+                    java.io.File(dir, "bm-dump3-$phase-$n.txt").writeText(buildString {
+                        appendLine("t=${System.currentTimeMillis()} phase=$phase")
+                        appendLine("browseRequests=${stub.browseRequests.get()} aHeldCount=${stub.aHeld.count}")
+                        appendLine("relayTargetPort=${HapticTickTest.StatusStub.relayTargetPort}")
+                        appendLine("sharedTlsHelper reqLog tail:")
+                        HapticTickTest.sharedTlsHelper.reqLog.takeLast(14).forEach { appendLine(it) }
+                    })
+                }
+            }
+            var aInFlight = stub.aHeld.await(0, TimeUnit.MILLISECONDS)
+            val aDeadline = android.os.SystemClock.elapsedRealtime() + 15_000
+            var capA = 0
+            while (!aInFlight && android.os.SystemClock.elapsedRealtime() < aDeadline) {
+                Thread.sleep(1000)
+                aInFlight = stub.aHeld.await(0, TimeUnit.MILLISECONDS)
+                if (capA < 5) { capA += 1; capDiag(capA, "a") }
+            }
+            assertTrue("request A is in flight (held by the stub)", aInFlight)
 
             val phone = device.wait(Until.findObject(By.text("Phone")), 10000)
             assertNotNull("PC | Phone selector shows Phone", phone)
@@ -162,7 +186,15 @@ class MoviesStaleLoadTest {
             val pc = device.wait(Until.findObject(By.text("PC")), 10000)
             assertNotNull("PC | Phone selector shows PC", pc)
             pc.click() // starts request B
-            assertTrue("B's rows are on screen", device.wait(Until.hasObject(By.text("Folder B1")), 15000))
+            var bShown = device.wait(Until.hasObject(By.text("Folder B1")), 0) != null
+            val bDeadline = android.os.SystemClock.elapsedRealtime() + 15_000
+            var capB = 0
+            while (!bShown && android.os.SystemClock.elapsedRealtime() < bDeadline) {
+                Thread.sleep(1000)
+                bShown = device.findObject(By.text("Folder B1")) != null
+                if (capB < 8) { capB += 1; capDiag(capB, "b") }
+            }
+            assertTrue("B's rows are on screen", bShown)
             assertEquals("exactly A and B were requested", 2, stub.browseRequests.get())
             assertNull("A has not answered yet", device.findObject(By.text("Folder A1")))
 
