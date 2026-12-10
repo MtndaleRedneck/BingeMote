@@ -205,6 +205,10 @@ class HapticTickTest {
         @Volatile var failStatus = false
         /** Answer the status endpoint 401 (VLC refuses the password). */
         @Volatile var failAuth = false
+        /** Opt-in: never answer GET /movies/list. HelperClient's read timeout turns the
+         *  hang into ConnectTimeout - the Movies screen's only VLC-relay fallback trigger.
+         *  Set by the stale-load test only; cleared by its @After. */
+        @Volatile var hangMoviesList = false
         private val isTls = tls != null
         @Volatile var beforeStatusResponse: (() -> Unit)? = null
         @Volatile var beforeCommandResponse: (() -> Unit)? = null
@@ -270,6 +274,11 @@ class HapticTickTest {
                                         val out = sock.getOutputStream()
                                         out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${pb.toByteArray().size}\r\nConnection: close\r\n\r\n$pb".toByteArray())
                                         out.flush(); sock.close(); return@thread
+                                    }
+                                    if (line.contains("/movies/list") && hangMoviesList) {
+                                        // Opt-in hang: no bytes ever; the socket closes with the stub.
+                                        reqLog += "${System.currentTimeMillis()} HANG /movies/list"
+                                        return@thread
                                     }
                                     if (failAuth) {
                                         val out = sock.getOutputStream()
