@@ -6,9 +6,11 @@ adb shell wm size 1080x2310
 adb shell wm density 480
 adb shell settings put system font_scale 1.0
 adb shell settings put global hide_error_dialogs 1
-adb shell am instrument -w -r -e class com.bingemote.TopBarParityTest,com.bingemote.HeaderGeometryTest,com.bingemote.stream.StreamServerAndroidTest,com.bingemote.stream.StreamServiceRefusalAndroidTest,com.bingemote.stream.StreamServiceCardDropTest,com.bingemote.stream.StreamServiceBackgroundBindAndroidTest,com.bingemote.stream.StreamServiceLifecycleTest,com.bingemote.stream.StreamServiceNoWifiTest,com.bingemote.stream.PhonePickerStorageTest,com.bingemote.stream.PhonePickerGrantTest,com.bingemote.stream.PhoneMoviesAndroidTest com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee parity-evidence/tests.txt || true
+# DIAGNOSTIC ORDER SWAP (tmp-bm-sc-diag only): the F3 stale-load session runs FIRST to isolate
+# order/environment effects from the batch. Test order only; assertions and verdict rules unchanged.
 # F3 call-site test: its own instrument session (UiAutomator), same fail-closed rule as the main session.
 adb shell am instrument -w -r -e class com.bingemote.MoviesStaleLoadTest com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee parity-evidence/tests-stale-load.txt || true
+adb shell am instrument -w -r -e class com.bingemote.TopBarParityTest,com.bingemote.HeaderGeometryTest,com.bingemote.stream.StreamServerAndroidTest,com.bingemote.stream.StreamServiceRefusalAndroidTest,com.bingemote.stream.StreamServiceCardDropTest,com.bingemote.stream.StreamServiceBackgroundBindAndroidTest,com.bingemote.stream.StreamServiceLifecycleTest,com.bingemote.stream.StreamServiceNoWifiTest,com.bingemote.stream.PhonePickerStorageTest,com.bingemote.stream.PhonePickerGrantTest,com.bingemote.stream.PhoneMoviesAndroidTest com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee parity-evidence/tests.txt || true
 # FailureDumpRule evidence (failure screenshot, hierarchy, logcat, paired capture; launcher-ANR before/after captures),
 # pulled right after the instrumentation sessions so a red run always carries the pixels. Evidence only, never changes the verdict.
 EVDIR=/sdcard/Android/data/com.bingemote/files
