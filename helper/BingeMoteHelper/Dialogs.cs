@@ -113,7 +113,7 @@ internal static class DialogLook
 }
 
 /// <summary>Builds the small pop-ups in the main window's own look: the same dark
-/// background and 24 px margin, the message on a rounded card (8 px, like the window's cards),
+/// background and 24 px margin, the message as plain text on that background (no inner card),
 /// 4 px rounded buttons, and a width narrower than the main window (360 vs 440+).</summary>
 internal static class PopupLook
 {
@@ -139,17 +139,9 @@ internal static class PopupLook
         var s = dlg.DeviceDpi / 96f;
         var clientW = DialogLook.Px(ClientWidth, s);
         var m = DialogLook.Px(24, s);          // same outer margin as the main window
-        var pad = DialogLook.Px(16, s);        // inner padding of a card
-        var cardW = clientW - 2 * m;
-        var label = DialogLook.Text(text, new Font("Segoe UI", 9.5f), fg, pad, pad, cardW - 2 * pad);
-        label.BackColor = card;
+        var label = DialogLook.Text(text, new Font("Segoe UI", 9.5f), fg, m, m, clientW - 2 * m);
+        label.BackColor = bg;
         label.AccessibleName = text;
-        var panel = new HelperWindow.RoundedPanel
-        {
-            Left = m, Top = m, Width = cardW, Height = label.Bottom + pad,
-            Radius = DialogLook.Px(8, s), BackColor = card, BorderColor = border,
-        };
-        panel.Controls.Add(label);
         var btnFont = new Font("Segoe UI", 8.5f);
         buttons = new HelperWindow.ReadableButton[labels.Length];
         for (var i = 0; i < labels.Length; i++)
@@ -159,10 +151,10 @@ internal static class PopupLook
             b.UseMnemonic = false;
             buttons[i] = b;
         }
-        var rowTop = panel.Bottom + DialogLook.Px(14, s);
+        var rowTop = label.Bottom + DialogLook.Px(16, s);
         DialogLook.RowRight(s, clientW - m, rowTop, buttons);
         dlg.ClientSize = new Size(clientW, buttons[0].Bottom + m);
-        dlg.Controls.Add(panel);
+        dlg.Controls.Add(label);
         foreach (var b in buttons) dlg.Controls.Add(b);
         return dlg;
     }
