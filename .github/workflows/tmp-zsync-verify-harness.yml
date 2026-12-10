@@ -1,0 +1,56 @@
+name: tmp zsync verify harness (non-publishing)
+# TEMPORARY branch-scoped native verification for the BingeMote zsync wiring on
+# tmp-bm-zsync-verify-harness. Runs on push to this branch only. Read-only: contents:read,
+# no secrets, and no publish, signing, staging or upload steps exist anywhere in this
+# workflow. It exercises the REAL checks explicitly:
+#   1. the zsync shared-code gate (tools/zsync/release-check.sh --side bm against both
+#      repos) for both release targets - the same command the build.yml zsync-gate runs;
+#   2. the fail-closed publication guard and the read-only publish-readiness script via
+#      their local test suite (scripts/zsync-publish-guard-test.sh: throwaway fixture repo
+#      and bare remote, no network, no credentials), including create-only reservation,
+#      same-SHA retry, taken-tag, inconclusive-lookup and annotated-tag refusals.
+on:
+  push:
+    branches: [tmp-bm-zsync-verify-harness]
+permissions:
+  contents: read
+jobs:
+  zsync-gate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: bm, fetch-depth: 0 }
+      - uses: actions/checkout@v4
+        with: { repository: '${{ github.repository_owner }}/Zephyr', path: zp, fetch-depth: 0 }
+      - name: Shared-code release check (fail closed) - app target
+        run: bash zp/tools/zsync/release-check.sh --side bm --target app --bm "$GITHUB_WORKSPACE/bm" --zp "$GITHUB_WORKSPACE/zp"
+      - name: Shared-code release check (fail closed) - pc target
+        run: bash zp/tools/zsync/release-check.sh --side bm --target pc --bm "$GITHUB_WORKSPACE/bm" --zp "$GITHUB_WORKSPACE/zp"
+
+  guard-and-readiness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Guard + readiness test suite (local fixture, no network)
+        run: bash scripts/zsync-publish-guard-test.sh
+      - name: Readiness on the real repo, non-publish shape (prints decision, must exit 0)
+        env:
+          GATE_RESULT: success
+          ZSYNC_RESULT: success
+          PUBLISH: 'false'
+          ONLY: all
+          TARGET: app
+        run: bash scripts/zsync-publish-readiness.sh
+      - name: 'Readiness fail-closed: publish shape with a failed gate refuses'
+        env:
+          GATE_RESULT: failure
+          ZSYNC_RESULT: success
+          PUBLISH: 'true'
+          ONLY: all
+          TARGET: app
+        run: |
+          set -euo pipefail
+          if bash scripts/zsync-publish-readiness.sh; then
+            echo "FAIL: publish-shaped readiness with failed gate was not refused" >&2; exit 1
+          fi
+          echo "ok: publish-shaped readiness refused on failed gate"
