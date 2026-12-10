@@ -44,6 +44,8 @@ class StreamService : Service() {
     private var server: StreamServer? = null
     /** Instance-local (no static state to reset): the foreground start was refused in onCreate. */
     @Volatile private var fgRefused = false
+    /** True when THIS instance posted its own MIN card (not created under the controls). Dropped when the controls come up. */
+    @Volatile private var ownCardPosted = false
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
     @Volatile private var watchdogStop = false
@@ -67,7 +69,8 @@ class StreamService : Service() {
         // If the controls service ever stops mid-stream, this service keeps running started with
         // its wake + Wi-Fi locks and the watchdog still ends it on idle; re-promoting to foreground
         // from the background is not attempted (Android 12+ can refuse it, and a refusal must never
-        // kill a playing movie).
+        // kill a playing movie). If the controls come up AFTER this card posted, the controls
+        // service calls controlsForegroundNow and this card is dropped then (dropOwnCard).
         nm.deleteNotificationChannel(OLD_CHANNEL)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Streaming", NotificationManager.IMPORTANCE_MIN).apply {
@@ -91,8 +94,21 @@ class StreamService : Service() {
         try {
             if (com.bingemote.BuildConfig.DEBUG && testForegroundRefusal) throw IllegalStateException("test: foreground start refused")
             if (com.bingemote.MediaControlsService.foregroundUp) ev("created-under-controls") // controls card carries the ongoing state; no card of our own
-            else startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) // type under verification
+            else { startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC); ownCardPosted = true } // type under verification
         } catch (e: Exception) { fgRefused = true; ev("created-refused"); stopSelf() } // foreground start refused: end the service instead of crashing
+        if (!fgRefused) active = this
+    }
+
+    /** The shade bar just became foreground: its card now carries the ongoing state, so this
+     *  card goes away THEN - not only when the stream starts under the controls. The service
+     *  stays STARTED with its wake + Wi-Fi locks and the watchdog; it does not re-promote from
+     *  the background (Android 12+ can refuse that, and a refusal must never kill a playing movie). */
+    internal fun dropOwnCard() {
+        if (!ownCardPosted) return
+        ownCardPosted = false
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        getSystemService(NotificationManager::class.java).cancel(NOTIF_ID)
+        ev("card-dropped-under-controls")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -169,6 +185,7 @@ class StreamService : Service() {
     }
 
     override fun onDestroy() {
+        if (active === this) active = null
         serving = false
         watchdogStop = true
         watchdog?.interrupt()
@@ -199,6 +216,15 @@ class StreamService : Service() {
         const val CHANNEL = "stream_min"
         const val NOTIF_ID = 4101
         const val ACTION_STOP = "com.bingemote.stream.STOP_STREAM"
+        /** The live instance, if any, so the shade bar can tell it to drop its card. */
+        @Volatile private var active: StreamService? = null
+        /** Called when the controls service becomes foreground: a serving card posted before that
+         *  moment is dropped then, so both cards never persist together. Hops to the main thread:
+         *  the controls poll posts from Dispatchers.IO. */
+        internal fun controlsForegroundNow() {
+            val svc = active ?: return
+            android.os.Handler(android.os.Looper.getMainLooper()).post { svc.dropOwnCard() }
+        }
         /** Debug-build test seam ONLY (BuildConfig.DEBUG gate at the use): the instrumented test sets and resets it. Not production state. */
         @Volatile internal var testForegroundRefusal = false
         /** Debug-build test seam ONLY: lifecycle events so a test can prove what a refused instance did NOT build. */

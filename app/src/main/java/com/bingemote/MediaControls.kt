@@ -498,6 +498,9 @@ class MediaControlsService : Service() {
         }
         foregroundStarted = true
         foregroundUp = true
+        // The serving card, if the stream service posted one before this card existed, drops now:
+        // this card carries the ongoing state from here on (the owner's standing ask).
+        com.bingemote.stream.StreamService.controlsForegroundNow()
         lastRender = key
     }
 
