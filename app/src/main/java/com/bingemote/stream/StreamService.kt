@@ -46,6 +46,8 @@ class StreamService : Service() {
     @Volatile private var fgRefused = false
     /** True when THIS instance posted its own MIN card (not created under the controls). Dropped when the controls come up. */
     @Volatile private var ownCardPosted = false
+    /** The MIN card, kept so it can be re-posted if the controls stop mid-stream. */
+    private var card: Notification? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
     @Volatile private var watchdogStop = false
@@ -66,11 +68,11 @@ class StreamService : Service() {
         // icon, no badge, collapsed at the bottom of the shade. Channel importance is frozen once
         // a channel exists on a device, so this is a NEW channel id and the old one
         // (IMPORTANCE_LOW) is deleted; the leftover channel entry vanishes from Settings on upgrade.
-        // If the controls service ever stops mid-stream, this service keeps running started with
-        // its wake + Wi-Fi locks and the watchdog still ends it on idle; re-promoting to foreground
-        // from the background is not attempted (Android 12+ can refuse it, and a refusal must never
-        // kill a playing movie). If the controls come up AFTER this card posted, the controls
-        // service calls controlsForegroundNow and this card is dropped then (dropOwnCard).
+        // If the controls come up AFTER this card posted, the controls service calls
+        // controlsForegroundNow and this card is dropped then (dropOwnCard). If the controls
+        // service ever stops mid-stream, controlsForegroundGone re-posts this minimal card, so the
+        // stream keeps foreground protection for the whole stream; a refused re-promote is logged
+        // and serving continues (a refusal must never kill a playing movie).
         nm.deleteNotificationChannel(OLD_CHANNEL)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Streaming", NotificationManager.IMPORTANCE_MIN).apply {
@@ -91,6 +93,7 @@ class StreamService : Service() {
             .addAction(0, "Stop", stopIntent)
             .setOngoing(true)
             .build()
+        card = notification
         try {
             if (com.bingemote.BuildConfig.DEBUG && testForegroundRefusal) throw IllegalStateException("test: foreground start refused")
             if (com.bingemote.MediaControlsService.foregroundUp) ev("created-under-controls") // controls card carries the ongoing state; no card of our own
@@ -101,14 +104,29 @@ class StreamService : Service() {
 
     /** The shade bar just became foreground: its card now carries the ongoing state, so this
      *  card goes away THEN - not only when the stream starts under the controls. The service
-     *  stays STARTED with its wake + Wi-Fi locks and the watchdog; it does not re-promote from
-     *  the background (Android 12+ can refuse that, and a refusal must never kill a playing movie). */
+     *  stays STARTED with its wake + Wi-Fi locks and the watchdog; if the bar later stops
+     *  mid-stream, repostCard brings the minimal card back. */
     internal fun dropOwnCard() {
         if (!ownCardPosted) return
         ownCardPosted = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         getSystemService(NotificationManager::class.java).cancel(NOTIF_ID)
         ev("card-dropped-under-controls")
+    }
+
+    /** The shade bar stopped mid-stream: the minimal card comes back so the stream keeps
+     *  foreground protection for the whole stream. This service was started from the foreground,
+     *  so promoting it again is the supported path (the Android 12+ restriction is on LAUNCHING a
+     *  foreground service from the background, not on a running service re-entering foreground);
+     *  a refusal must never kill a playing movie, so a failed re-post only logs and serving continues. */
+    internal fun repostCard() {
+        if (ownCardPosted) return
+        val n = card ?: return
+        try {
+            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            ownCardPosted = true
+            ev("card-reposted")
+        } catch (e: Exception) { ev("card-repost-refused") }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -224,6 +242,12 @@ class StreamService : Service() {
         internal fun controlsForegroundNow() {
             val svc = active ?: return
             android.os.Handler(android.os.Looper.getMainLooper()).post { svc.dropOwnCard() }
+        }
+        /** Called when the controls service stops being foreground: the minimal card comes back
+         *  so the stream keeps foreground protection (main-thread hop, same as the drop). */
+        internal fun controlsForegroundGone() {
+            val svc = active ?: return
+            android.os.Handler(android.os.Looper.getMainLooper()).post { svc.repostCard() }
         }
         /** Debug-build test seam ONLY (BuildConfig.DEBUG gate at the use): the instrumented test sets and resets it. Not production state. */
         @Volatile internal var testForegroundRefusal = false
