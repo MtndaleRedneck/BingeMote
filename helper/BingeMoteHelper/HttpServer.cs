@@ -109,6 +109,24 @@ internal sealed class HttpServer : IDisposable
                 return;
             }
 
+            // CSRF / DNS-rebinding guard: a browser page always sends Origin; the phone
+            // never does - refuse it outright. And the Host header must be an IP literal,
+            // localhost, or this machine's name, so a rebound DNS name (which would let a
+            // page READ a /pair answer) fails before any route runs.
+            if (req.Headers["Origin"] != null)
+            {
+                Reply(res, 403, "{\"error\":\"origin refused\"}");
+                return;
+            }
+            var hostName = (req.Headers["Host"] ?? "").Split(':')[0];
+            if (!(IPAddress.TryParse(hostName, out _)
+                  || hostName.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+                  || hostName.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase)))
+            {
+                Reply(res, 403, "{\"error\":\"bad host\"}");
+                return;
+            }
+
             var path = req.Url?.AbsolutePath?.TrimEnd('/') ?? "";
             switch (path)
             {
