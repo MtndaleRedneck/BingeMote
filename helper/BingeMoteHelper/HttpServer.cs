@@ -97,6 +97,21 @@ internal sealed class HttpServer : IDisposable
         }
     }
 
+    // The Host header may be a bracketed IPv6 literal ([fd00::1]:8492); a naive
+    // Split(':') would cut it at the first colon inside the brackets. Strip the
+    // brackets and any :port so IPAddress.TryParse sees the bare address.
+    internal static string HostNameFromHeader(string? hostHeader)
+    {
+        var h = (hostHeader ?? "").Trim();
+        if (h.StartsWith("[", StringComparison.Ordinal))
+        {
+            var close = h.IndexOf(']');
+            return close > 1 ? h.Substring(1, close - 1) : h;
+        }
+        var colon = h.IndexOf(':');
+        return colon >= 0 ? h.Substring(0, colon) : h;
+    }
+
     private async Task Handle(HttpListenerContext ctx)
     {
         try
@@ -127,7 +142,7 @@ internal sealed class HttpServer : IDisposable
                 Reply(res, 403, "{\"error\":\"origin refused\"}");
                 return;
             }
-            var hostName = (req.Headers["Host"] ?? "").Split(':')[0];
+            var hostName = HostNameFromHeader(req.Headers["Host"]);
             if (!(IPAddress.TryParse(hostName, out _)
                   || hostName.Equals("localhost", StringComparison.OrdinalIgnoreCase)
                   || hostName.Equals(Environment.MachineName, StringComparison.OrdinalIgnoreCase)))
