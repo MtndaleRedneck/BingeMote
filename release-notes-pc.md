@@ -1,3 +1,7 @@
+## v1.19.1 - (date stamped at publish)
+
+The Remove confirmation pop-up now matches the app's rounded design, with the right size and rounded buttons.
+
 ## v1.19.0 - (date stamped at publish)
 
 The pop-ups are sharp on scaled displays, and an update followed by opening BingeMote just works.
