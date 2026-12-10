@@ -440,6 +440,9 @@ internal sealed class HelperWindow : Form
     [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     private static extern IntPtr SendMessageW(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
 
+    [System.Runtime.InteropServices.DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern IntPtr SendMessageWInt(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
     private const int WM_CHANGEUISTATE = 0x0127;
     private const int UIS_CLEAR = 2;
     private const int UISF_HIDEFOCUS = 0x1;
@@ -494,13 +497,16 @@ internal sealed class HelperWindow : Form
             // Windows hides focus cues until keyboard input; an offscreen CI capture never
             // gets that UI-state change, so ShowFocusCues stays false and OnPaint skips the
             // ring. Ask the window to show them explicitly (WM_CHANGEUISTATE: clear HIDEFOCUS).
-            SendMessageW(Handle, WM_CHANGEUISTATE, (IntPtr)((UISF_HIDEFOCUS << 16) | UIS_CLEAR), null);
+            SendMessageWInt(Handle, WM_CHANGEUISTATE, (IntPtr)((UISF_HIDEFOCUS << 16) | UIS_CLEAR), IntPtr.Zero);
             Application.DoEvents();
             System.Threading.Thread.Sleep(200);
             try
             {
+                var cuesProp = typeof(System.Windows.Forms.Control).GetProperty("ShowFocusCues",
+                    System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var cues = cuesProp != null && (bool)cuesProp.GetValue(_pair);
                 var dp = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path) ?? ".", "window-focus-diag.txt");
-                System.IO.File.WriteAllText(dp, "pair.Focused=" + _pair.Focused + " pair.Enabled=" + _pair.Enabled + " pair.ShowFocusCues=" + _pair.ShowFocusCues);
+                System.IO.File.WriteAllText(dp, "pair.Focused=" + _pair.Focused + " pair.Enabled=" + _pair.Enabled + " pair.ShowFocusCues=" + cues);
             }
             catch { }
         }
