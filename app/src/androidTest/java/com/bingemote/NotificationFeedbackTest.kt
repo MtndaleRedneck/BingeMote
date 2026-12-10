@@ -190,7 +190,6 @@ class HapticTickTest {
              *  Vlc side no longer contacts VLC's own port). Tests run sequentially in one
              *  process and each starts its own plaintext stub before driving the app. */
             @Volatile internal var relayTargetPort: Int = -1
-                private set
         }
 
         val polls = AtomicInteger(0)
