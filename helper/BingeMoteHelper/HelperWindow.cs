@@ -439,6 +439,10 @@ internal sealed class HelperWindow : Form
     /// DrawToBitmap renders in memory, so no visible desktop is needed.</summary>
     [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
     private static extern IntPtr SendMessageW(IntPtr hWnd, int msg, IntPtr wParam, string lParam);
+
+    private const int WM_CHANGEUISTATE = 0x0127;
+    private const int UIS_CLEAR = 2;
+    private const int UISF_HIDEFOCUS = 0x1;
     private const int EM_SETCUEBANNER = 0x1501;
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
@@ -487,11 +491,16 @@ internal sealed class HelperWindow : Form
                 Application.DoEvents();
                 System.Threading.Thread.Sleep(120);
             }
+            // Windows hides focus cues until keyboard input; an offscreen CI capture never
+            // gets that UI-state change, so ShowFocusCues stays false and OnPaint skips the
+            // ring. Ask the window to show them explicitly (WM_CHANGEUISTATE: clear HIDEFOCUS).
+            SendMessageW(Handle, WM_CHANGEUISTATE, (IntPtr)((UISF_HIDEFOCUS << 16) | UIS_CLEAR), null);
+            Application.DoEvents();
             System.Threading.Thread.Sleep(200);
             try
             {
                 var dp = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path) ?? ".", "window-focus-diag.txt");
-                System.IO.File.WriteAllText(dp, "pair.Focused=" + _pair.Focused + " pair.Enabled=" + _pair.Enabled);
+                System.IO.File.WriteAllText(dp, "pair.Focused=" + _pair.Focused + " pair.Enabled=" + _pair.Enabled + " pair.ShowFocusCues=" + _pair.ShowFocusCues);
             }
             catch { }
         }

@@ -343,6 +343,8 @@ jobs:
           $env:BINGEMOTE_WINDOW_SHOT = "$PWD\helper\window-focus.png"
           & helper/shot/BingeMote.exe --window-shot-focus
           if ($LASTEXITCODE -ne 0) { throw "Focus-cue capture failed: $LASTEXITCODE" }
+          $waited = 0
+          while (-not (Test-Path "helper/window-focus.png") -and $waited -lt 15) { Start-Sleep -Seconds 1; $waited++ }
           if (-not (Test-Path "helper/window-focus.png")) { throw "Missing focus-cue capture" }
 
       - name: Upload the window shot
