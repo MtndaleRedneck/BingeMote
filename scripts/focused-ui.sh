@@ -60,12 +60,25 @@ done
 # lines also read /sdcard root while the writers use the files dir). Placement: after
 # all instrument asserts, before the script's existing exit checks, so a failure is
 # collected first and still propagates through the unchanged grep asserts.
-if dump_listing=$(adb shell "ls /sdcard/Android/data/com.bingemote/files/ 2>/dev/null"); then :; else
-  ls_rc=$?; echo "PULL DIAG: evidence dir listing failed (rc=$ls_rc) - cannot confirm which failure evidence exists this run"; dump_listing=""
-fi
-dumps=$(printf '%s\n' "$dump_listing" | tr -d '\r' | grep -E '^bm-(dump|obs|stublog|logcat|andialog|dismissed-dialogs|setup-selected-pc-fail|setup-pin-fail|setup-viewport|setup-confirmed-address-fail)' || true)
-if [ -z "$dumps" ]; then echo "PULL DIAG: no FailureDumpRule/test-failure evidence files listed (none written, or listing failed above)"; fi
-for dump in $dumps; do pull_device_file "$dump" focused-ui; done
+pull_failure_dumps() {
+  local dir="$1" dump_listing ls_rc dumps dump
+  mkdir -p "$dir"
+  if dump_listing=$(adb shell "ls /sdcard/Android/data/com.bingemote/files/ 2>/dev/null"); then :; else
+    ls_rc=$?; echo "PULL DIAG: evidence dir listing failed (rc=$ls_rc) - cannot confirm which failure evidence exists this run"; dump_listing=""
+  fi
+  dumps=$(printf '%s\n' "$dump_listing" | tr -d '\r' | grep -E '^bm-(dump|obs|stublog|logcat|andialog|dismissed-dialogs|setup-selected-pc-fail|setup-pin-fail|setup-viewport|setup-confirmed-address-fail)' || true)
+  if [ -z "$dumps" ]; then echo "PULL DIAG: no FailureDumpRule/test-failure evidence files listed (none written, or listing failed above)"; fi
+  for dump in $dumps; do
+    if [ "$dir" = focused-ui/retry ]; then
+      case "$dump" in
+        bm-dump*connectedThenDropReadsZeroThenReconnects.*|bm-obs*|bm-stublog-connectedDrop.txt|bm-logcat-connectedDrop.txt) ;;
+        *) continue ;;
+      esac
+    fi
+    pull_device_file "$dump" "$dir"
+  done
+}
+pull_failure_dumps focused-ui
 
 adb shell am force-stop com.bingemote
 adb shell am start -n com.bingemote/.MainActivity --es screen main --es lockcontrols true
@@ -94,9 +107,20 @@ if grep -Eq 'INSTRUMENTATION_FAILED|INSTRUMENTATION_RESULT: shortMsg|Process cra
   echo "FOCUSED-UI GATE FAIL: crash or instrumentation failure marker in output"; exit 1
 fi
 if grep -Eq 'FAILURES!!!' focused-ui/tests.txt; then
+  # Initial evidence is already stored above. Clear only the shared disconnect
+  # filenames so any second copies can be attributed to the isolated retry.
+  retry_evidence_clean=0
+  if adb shell "rm -f /sdcard/Android/data/com.bingemote/files/bm-dump*connectedThenDropReadsZeroThenReconnects.* /sdcard/Android/data/com.bingemote/files/bm-obs* /sdcard/Android/data/com.bingemote/files/bm-stublog-connectedDrop.txt /sdcard/Android/data/com.bingemote/files/bm-logcat-connectedDrop.txt"; then
+    retry_evidence_clean=1
+  else
+    echo "CLEAR RETRY DIAG: initial disconnect files could not be cleared"
+  fi
   if bash "$(dirname "$0")/flake-retry.sh" focused-ui/tests.txt focused-ui/flake-retry.txt "$EXPECTED_TESTS"; then
     FLAKE_RETRIED=1; echo "FOCUSED-UI NOTE: known flake(s) passed on retry; see focused-ui/flake-retry.txt"
   else
+    if [ "$retry_evidence_clean" -eq 1 ] && grep -Fq 'FLAKE RETRY: re-running com.bingemote.DisconnectedHomeUiTest#connectedThenDropReadsZeroThenReconnects once' focused-ui/flake-retry.txt; then
+      pull_failure_dumps focused-ui/retry
+    fi
     echo "FOCUSED-UI GATE FAIL: failure marker in instrumentation output"; exit 1
   fi
 fi
