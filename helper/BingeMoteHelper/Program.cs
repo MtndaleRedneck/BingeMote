@@ -240,6 +240,22 @@ internal static class Program
             return 0;
         }
 
+        // CI-only: the same render with a phone name typed, so the ENABLED Pair
+        // button gets a pixel review too (the plain shot leaves the box empty
+        // and the button disabled).
+        if (args.Contains("--window-shot-pair"))
+        {
+            Directory.CreateDirectory(DataDir);
+            LoadConfig();
+            lock (PhonesLock) { Phones.Clear(); }
+            ApplicationConfiguration.Initialize();
+            using var shot = new HelperWindow(windowShot: true);
+            var shotPath = Environment.GetEnvironmentVariable("BINGEMOTE_WINDOW_SHOT")
+                ?? Path.Combine(DataDir, "window-pair.png");
+            shot.ShowOffscreenAndCaptureWithName(shotPath, "Kitchen Pixel");
+            return 0;
+        }
+
         // CI-only: render the volume pop-up (SPEC's 60% example, normal + muted) and exit.
         if (args.Contains("--osd-shot"))
         {
