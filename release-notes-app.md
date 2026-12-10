@@ -1,6 +1,7 @@
 ## v1.25.4 - (date stamped at publish)
 
-Skip this version is gone from the update pop-up, so every new version is shown. Release dates now use New York time.
+- The app reconnects more reliably after a PC or network change, and tells you when you actually need to pair again.
+- The update pop-up no longer offers to skip a version.
 
 ## v1.25.3 - (date stamped at publish)
 
