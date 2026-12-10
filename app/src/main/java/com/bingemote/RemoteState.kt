@@ -27,6 +27,9 @@ class RemoteState(
     // Test seam for the heal probe below: production keeps the real helper call (same IO hop,
     // same swallow - a probe failure must never break the poll); unit tests inject a probe that
     // mutates the store mid-flight to prove the generation fence drops the stale cycle.
+    // Test seam for rediscovery admission (Zephyr's RediscoverAdmission: one attempt in flight plus a
+    // 60 s gap, so a dead PC cannot mean a UDP broadcast every failed poll). Production keeps the default.
+    internal val rediscoverAdmission: RediscoverAdmission = RediscoverAdmission(),
     internal val healKeyChangeProbe: suspend (String) -> Unit = { pcId ->
         withContext(Dispatchers.IO) { runCatching { HelperClient.healKeyChange(pcId) } }
     },
@@ -157,7 +160,6 @@ class RemoteState(
     private var lastConnectedAt = 0L
     private var failures = 0
     private var helperFailures = 0
-    private var rediscovering = false
     private var closedPolls = 0
     private var lastMediaKey: String? = null
 
@@ -373,30 +375,27 @@ class RemoteState(
         }
     }
 
-    /** The laptop's IP changes with DHCP: ask the network for the helper and update the address. */
-    fun rediscover() {
-        if (rediscovering) return
-        rediscovering = true
-        scope.launch(Dispatchers.IO) {
-            try {
-                // One attempt, the same rule as Zephyr (HelperMove): the saved endpoint is pinged first (pinned, the token goes only to the
-                // SAVED endpoint). Otherwise discovered helpers are handshake-checked against the STORED key with no token and no application
-                // bytes, and only a key match can move the stored address. The token is never sent to a discovered host. The record is the
-                // identity, never the discovery data. A legacy (non-secure) record reads as "pair again": nothing moves for it.
-                val r = rediscoverOnce(store, pingSaved = { c -> HelperClient.ping(c.host, c.port, c.token) }, discover = { HelperClient.discover(3000) })
-                when (r) {
-                    is RediscoveryResult.SavedEndpointSeen -> failures = 0
-                    is RediscoveryResult.Moved -> withContext(Dispatchers.Main) {
-                        // Check+publish are ONE atomic section under pairingLock (the generation was captured under that same lock
-                        // with the write): a repair or forget can never slip between them and lend the old address and token to the new pairing.
-                        if (store.runIfPairingCurrent(r.generation) { publishAddress(r.host, r.port, r.token) } != null) {
-                            failures = 0
-                        }
+    /** The laptop's IP changes with DHCP: ask the network for the helper and update the address.
+     *  One attempt in flight plus a 60 s gap through the shared atomic admission (Zephyr parity); the
+     *  admission's completion handler is the only release, so a cancelled-before-start job cannot wedge it.
+     *  The returned Job is a test seam (null when the call was not admitted). */
+    fun rediscover(): Job? {
+        return rediscoverAdmission.launchIfAdmitted(scope, Dispatchers.IO) {
+            // One attempt, the same rule as Zephyr (HelperMove): the saved endpoint is pinged first (pinned, the token goes only to the
+            // SAVED endpoint). Otherwise discovered helpers are handshake-checked against the STORED key with no token and no application
+            // bytes, and only a key match can move the stored address. The token is never sent to a discovered host. The record is the
+            // identity, never the discovery data. A legacy (non-secure) record reads as "pair again": nothing moves for it.
+            val r = rediscoverOnce(store, pingSaved = { c -> HelperClient.ping(c.host, c.port, c.token) }, discover = { HelperClient.discover(3000) })
+            when (r) {
+                is RediscoveryResult.SavedEndpointSeen -> failures = 0
+                is RediscoveryResult.Moved -> withContext(Dispatchers.Main) {
+                    // Check+publish are ONE atomic section under pairingLock (the generation was captured under that same lock
+                    // with the write): a repair or forget can never slip between them and lend the old address and token to the new pairing.
+                    if (store.runIfPairingCurrent(r.generation) { publishAddress(r.host, r.port, r.token) } != null) {
+                        failures = 0
                     }
-                    null -> Unit
                 }
-            } finally {
-                rediscovering = false
+                null -> Unit
             }
         }
     }
