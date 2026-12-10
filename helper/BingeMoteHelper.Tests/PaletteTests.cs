@@ -9,8 +9,7 @@ public class PaletteTests
     public void DarkPaletteMatchesAndroidThemeTokens()
     {
         Assert.Equal(unchecked((int)0xFFF97C02), HelperWindow.Orange.ToArgb());
-        // The ombre top is derived from the accent (c + (255 - c) * 0.20), never a hardcoded pair.
-        Assert.Equal(unchecked((int)0xFFFA9635), HelperWindow.ReadableButton.OmbreTop(HelperWindow.Orange).ToArgb());
+        Assert.Equal(unchecked((int)0xFFFB9E2E), HelperWindow.OrangeLight.ToArgb());
         Assert.Equal(unchecked((int)0xFF1B1B1E), HelperWindow.DarkBg.ToArgb());
         Assert.Equal(unchecked((int)0xFF26262D), HelperWindow.DarkCard.ToArgb());
         Assert.Equal(unchecked((int)0xFF2E2E36), HelperWindow.DarkCard2.ToArgb());
