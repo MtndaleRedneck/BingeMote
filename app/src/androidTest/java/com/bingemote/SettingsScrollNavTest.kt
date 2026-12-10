@@ -1,6 +1,7 @@
 package com.bingemote
 
 import android.content.Intent
+import android.os.SystemClock
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
@@ -22,15 +23,26 @@ class SettingsScrollNavTest {
     private val device = UiDevice.getInstance(inst)
 
     private fun onScreen(text: String): Boolean {
-        repeat(3) {
+        val deadline = SystemClock.elapsedRealtime() + 2_000
+        var sawStale = false
+        do {
             try {
-                val o = device.findObject(By.text(text)) ?: return false
-                val b = o.visibleBounds
-                return b.top >= 0 && b.bottom <= device.displayHeight && b.height() > 0
-            } catch (e: androidx.test.uiautomator.StaleObjectException) { /* node recycled mid-read: re-find */ }
-        }
-        // Unreadable after 3 fresh reads is neither on nor off screen: fail, never report "absent" (negative callers).
-        throw AssertionError("node for '$text' stayed stale across 3 fresh reads; on-screen state unknown")
+                val o = device.findObject(By.text(text))
+                if (o != null) {
+                    val b = o.visibleBounds
+                    return b.top >= 0 && b.bottom <= device.displayHeight && b.height() > 0
+                }
+                if (!sawStale) return false
+            } catch (_: androidx.test.uiautomator.StaleObjectException) {
+                sawStale = true
+                // Re-find after giving the accessibility tree time to settle. Immediate
+                // repeats can all see the same invalid handle after returning from a subpage.
+            }
+            if (SystemClock.elapsedRealtime() >= deadline) break
+            SystemClock.sleep(100)
+        } while (true)
+        // An unreadable node remains a test failure, not an absent row.
+        throw AssertionError("node for '$text' stayed stale after 2 seconds; on-screen state unknown")
     }
     private fun shot(name: String) =
         device.takeScreenshot(File(ctx.getExternalFilesDir(null), "bm-$name.png"))
