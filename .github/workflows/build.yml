@@ -456,8 +456,9 @@ jobs:
     # zsync shared-code gate for publication, mirroring Zephyr's release.yml zsync-gate:
     # every shared file this release touches must be in step with Zephyr, or a documented
     # difference (policy diverged/never class, or a SYNC-LOG pin). Fail closed: a failed,
-    # skipped or missing check stops publication. Runs on real publish dispatches only.
-    if: always() && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all'
+    # skipped or missing check stops publication. Read-only (contents:read, no secrets),
+    # so it runs on EVERY dispatch: verification never needs publish=true.
+    if: always() && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
