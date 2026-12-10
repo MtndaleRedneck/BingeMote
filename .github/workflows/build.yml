@@ -330,6 +330,8 @@ jobs:
           & helper/shot/BingeMote.exe --window-shot
           $env:BINGEMOTE_WINDOW_SHOT = "$PWD\helper\window-pair.png"
           & helper/shot/BingeMote.exe --window-shot-pair
+          $env:BINGEMOTE_WINDOW_SHOT = "$PWD\helper\window-focus.png"
+          & helper/shot/BingeMote.exe --window-shot-focus
           $env:BINGEMOTE_DIALOG_SHOTS = "$PWD\helper"
           $dialogRun = Start-Process helper/shot/BingeMote.exe -ArgumentList '--dialog-shots' -PassThru
           if (-not $dialogRun.WaitForExit(45000)) { Stop-Process -Id $dialogRun.Id -Force; throw 'Native dialog fixture exceeded 45 second bound' }
@@ -348,6 +350,8 @@ jobs:
           path: |
             helper/window.png
             helper/window-pair.png
+            helper/window-focus.png
+            helper/window-focus-diag.txt
             helper/window-screen.png
             helper/window-diag.txt
             helper/dialog-*.png

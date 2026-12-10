@@ -256,6 +256,21 @@ internal static class Program
             return 0;
         }
 
+        // CI-only (diag branch): the pair render with real keyboard focus on the Pair
+        // button, for the focus-cue pixel check.
+        if (args.Contains("--window-shot-focus"))
+        {
+            Directory.CreateDirectory(DataDir);
+            LoadConfig();
+            lock (PhonesLock) { Phones.Clear(); }
+            ApplicationConfiguration.Initialize();
+            using var shot = new HelperWindow(windowShot: true);
+            var shotPath = Environment.GetEnvironmentVariable("BINGEMOTE_WINDOW_SHOT")
+                ?? Path.Combine(DataDir, "window-focus.png");
+            shot.ShowOffscreenAndCaptureFocused(shotPath, "Kitchen Pixel");
+            return 0;
+        }
+
         // CI-only: render the volume pop-up (SPEC's 60% example, normal + muted) and exit.
         if (args.Contains("--osd-shot"))
         {

@@ -450,6 +450,18 @@ internal sealed class HelperWindow : Form
         ShowOffscreenAndCapture(path);
     }
 
+    /// <summary>CI hook (diag branch only): render with a name typed and keyboard focus
+    /// ON the Pair button, so the dotted focus ring gets a pixel review. Focus arrives by
+    /// real Tab key presses because Windows hides focus cues until keyboard input.</summary>
+    internal void ShowOffscreenAndCaptureFocused(string path, string name)
+    {
+        _nameBox.Text = name;
+        _focusPairBeforeCapture = true;
+        ShowOffscreenAndCapture(path);
+    }
+
+    private bool _focusPairBeforeCapture;
+
     internal void ShowOffscreenAndCapture(string path)
     {
         // Shown at (0,0): offscreen coordinates make DWM skip composing the window,
@@ -467,6 +479,22 @@ internal sealed class HelperWindow : Form
         _firstRun.Visible = true;
         ApplyLayout();
         Application.DoEvents();
+        if (_focusPairBeforeCapture)
+        {
+            for (var t = 0; t < 12 && !_pair.Focused; t++)
+            {
+                SendKeys.SendWait("{TAB}");
+                Application.DoEvents();
+                System.Threading.Thread.Sleep(120);
+            }
+            System.Threading.Thread.Sleep(200);
+            try
+            {
+                var dp = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path) ?? ".", "window-focus-diag.txt");
+                System.IO.File.WriteAllText(dp, "pair.Focused=" + _pair.Focused + " pair.Enabled=" + _pair.Enabled);
+            }
+            catch { }
+        }
         // Capture 1: DWM-composed (PW_RENDERFULLCONTENT) so cue banners and
         // LinkLabel text that WM_PRINT (DrawToBitmap) drops still show.
         using (var bmp = new Bitmap(Width, Height))
