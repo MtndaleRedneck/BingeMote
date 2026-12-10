@@ -127,6 +127,10 @@ class MoviesStaleLoadTest {
         override fun close() { running.set(false); releaseA.countDown(); server.close() }
     }
 
+    @org.junit.After fun clearMoviesListHang() {
+        HapticTickTest.sharedTlsHelper.hangMoviesList = false
+    }
+
     @Test fun lateOlderPcListingNeverOverwritesTheNewerPcListing() {
         val releaseA = CountDownLatch(1)
         TwoRequestVlc(releaseA).use { stub ->
@@ -136,6 +140,10 @@ class MoviesStaleLoadTest {
             // reach the stub. Pair through the real secure save path and aim the fake
             // helper's relay at this test's plaintext stub, so request A and B are real.
             HapticTickTest.StatusStub.relayTargetPort = stub.port
+            // The fake helper must NOT answer /movies/list: a parseable-but-wrong 200
+            // ends the load on the error line, and only ConnectTimeout falls back to the
+            // VLC relay that produces requests A and B against the stub.
+            HapticTickTest.sharedTlsHelper.hangMoviesList = true
             HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
             Store(ctx).moviesPath = "C:\\Movies"
             Store(ctx).moviesPhoneTreeUri = ""
