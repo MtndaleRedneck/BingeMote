@@ -443,6 +443,13 @@ internal sealed class HelperWindow : Form
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
 
+    /// <summary>CI hook companion: render with a name typed so the Pair button is enabled.</summary>
+    internal void ShowOffscreenAndCaptureWithName(string path, string name)
+    {
+        _nameBox.Text = name;
+        ShowOffscreenAndCapture(path);
+    }
+
     internal void ShowOffscreenAndCapture(string path)
     {
         // Shown at (0,0): offscreen coordinates make DWM skip composing the window,
