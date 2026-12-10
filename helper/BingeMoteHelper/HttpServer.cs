@@ -955,7 +955,7 @@ internal sealed class HttpServer : IDisposable
                     Program.Log("Live mouse connection closed - the phone was removed.");
                     break;
                 }
-                DispatchWs(text.ToString(), pressed, ref lastSeq);
+                DispatchWs(text.ToString(), pressed, ref lastSeq, token);
                 text.Clear();
             }
         }
@@ -980,7 +980,7 @@ internal sealed class HttpServer : IDisposable
 
     /// <summary>Apply one frame from the live connection. Anything malformed costs nothing.
     /// Frame numbers are counted: a gap means a frame went missing between phone and PC.</summary>
-    private static void DispatchWs(string text, HashSet<string> pressed, ref long lastSeq)
+    private static void DispatchWs(string text, HashSet<string> pressed, ref long lastSeq, string token)
     {
         try
         {
