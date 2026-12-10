@@ -1,6 +1,8 @@
 ## v1.19.1 - (date stamped at publish)
 
-The Remove confirmation pop-up now matches the app's rounded design, with the right size and rounded buttons.
+- The Remove confirmation has rounded buttons and fits the app's design.
+- Improved handling of mouse-button input and protected saved playback positions when they can't be read.
+- Tightened checks on browser requests, and the helper now requires a verified checksum before installing an update.
 
 ## v1.19.0 - (date stamped at publish)
 
