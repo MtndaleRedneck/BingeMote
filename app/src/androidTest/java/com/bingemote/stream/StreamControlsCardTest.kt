@@ -54,6 +54,7 @@ class StreamControlsCardTest {
         androidx.test.uiautomator.UiDevice.getInstance(inst)
             .executeShellCommand("pm grant com.bingemote android.permission.POST_NOTIFICATIONS")
         posts.clear()
+        StreamService.testForegroundActive = false
         MediaControlsService.postProbe = { playing -> posts += playing }
     }
 
@@ -99,6 +100,7 @@ class StreamControlsCardTest {
             bound = runBlocking { StreamCoordinator.bind(ctx) }
             waitFor("stream card on the shared id", 15_000, { barDiag() }) { ids().contains(StreamService.NOTIF_ID) }
             assertTrue("serving", StreamService.serving)
+            assertTrue("foreground held from promotion", StreamService.testForegroundActive)
 
             // 2. Controls attach while streaming: one card, the controls row on the shared id.
             assertTrue("controls service start accepted", ctx.startService(bar) != null)
@@ -107,16 +109,33 @@ class StreamControlsCardTest {
             }
             assertFalse("no solo bar card while streaming", ids().contains(101))
             assertTrue("serving continues under the controls", StreamService.serving)
+            assertTrue("foreground held under the controls", StreamService.testForegroundActive)
             assertTrue("server still up under the controls", bound.server.baseUrl.startsWith("https://"))
 
             // 3. Controls detach mid-stream: the stream card returns on the shared id.
             ctx.stopService(bar)
+            // Continuous watch over the whole detach window: any miss of the shared id, or any
+            // drop of the foreground signal, fails - a first-appearance poll would not catch a gap.
+            val idGap = java.util.concurrent.atomic.AtomicBoolean(false)
+            val fgGap = java.util.concurrent.atomic.AtomicBoolean(false)
+            val watch = kotlin.concurrent.thread {
+                val deadline = System.currentTimeMillis() + 5_000
+                while (System.currentTimeMillis() < deadline) {
+                    if (!ids().contains(StreamService.NOTIF_ID)) { idGap.set(true); break }
+                    if (!StreamService.testForegroundActive) { fgGap.set(true); break }
+                    Thread.sleep(25)
+                }
+            }
+            watch.join()
+            assertFalse("shared id dropped during the detach window", idGap.get())
+            assertFalse("foreground dropped during the detach window", fgGap.get())
             waitFor("stream card re-asserted after detach", 15_000, { StreamService.testEvents.toList().toString() }) {
                 StreamService.testEvents.contains("card-reasserted")
             }
             waitFor("shared id still posted after detach", 10_000, { barDiag() }) { ids().contains(StreamService.NOTIF_ID) }
             assertFalse("no solo bar card after detach", ids().contains(101))
             assertTrue("stream still serving after controls detach", StreamService.serving)
+            assertTrue("foreground still held after controls detach", StreamService.testForegroundActive)
             assertTrue("server still up after controls detach", bound.server.baseUrl.startsWith("https://"))
 
             // 4. Controls again, then the stream stops: the bar returns to its solo id.
@@ -129,6 +148,22 @@ class StreamControlsCardTest {
             ctx.stopService(stream)
             waitFor("bar back on its solo id", 15_000, { barDiag() }) { ids().contains(101) }
             waitFor("shared id gone", 15_000, { barDiag() }) { !ids().contains(StreamService.NOTIF_ID) }
+            waitFor("stream destroyed", 15_000, { StreamService.testEvents.toList().toString() }) {
+                StreamService.testEvents.contains("destroyed")
+            }
+            assertFalse("foreground signal cleared at destroy", StreamService.testForegroundActive)
+            // Lifecycle accounting: exactly one promotion, no refusal, no restart of the stream service.
+            val evs = StreamService.testEvents.toList()
+            org.junit.Assert.assertEquals("exactly one foreground promotion", 1, evs.count { it == "card-asserted" })
+            assertFalse("no refused promotion", evs.contains("created-refused"))
+            assertFalse("no refused re-assert", evs.contains("card-reassert-refused"))
+            org.junit.Assert.assertEquals("no service restart", 1, evs.count { it == "start-command" })
+            // Post-destruction no-op path, executed: a stale controls-detached callback after destroy.
+            val before = StreamService.testEvents.count { it == "card-reasserted" }
+            StreamService.controlsDetached()
+            org.junit.Assert.assertEquals("stale callback after destroy is a no-op", before,
+                StreamService.testEvents.count { it == "card-reasserted" })
+            assertFalse("no card after stale callback", ids().contains(StreamService.NOTIF_ID))
         } finally {
             runCatching { bound?.let { StreamCoordinator.release(ctx, it) } }
             ctx.stopService(bar)
