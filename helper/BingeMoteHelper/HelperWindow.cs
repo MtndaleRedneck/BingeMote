@@ -106,14 +106,14 @@ internal sealed partial class HelperWindow : Form
         _pairHeader = Header("Pair new phone", margin, y); y += 20 + 12;
         _firstRun = new LinkLabel
         {
-            Text = "Get the " + Branding.AppName + " app on your phone. Connect your phone to the same home network as this PC, then enter a name for the phone and click Pair.",
+            Text = "Get the " + Branding.ShortAppName + " app on your phone. Connect your phone to the same home network as this PC, then enter a name for the phone and click Pair.",
             Font = new Font("Segoe UI", 8f),
             AutoSize = true, Left = margin, Top = y,
             // Wrap inside the content width instead of running past the right margin.
             MaximumSize = new Size(contentW, 0),
             LinkColor = Orange, ActiveLinkColor = Orange, VisitedLinkColor = Orange,
         };
-        _firstRun.Links.Add(8, Branding.AppName.Length + 4, Branding.GetStartedUrl);
+        _firstRun.Links.Add(8, Branding.ShortAppName.Length + 4, Branding.GetStartedUrl);
         _firstRun.LinkClicked += (_, e) =>
         {
             try { Process.Start(new ProcessStartInfo((string)e.Link!.LinkData!) { UseShellExecute = true }); } catch { }
@@ -176,7 +176,7 @@ internal sealed partial class HelperWindow : Form
         y += 28 + 6;
         _codeNote = new Label
         {
-            Text = "Enter this code in the " + Branding.AppName + " app on your phone. Works once.",
+            Text = "Enter this code in the " + Branding.ShortAppName + " app on your phone. Works once.",
             Font = new Font("Segoe UI", 8),
             AutoSize = false, Left = margin, Top = y, Width = contentW,
             Visible = false,
@@ -552,7 +552,7 @@ internal sealed partial class HelperWindow : Form
             _codeShown = live;
             _codeCaption.Visible = _code.Visible = _cancelPair.Visible = live;
             _codeNote.Visible = live;
-            _codeNote.Text = "Enter this code in the " + Branding.AppName + " app on your phone. Works once, for 10 minutes.";
+            _codeNote.Text = "Enter this code in the " + Branding.ShortAppName + " app on your phone. Works once, for 10 minutes.";
             ApplyLayout();
         }
         UpdateVlcNote();
