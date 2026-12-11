@@ -129,6 +129,7 @@ class MoviesStaleLoadTest {
 
     @org.junit.After fun clearMoviesListHang() {
         HapticTickTest.sharedTlsHelper.hangMoviesList = false
+        HapticTickTest.sharedTlsHelper.configMoviesFolder = null
     }
 
     @Test fun lateOlderPcListingNeverOverwritesTheNewerPcListing() {
@@ -144,6 +145,10 @@ class MoviesStaleLoadTest {
             // ends the load on the error line, and only ConnectTimeout falls back to the
             // VLC relay that produces requests A and B against the stub.
             HapticTickTest.sharedTlsHelper.hangMoviesList = true
+            // Match the PC's movies folder to the seeded one: the heal check then sees no
+            // difference, so each phase pays ONE helper timeout before the VLC-relay fallback
+            // instead of a heal push plus a second hang. Deterministic ~4 s phase cost.
+            HapticTickTest.sharedTlsHelper.configMoviesFolder = "C:\\Movies"
             HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
             Store(ctx).moviesPath = "C:\\Movies"
             Store(ctx).moviesPhoneTreeUri = ""
@@ -166,6 +171,8 @@ class MoviesStaleLoadTest {
                         appendLine("relayTargetPort=${HapticTickTest.StatusStub.relayTargetPort}")
                         appendLine("sharedTlsHelper reqLog tail:")
                         HapticTickTest.sharedTlsHelper.reqLog.takeLast(14).forEach { appendLine(it) }
+                        appendLine("gateSuccesses:")
+                        LoadGate.successes.forEach { appendLine("  kind=${it.kind} firstRow=${it.firstRow} accepted=${it.accepted}") }
                     })
                 }
             }
@@ -175,9 +182,10 @@ class MoviesStaleLoadTest {
             while (!aInFlight && android.os.SystemClock.elapsedRealtime() < aDeadline) {
                 Thread.sleep(1000)
                 aInFlight = stub.aHeld.await(0, TimeUnit.MILLISECONDS)
-                if (capA < 5) { capA += 1; capDiag(capA, "a") }
+                capA += 1; capDiag(capA, "a")
             }
             assertTrue("request A is in flight (held by the stub)", aInFlight)
+            capDiag(90, "a-end")
 
             val phone = device.wait(Until.findObject(By.text("Phone")), 10000)
             assertNotNull("PC | Phone selector shows Phone", phone)
@@ -192,9 +200,10 @@ class MoviesStaleLoadTest {
             while (!bShown && android.os.SystemClock.elapsedRealtime() < bDeadline) {
                 Thread.sleep(1000)
                 bShown = device.findObject(By.text("Folder B1")) != null
-                if (capB < 8) { capB += 1; capDiag(capB, "b") }
+                capB += 1; capDiag(capB, "b")
             }
             assertTrue("B's rows are on screen", bShown)
+            capDiag(93, "b-end")
             assertEquals("exactly A and B were requested", 2, stub.browseRequests.get())
             assertNull("A has not answered yet", device.findObject(By.text("Folder A1")))
 
