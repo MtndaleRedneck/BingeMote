@@ -123,8 +123,10 @@ class HapticTickTest {
                 .putInt("skipMainSec", 5)
             // App-specific source seeding (Zephyr selects its VLC source; BM seeds nothing) through the adapter.
             FixtureTeardown.seedSourcePrefs(prefsEditor).apply()
-            Store(ctx).vlcPassword = "x"
-            Store(ctx).helperToken = ""
+            // App-specific "configured" seed through the adapter: BM's gate is the stored
+            // VLC password plus plain-token helper state; Zephyr is configured only with a
+            // Secure helper pairing (Store.isConfigured), seeded at a dead helper port.
+            FixtureTeardown.seedConfigured(ctx)
         }
 
         /** 64 lowercase hex, the helper-issued token shape PairedCredential requires. */
