@@ -1,3 +1,7 @@
+## v1.20.1 - (date stamped at publish)
+
+- The Remove confirmation explains what happens to the phone and makes Cancel the default.
+
 ## v1.20.0 - (date stamped at publish)
 
 **Changed**

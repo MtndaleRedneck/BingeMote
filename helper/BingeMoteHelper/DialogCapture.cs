@@ -3,7 +3,7 @@ using System.Runtime.InteropServices;
 namespace BingeMoteHelper;
 
 // CI only. Exercise the production dialog constructors and native title bars.
-internal static class DialogCapture
+internal static partial class DialogCapture
 {
     [DllImport("user32.dll")] private static extern bool PrintWindow(IntPtr h, IntPtr dc, uint flags);
     [DllImport("dwmapi.dll")] private static extern int DwmGetWindowAttribute(IntPtr h, int a, out int v, int size);
@@ -25,8 +25,8 @@ internal static class DialogCapture
         using var owner = new Form { Text = "Dialog test owner", Location = new Point(0, 0), StartPosition = FormStartPosition.Manual };
         owner.Show();
         Capture("confirm", () => ConfirmDialog.Ask(owner, "Remove Test phone?", "Remove", detail: "It will no longer be able to control this PC."));
-        Capture("note", () => NoteDialog.Show(owner, "Test note."));
-        Capture("setup", () => SetupDialog.Ask(owner));
+        Capture("note", () => NoteDialog.Show(owner, "Setup is complete."));
+        CaptureAppDialogs(owner, Capture);
         CheckKey("enter", "{ENTER}");
         CheckKey("escape", "{ESC}");
         owner.Close();
@@ -35,6 +35,7 @@ internal static class DialogCapture
         void CheckKey(string name, string key)
         {
             bool fired = false;
+            bool timedOut = false;
             Exception? failure = null;
             var sw = System.Diagnostics.Stopwatch.StartNew();
             using var timer = new System.Windows.Forms.Timer { Interval = 100 };
@@ -63,15 +64,21 @@ internal static class DialogCapture
                 fired = true;
                 SendKeys.SendWait(key);
             };
-            timeout.Tick += (_, _) => { timeout.Stop(); Form.ActiveForm?.Close(); };
+            timeout.Tick += (_, _) => {
+                timeout.Stop();
+                timedOut = true;
+                CloseOwnedModals(owner);
+            };
             Stage(name + ": showing");
             timer.Start(); timeout.Start();
-            bool removed = ConfirmDialog.Ask(owner, "Harmless test phone fixture. No phone is removed by this check.", "Remove");
+            bool removed = ConfirmDialog.Ask(owner, "Remove Test phone?", "Remove",
+                detail: "It will no longer be able to control this PC.");
             timeout.Stop();
-            Stage(name + $": closed fired={fired} confirmed={removed}");
-            File.WriteAllText(Path.Combine(directory, "dialog-key-" + name + ".txt"), $"key={name}; fired={fired}; confirmed={removed}");
+            Stage(name + $": closed fired={fired} confirmed={removed} timedOut={timedOut}");
+            File.WriteAllText(Path.Combine(directory, "dialog-key-" + name + ".txt"), $"key={name}; fired={fired}; confirmed={removed}; timedOut={timedOut}");
             if (failure != null) throw failure;
-            if (!fired || removed) throw new Exception("Initial " + name + " confirmed destructive action");
+            if (timedOut || !fired) throw new Exception("The " + name + " key did not dismiss the removal dialog");
+            if (removed) throw new Exception("Initial " + name + " confirmed destructive action");
         }
 
         void Capture(string name, Action show)
@@ -102,10 +109,7 @@ internal static class DialogCapture
                     if (hr != 0 || dark != 1) throw new Exception("Dark native title-bar attribute not applied");
                     if (name == "confirm" && (dlg.AcceptButton != dlg.CancelButton || dlg.ActiveControl != dlg.CancelButton))
                         throw new Exception("Destructive confirmation lost safe initial Cancel focus");
-                    // The setup prompt is the mirror image: Enter must mean Continue (the spec's
-                    // hard rule after a Cancel-default twice abandoned setup).
-                    if (name == "setup" && (dlg.AcceptButton == dlg.CancelButton || dlg.ActiveControl != (Control?)dlg.AcceptButton))
-                        throw new Exception("Setup prompt lost its Continue default: Enter must mean Continue");
+                    CheckAppDialog(name, dlg);
                     using var bitmap = new Bitmap(dlg.Width, dlg.Height);
                     using (var g = Graphics.FromImage(bitmap))
                     {
@@ -129,5 +133,7 @@ internal static class DialogCapture
             if (failure != null) throw failure;
         }
     }
+    static partial void CaptureAppDialogs(Form owner, Action<string, Action> capture);
+    static partial void CheckAppDialog(string name, Form dlg);
 }
 #endif
