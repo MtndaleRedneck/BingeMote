@@ -135,7 +135,7 @@ class StreamControlsCardTest {
             ctx.stopService(stream)
             stub.stop()
             // The test paired through the real secure save path; leave nothing for the next class.
-            runCatching { com.bingemote.FixtureTeardown.cleanup(ctx) }
+            runCatching { HapticTickTest.clearPairingAndPrefs(ctx) }
         }
     }
 }
