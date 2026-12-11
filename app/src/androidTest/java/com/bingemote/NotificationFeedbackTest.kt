@@ -244,11 +244,12 @@ class HapticTickTest {
                                     // The fake PC helper's relay route: forward to the current plaintext VLC stub.
                                     val chars = CharArray(contentLength)
                                     if (contentLength > 0) r.read(chars)
-                                    val (rcode, rbody) = VlcRelayForward.forward(relayTargetPort, null, String(chars))
-                                    reqLog += "${System.currentTimeMillis()} RELAY -> $rcode"
-                                    val out = sock.getOutputStream()
-                                    out.write("HTTP/1.1 $rcode X\r\nContent-Type: application/json\r\nContent-Length: ${rbody.toByteArray().size}\r\nConnection: close\r\n\r\n$rbody".toByteArray())
-                                    out.flush(); sock.close(); return@thread
+                                    // Stream the relay answer through: a held VLC reply's early bytes reach the
+                                    // phone as they arrive (the phone's relay read timeout is per read), so the
+                                    // fixture can hold request A open while request B is accepted.
+                                    VlcRelayForward.forwardStreaming(relayTargetPort, null, String(chars), sock.getOutputStream())
+                                    reqLog += "${System.currentTimeMillis()} RELAY (streamed)"
+                                    sock.close(); return@thread
                                 }
                                 reqLog += "${System.currentTimeMillis()} ARRIVE ${line.take(70)} failStatus=$failStatus failAuth=$failAuth state=$state"
                                 val snap: String
