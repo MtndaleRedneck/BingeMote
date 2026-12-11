@@ -1,4 +1,4 @@
-// BingeMote Helper: the small Windows companion for the BingeMote Android app.
+// The small Windows companion for the Android app.
 // It listens on the home network for mouse, scroll, zoom and keyboard commands from the
 // paired phone and plays them back with SendInput. See README.md for setup.
 using System.Diagnostics;
@@ -15,7 +15,7 @@ namespace BingeMoteHelper;
 
 /// <summary>The helper window: the movies folder and pairing. Sits in the tray; closing it
 /// only hides it. Follows the Windows dark/light mode setting, repainting live when it changes.</summary>
-internal sealed class HelperWindow : Form
+internal sealed partial class HelperWindow : Form
 {
     // The app's palette: dark mode uses the app's colors, light mode their light counterparts.
     internal static readonly Color Orange = Color.FromArgb(249, 124, 2);
@@ -63,6 +63,10 @@ internal sealed class HelperWindow : Form
     private readonly LinkLabel _firstRun;
     private readonly Dictionary<Control, int> _baseTops = new();
     private int _baseHeight;
+    private readonly bool _windowShot;
+    private readonly Label _vlcNote;
+    private const int VlcNoteH = 30;
+    private bool _vlcNoteShown = true;
     private bool _downloading;
     // Layout blocks that come and go: the first-run line (measured, it may wrap) and the
     // pairing code block (only while a code exists, i.e. after Pair is tapped).
@@ -74,12 +78,22 @@ internal sealed class HelperWindow : Form
     private bool _firstRunShown;
     private bool _codeShown;
 
+    // ---- Per-app lifecycle: implemented in each app's HelperWindow.<App>.cs (one-sided,
+    // never gate-checked) so this file stays byte-identical between the two apps. ----
+    partial void AfterConstructed();
+    private partial string? CancelPairCodeCore();
+    private partial bool VlcChangePending();
+    private partial bool AddPhoneRowExtras(Control row, Label name, Control remove, Program.PairedPhone ph, int rowWidth, Font removeFont, Color btnBg, Color text, Color muted, Color card);
+    private partial void IssuePairCode(string pendingName, Program.PairedPhone? replaceFor);
+    private partial Func<Task<string>> CreateDownload(string version, string exeUrl, string sha256, Action<string> setProgressText);
+
     public HelperWindow(bool windowShot = false)
     {
         // Scale every control, font and position with the screen's DPI, or fixed-pixel
         // layouts clip text and buttons on scaled displays.
         AutoScaleMode = AutoScaleMode.Dpi;
-        Text = "BingeMote";
+        _windowShot = windowShot;
+        Text = Branding.AppName;
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
@@ -92,14 +106,14 @@ internal sealed class HelperWindow : Form
         _pairHeader = Header("Pair new phone", margin, y); y += 20 + 12;
         _firstRun = new LinkLabel
         {
-            Text = "Get the BingeMote app on your phone. Connect your phone to the same home network as this PC, then enter a name for the phone and click Pair.",
+            Text = "Get the " + Branding.AppName + " app on your phone. Connect your phone to the same home network as this PC, then enter a name for the phone and click Pair.",
             Font = new Font("Segoe UI", 8f),
             AutoSize = true, Left = margin, Top = y,
             // Wrap inside the content width instead of running past the right margin.
             MaximumSize = new Size(contentW, 0),
             LinkColor = Orange, ActiveLinkColor = Orange, VisitedLinkColor = Orange,
         };
-        _firstRun.Links.Add(8, 13, "https://mtndaleredneck.github.io/BingeMote/");
+        _firstRun.Links.Add(8, Branding.AppName.Length + 4, Branding.GetStartedUrl);
         _firstRun.LinkClicked += (_, e) =>
         {
             try { Process.Start(new ProcessStartInfo((string)e.Link!.LinkData!) { UseShellExecute = true }); } catch { }
@@ -112,7 +126,7 @@ internal sealed class HelperWindow : Form
         // borderless TextBox centered inside it (no docking: a single-line TextBox keeps
         // its own height, which left a grey slab under it).
         // The "type a name" hint lives INSIDE the box as placeholder text:
-        // it disappears the moment he types, and nothing sits beside the box.
+        // it disappears the moment the user types, and nothing sits beside the box.
         _nameBoxPanel = new RoundedPanel
         {
             Left = margin, Top = y, Width = contentW - 60 - 12, Height = 32,
@@ -162,7 +176,7 @@ internal sealed class HelperWindow : Form
         y += 28 + 6;
         _codeNote = new Label
         {
-            Text = "Enter this code in the BingeMote app on your phone. Works once.",
+            Text = "Enter this code in the " + Branding.AppName + " app on your phone. Works once.",
             Font = new Font("Segoe UI", 8),
             AutoSize = false, Left = margin, Top = y, Width = contentW,
             Visible = false,
@@ -187,7 +201,15 @@ internal sealed class HelperWindow : Form
         _removeAll = MakeButton("Remove all phones...", margin, y, FitWidth("Remove all phones...", new Font("Segoe UI", 8.5f), 150));
         _removeAll.Height = 32;
         _removeAll.Click += (_, _) => RemoveAllPhones();
-        y += 32 + 24;
+        y += 32 + 8;
+        // The rotation's published pending state, in plain words, under the list.
+        _vlcNote = new Label
+        {
+            Text = "VLC password change pending - it completes when every VLC running with the old password is closed.",
+            Font = new Font("Segoe UI", 8f),
+            AutoSize = false, Left = margin, Top = y, Width = contentW, Height = VlcNoteH,
+        };
+        y += VlcNoteH + 8;
 
         _aboutHeader = Header("About", margin, y); y += 20 + 12;
         _feedbackCard = new RoundedPanel { Left = margin, Top = y, Width = contentW, Height = 48, Radius = 8 };
@@ -247,18 +269,18 @@ internal sealed class HelperWindow : Form
         Controls.AddRange(new Control[]
         {
             _pairHeader, _firstRun, _nameBoxPanel, _pair, _codeCaption, _code, _cancelPair, _codeNote,
-            _phonesHeader, _phoneList, _removeAll,
+            _phonesHeader, _phoneList, _removeAll, _vlcNote,
             _aboutHeader, _feedbackCard, _updatesCard,
         });
         foreach (Control c in Controls) _baseTops[c] = c.Top;
         _baseHeight = y;
 
         _menu = new ContextMenuStrip();
-        _menu.Items.Add("Show BingeMote", null, (_, _) => ShowFromTray());
-        _menu.Items.Add("Quit BingeMote", null, (_, _) => Program.QuitOnPurpose());
+        _menu.Items.Add("Show " + Branding.AppName, null, (_, _) => ShowFromTray());
+        _menu.Items.Add("Quit " + Branding.AppName, null, (_, _) => Program.QuitOnPurpose());
         _tray = new NotifyIcon
         {
-            Text = "BingeMote",
+            Text = Branding.AppName,
             Icon = Icon,
             Visible = true,
             ContextMenuStrip = _menu,
@@ -292,10 +314,9 @@ internal sealed class HelperWindow : Form
         RefreshPhones();
         TickStatus(); // sync the code block (hidden until there is a code)
 
-        // A vlcrc write that lost to a running VLC retries once VLC closes.
-        var vlcrcRetry = new System.Windows.Forms.Timer { Interval = 15000 };
-        vlcrcRetry.Tick += (_, _) => { try { VlcSetup.RetryPending(); } catch { } };
-        vlcrcRetry.Start();
+        // Per-app lifecycle hook (one app starts its vlcrc-retry timer here; the other's
+        // rotation pass is app-owned, so it has nothing to do).
+        AfterConstructed();
 
         // Every ES_CONTINUOUS hold/release must run on this thread (execution state is
         // per-thread); PowerWake marshals calls from the listener's pool threads here.
@@ -345,10 +366,12 @@ internal sealed class HelperWindow : Form
         // then it scrolls), and with no phones "Remove all phones..." leaves no gap behind.
         var listDy = _listH - ListBaseH;
         var removeDy = _removeAllShown ? 0 : -(8 + _removeAll.Height);
+        var vlcDy = _vlcNoteShown ? 0 : -(8 + VlcNoteH);
         var frTop = _baseTops[_firstRun];
         var codeEnd = _baseTops[_codeNote];
         var listTop = _baseTops[_phoneList];
         var removeTop = _baseTops[_removeAll];
+        var vlcTop = _baseTops[_vlcNote];
         foreach (Control c in Controls)
         {
             var dy = 0;
@@ -356,10 +379,11 @@ internal sealed class HelperWindow : Form
             if (_baseTops[c] > codeEnd) dy += codeDy;
             if (_baseTops[c] > listTop) dy += listDy;
             if (_baseTops[c] > removeTop) dy += removeDy;
+            if (_baseTops[c] > vlcTop) dy += vlcDy;
             c.Top = _baseTops[c] + dy;
         }
         _phoneList.Height = _listH;
-        ClientSize = new Size(490, _baseHeight + firstRunDy + codeDy + listDy + removeDy);
+        ClientSize = new Size(490, _baseHeight + firstRunDy + codeDy + listDy + removeDy + vlcDy);
     }
 
     // Called from the HTTP listener thread when SendInput starts (or stops) coming back
@@ -403,18 +427,18 @@ internal sealed class HelperWindow : Form
                     {
                         _lastBlockBalloonMs = nowMs;
                         _balloon = TrayBalloon.InputBlocked;
-                        _tray.BalloonTipTitle = "BingeMote";
+                        _tray.BalloonTipTitle = Branding.AppName;
                         _tray.BalloonTipText = "Input could not be sent. Check whether an administrator window is in front.";
                         _tray.ShowBalloonTip(8000);
 #if BLOCK_NOTICE_HOOK
                         BlockNoticeProbe.Balloons++;
 #endif
                     }
-                    Text = "BingeMote - input could not be sent";
+                    Text = Branding.AppName + " - input could not be sent";
                 }
                 else
                 {
-                    Text = "BingeMote";
+                    Text = Branding.AppName;
                 }
 #if BLOCK_NOTICE_HOOK
                 BlockNoticeProbe.Title = Text;
@@ -442,13 +466,6 @@ internal sealed class HelperWindow : Form
     private const int EM_SETCUEBANNER = 0x1501;
     [System.Runtime.InteropServices.DllImport("user32.dll")]
     private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
-
-    /// <summary>CI hook companion: render with a name typed so the Pair button is enabled.</summary>
-    internal void ShowOffscreenAndCaptureWithName(string path, string name)
-    {
-        _nameBox.Text = name;
-        ShowOffscreenAndCapture(path);
-    }
 
     internal void ShowOffscreenAndCapture(string path)
     {
@@ -535,26 +552,32 @@ internal sealed class HelperWindow : Form
             _codeShown = live;
             _codeCaption.Visible = _code.Visible = _cancelPair.Visible = live;
             _codeNote.Visible = live;
-            _codeNote.Text = "Enter this code in the BingeMote app on your phone. Works once, for 10 minutes.";
+            _codeNote.Text = "Enter this code in the " + Branding.AppName + " app on your phone. Works once, for 10 minutes.";
             ApplyLayout();
         }
+        UpdateVlcNote();
     }
 
     /// <summary>Cancel drops the code and goes back to step one, keeping the typed name.</summary>
     private void CancelPairing()
     {
-        string? name;
-        // Same lock as /pair and expiry: a cancel landing between the pair handler's check and
-        // its compare must never turn into an exception or a half-cleared state.
-        lock (HttpServer.PairLock)
-        {
-            name = Program.PendingPhoneName;
-            Program.PairCode = null;
-            Program.PendingPhoneName = null;
-        }
+        // The per-app core runs under the same lock as /pair: a correct code in flight either
+        // finishes before Cancel (the phone is paired) or finds no code after it.
+        var name = CancelPairCodeCore();
         if (!string.IsNullOrEmpty(name) && _nameBox.Text.Trim().Length == 0) _nameBox.Text = name;
         Program.Log("Pairing canceled from the window.");
         TickStatus();
+    }
+
+    /// <summary>The rotation's published pending state under the phone list, in plain words.</summary>
+    private void UpdateVlcNote()
+    {
+        _vlcNote.ForeColor = IsDarkMode() ? DarkMuted : LightMuted;
+        var shown = VlcChangePending();
+        if (shown == _vlcNoteShown && _vlcNote.Visible == shown) return;
+        _vlcNoteShown = shown;
+        _vlcNote.Visible = shown;
+        ApplyLayout();
     }
 
     /// <summary>Rebuild the paired-phones list from the current config. Each phone is one
@@ -615,118 +638,24 @@ internal sealed class HelperWindow : Form
             remove.Click += (_, _) => RemovePhone(phone);
             row.Controls.Add(name);
             row.Controls.Add(remove);
-            if (ph.NeedsRepair)
-            {
-                // The update's pairing reset knocked this entry out: it can never connect
-                // again, so the row says WHY (the update, not a generic "not connected") and
-                // offers the one-tap repair: a FRESH code for THIS entry. The re-pair replaces
-                // the dead entry by name (any name shape), so the phone keeps its slot, never twins.
-                var rePairW = FitWidth("New code", removeFont, 72);
-                var labelW = rowWidth - 14 - removeW - rePairW - 8 - 10 - 10;
-                name.Top = 5;
-                name.Height = name.PreferredHeight;
-                name.Width = labelW;
-                var note = new Label
-                {
-                    Text = "The BingeMote update reset this pairing - tap New code, then enter it in the app on this phone.",
-                    AutoEllipsis = true, AutoSize = false,
-                    Left = 14, Width = labelW,
-                    Top = row.Height - 20, Height = 16,
-                    Font = new Font("Segoe UI", 7.5f),
-                    ForeColor = muted, BackColor = card,
-                };
-                row.Controls.Add(note);
-                var rePair = new ReadableButton
-                {
-                    Text = "New code", Width = rePairW, Height = 30,
-                    Left = remove.Left - rePairW - 8,
-                    Font = removeFont,
-                    BackColor = btnBg, ForeColor = text,
-                };
-                rePair.Click += (_, _) => StartRePair(phone);
-                row.Controls.Add(rePair);
-                remove.Top = (row.Height - remove.Height) / 2;
-            }
-            else
-            {
+            // Per-app row extras (a repair note + New code button for an entry the update reset,
+            // or a New code button for an entry that never connected). True = it laid the row out.
+            if (!AddPhoneRowExtras(row, name, remove, phone, rowWidth, removeFont, btnBg, text, muted, card))
                 CenterChildrenVertically(row);
-            }
             _phoneList.Controls.Add(row);
         }
         _removeAllShown = Program.PhonesCount > 0;
         _removeAll.Visible = _removeAllShown;
         _firstRunShown = true;
         _firstRun.Visible = true;
+        UpdateVlcNote();
         ApplyLayout();
     }
 
-    private void RemovePhone(Program.PairedPhone ph)
-    {
-        if (!ConfirmDialog.Ask(this,
-                "Remove " + ph.Name + "? It stops controlling this PC right away.",
-                "Remove")) return;
-        // Transactional: the removal is durable before it is reported; a failed save restores it.
-        lock (Program.ConfigSaveLock)
-        {
-            lock (Program.PhonesLock) { Program.Phones.Remove(ph); }
-            try { Program.SaveConfig(); }
-            catch (Exception ex)
-            {
-                lock (Program.PhonesLock) { Program.Phones.Add(ph); }
-                Program.Log("Phone removal could not be saved: " + ex.Message);
-                NoteDialog.Show(this, "The change could not be saved on the PC. Try again in a moment.");
-                return;
-            }
-        }
-        Program.Log("Phone removed: " + ph.Name + " (" + Program.PhonesCount + " left).");
-        RefreshPhones();
-    }
-
-    private void RemoveAllPhones()
-    {
-        if (Program.PhonesCount == 0) return;
-        if (!ConfirmDialog.Ask(this,
-                "Remove all phones? Every phone stops controlling this PC right away.",
-                "Remove all")) return;
-        // Transactional: the removal is durable before it is reported; a failed save restores it.
-        lock (Program.ConfigSaveLock)
-        {
-            Program.PairedPhone[] removed;
-            lock (Program.PhonesLock) { removed = Program.Phones.ToArray(); Program.Phones.Clear(); }
-            try { Program.SaveConfig(); }
-            catch (Exception ex)
-            {
-                lock (Program.PhonesLock) { Program.Phones.AddRange(removed); }
-                Program.Log("Phone removal could not be saved: " + ex.Message);
-                NoteDialog.Show(this, "The change could not be saved on the PC. Try again in a moment.");
-                return;
-            }
-        }
-        Program.Log("All phones removed.");
-        RefreshPhones();
-    }
-
-    /// <summary>The one-tap repair for a dead entry: issue a FRESH code under the entry's own
-    /// name. When the phone enters it, the /pair handler's same-name replace (which always
-    /// covers needs-repairing entries) swaps the dead token for the new one in the same save -
-    /// no removal step, no typed name, no twin.</summary>
-    private void StartRePair(Program.PairedPhone ph)
-    {
-        if (Program.StoreBroken)
-        {
-            NoteDialog.Show(this, "The saved pairing data on this PC " + Program.StoreBrokenReason + ", so BingeMote will not pair a phone until that is sorted out. Nothing was changed or deleted.");
-            return;
-        }
-        lock (HttpServer.PairLock)
-        {
-            Program.PendingPhoneName = ph.Name;
-            Program.PairCode = Program.NewPairCode();
-            Program.PairCodeIssuedUtc = DateTime.UtcNow;
-            Program.PairFailures = 0;
-        }
-        Program.Log("Fresh pairing code created to re-pair \"" + ph.Name + "\" (replaces its dead entry when the phone enters it).");
-        TickStatus();
-    }
+    /// <summary>One honest outcome line after a removal rotates the VLC password: kick the pass,
+    /// give one inline pass a short window, then read the PERSISTED state (and the process check
+    /// off the UI thread) and say exactly that. Never a guarantee: an old-password VLC can still
+    /// be open, and rotation is confirmed complete only when every one of them has closed.</summary>
 
     /// <summary>Type the phone's name, tap Pair, and the code for it appears below.</summary>
     private void StartPairing()
@@ -735,20 +664,17 @@ internal sealed class HelperWindow : Form
         if (name.Length == 0) return;
         if (Program.StoreBroken)
         {
-            NoteDialog.Show(this, "The saved pairing data on this PC " + Program.StoreBrokenReason + ", so BingeMote will not pair a new phone until that is sorted out. Nothing was changed or deleted.");
+            // Fail closed: the saved pairings could not be read, so a new pairing would overwrite the only copy.
+            NoteDialog.Show(this, "The saved pairing data on this PC " + Program.StoreBrokenReason + ", so " + Branding.AppName + " will not pair a new phone until that is sorted out. Nothing was changed or deleted.");
             return;
         }
-        lock (HttpServer.PairLock)
-        {
-            Program.PendingPhoneName = name;
-            Program.PairCode = Program.NewPairCode();
-            Program.PairCodeIssuedUtc = DateTime.UtcNow;
-            Program.PairFailures = 0;
-        }
+        IssuePairCode(name, null);
         _nameBox.Clear();
         Program.Log("Pairing code created for \"" + name + "\".");
         TickStatus();
     }
+
+    /// <summary>A paired phone that never connected: one tap gives a fresh code for that same entry. The old entry is replaced when the phone enters the code. No remove and re-pair from scratch.</summary>
 
     private void AnnounceUpdateIfNeeded()
     {
@@ -757,7 +683,7 @@ internal sealed class HelperWindow : Form
         var v = Program.AvailableUpdate.Value.Version;
         _menu.Items.Insert(0, new ToolStripMenuItem("Download update v" + v, null, (_, _) => { ShowFromTray(); StartUpdateDownload(); }));
         _balloon = TrayBalloon.UpdateAvailable;
-        _tray.BalloonTipTitle = "BingeMote update";
+        _tray.BalloonTipTitle = Branding.AppName + " update";
         _tray.BalloonTipText = "Version " + v + " is available. Click here to download it.";
         _tray.ShowBalloonTip(8000);
     }
@@ -1120,7 +1046,7 @@ internal sealed class HelperWindow : Form
 
     /// <summary>Download the update's installer, check it against the release's SHA-256, and
     /// run it. He always taps Update first; after one Windows permission prompt it installs
-    /// itself and reopens BingeMote.</summary>
+    /// itself and reopens.</summary>
     private void StartUpdateDownload()
     {
         var u = Program.AvailableUpdate;
@@ -1129,35 +1055,16 @@ internal sealed class HelperWindow : Form
         _checkUpdates.Enabled = false;
         _updatesResult.Text = "Downloading version " + u.Value.Version + ": 0%";
         var upd = u.Value;
-        // Live numbers, never a bare percent: at a slow speed a percent creeps so slowly the
-        // line looks frozen, while megabytes, speed and a time guess always move.
-        var progress = new Progress<SelfUpdate.DownloadProgress>(dp =>
-        {
-            var gotMb = (dp.Got / 1048576.0).ToString("0.0");
-            if (dp.Total > 0)
-            {
-                var totalMb = (dp.Total / 1048576.0).ToString("0.0");
-                var left = dp.BytesPerSec > 0 ? TimeSpan.FromSeconds((dp.Total - dp.Got) / dp.BytesPerSec) : TimeSpan.Zero;
-                var eta = dp.BytesPerSec > 0
-                    ? (left.TotalMinutes >= 1.5 ? ", about " + (int)Math.Ceiling(left.TotalMinutes) + " min left" : ", about " + Math.Max((int)Math.Ceiling(left.TotalSeconds), 1) + " s left")
-                    : "";
-                var pct = (int)Math.Min(100, dp.Got * 100 / dp.Total);
-                _updatesResult.Text = "Downloading update: " + pct + "% (" + gotMb + " of " + totalMb + " MB) - " + SelfUpdate.FormatSpeed(dp.BytesPerSec) + eta;
-            }
-            else
-            {
-                _updatesResult.Text = "Downloading update: " + gotMb + " MB - " + SelfUpdate.FormatSpeed(dp.BytesPerSec);
-            }
-        });
+        var download = CreateDownload(upd.Version, upd.ExeUrl, upd.Sha256, t => _updatesResult.Text = t);
         Task.Run(async () =>
         {
             try
             {
-                var path = await SelfUpdate.Download(upd.Version, upd.ExeUrl, upd.Sha256, progress);
+                var path = await download();
                 Program.Log("Update " + upd.Version + " downloaded and verified; opening the installer.");
                 try { BeginInvoke(new Action(() =>
                 {
-                    _updatesResult.Text = "Installing update. Windows will ask for permission once. BingeMote closes and reopens by itself in a moment.";
+                    _updatesResult.Text = "Installing update. Windows will ask for permission once. " + Branding.AppName + " closes and reopens by itself in a moment.";
                     LaunchUpdate(path);
                 })); } catch { }
             }

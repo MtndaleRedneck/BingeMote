@@ -6,6 +6,7 @@ namespace BingeMoteHelper;
 internal static class Branding
 {
     internal const string AppName = "BingeMote";
+    internal const string GetStartedUrl = "https://mtndaleredneck.github.io/BingeMote/";
     internal const string RepoIssues = "https://github.com/MtndaleRedneck/BingeMote/issues/new";
     private const string BugFormUrl = "https://docs.google.com/forms/d/e/1FAIpQLSeD1ytVTxoA0GgftLr5wSu2kZm1yxRwCHcOV4Pb100Lm6hLcQ/viewform";
     private const string EntryMessage = "entry.1980878269";   // Your message
