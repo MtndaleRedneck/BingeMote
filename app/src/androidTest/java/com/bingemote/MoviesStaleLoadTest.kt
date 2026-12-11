@@ -167,13 +167,27 @@ class MoviesStaleLoadTest {
             val pc = device.wait(Until.findObject(By.text("PC")), 10000)
             assertNotNull("PC | Phone selector shows PC", pc)
             pc.click() // starts request B
-            assertTrue("B's rows are on screen", device.wait(Until.hasObject(By.text("Folder B1")), 15000))
+            // Explicit synchronization, not a sleep: B must be ACCEPTED by the generation gate
+            // before A is allowed to complete. After A's fallback the screen's viaHelper is
+            // cleared, so B goes straight to the VLC relay and its record lands fast; releasing
+            // A immediately after keeps A's delivery inside the phone's 4 s relay read window
+            // (the real helper buffers each relay body fully before answering, so the phone sees
+            // no bytes until the helper finishes - that window cannot be extended by a drip).
+            val bDeadline = android.os.SystemClock.elapsedRealtime() + 15_000
+            var b: LoadGate.Success? = null
+            while (b == null && android.os.SystemClock.elapsedRealtime() < bDeadline) {
+                Thread.sleep(50)
+                b = LoadGate.successes.firstOrNull { it.firstRow == "Folder B1" }
+            }
+            assertNotNull("B's success reached the loader", b)
+            assertTrue("B accepted", b!!.accepted)
             assertEquals("exactly A and B were requested", 2, stub.browseRequests.get())
             assertNull("A has not answered yet", device.findObject(By.text("Folder A1")))
 
             val before = LoadGate.successes.toList()
-            releaseA.countDown() // the late, older reply is delivered now
+            releaseA.countDown() // the late, older reply is delivered now - after B's acceptance
             assertTrue("A's reply was written to the app", stub.aServed.await(10, TimeUnit.SECONDS)) // signal, not a sleep
+            assertTrue("B's rows are on screen", device.wait(Until.hasObject(By.text("Folder B1")), 15000))
             // Request-specific completion signal: the loader that fetched A's folder recorded its own SUCCESS (a timeout or
             // error would record nothing here), with its generation and whether the gate accepted it. Bounded poll on that record.
             val until = android.os.SystemClock.elapsedRealtime() + 10_000
@@ -183,9 +197,6 @@ class MoviesStaleLoadTest {
             assertNotNull("A's late SUCCESS reached the loader (a timeout would leave no record)", a)
             assertEquals("loader kind", "vlc", a!!.kind)
             assertFalse("the gate REJECTED A's late success", a.accepted)
-            val b = LoadGate.successes.firstOrNull { it.firstRow == "Folder B1" }
-            assertNotNull("B's success was recorded", b)
-            assertTrue("B accepted", b!!.accepted)
             assertTrue("A is the older generation", a.gen < b.gen)
             assertEquals("A's record was written after the release, not before", null, before.firstOrNull { it.firstRow == "Folder A1" })
             device.waitForIdle()
