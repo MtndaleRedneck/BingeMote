@@ -287,12 +287,7 @@ class HapticTickTest {
                                         val cb = """{"moviesFolder":"$esc"}"""
                                         reqLog += "${System.currentTimeMillis()} RESP 200 /config moviesFolder"
                                         val out = sock.getOutputStream()
-                                        out.write("HTTP/1.1 200 OK
-Content-Type: application/json
-Content-Length: ${cb.toByteArray().size}
-Connection: close
-
-$cb".toByteArray())
+                                        out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${cb.toByteArray().size}\r\nConnection: close\r\n\r\n$cb".toByteArray())
                                         out.flush(); sock.close(); return@thread
                                     }
                                     if (line.contains("/movies/list") && hangMoviesList) {
