@@ -107,7 +107,7 @@ object HelperClient {
         catch (e: java.net.SocketTimeoutException) { throw ConnectTimeout(NO_PC) }
         catch (e: java.net.ConnectException) { throw ConnectTimeout(NO_PC) }
         catch (e: java.net.UnknownHostException) { throw ConnectTimeout(NO_PC) }
-        catch (e: Exception) { throw mapFailure(e) }
+        catch (e: Exception) { android.util.Log.i("BMDiag", "helperIoFail at=post class=" + e.javaClass.name + " cause=" + (e.cause?.javaClass?.name ?: "-") + " cause2=" + (e.cause?.cause?.javaClass?.name ?: "-")); throw mapFailure(e) }
         finally { releaseQuietly(c) }
     }
 
@@ -136,7 +136,7 @@ object HelperClient {
         catch (e: java.net.SocketTimeoutException) { throw ConnectTimeout(NO_PC) }
         catch (e: java.net.ConnectException) { throw ConnectTimeout(NO_PC) }
         catch (e: java.net.UnknownHostException) { throw ConnectTimeout(NO_PC) }
-        catch (e: Exception) { throw mapFailure(e) }
+        catch (e: Exception) { android.util.Log.i("BMDiag", "helperIoFail at=get class=" + e.javaClass.name + " cause=" + (e.cause?.javaClass?.name ?: "-") + " cause2=" + (e.cause?.cause?.javaClass?.name ?: "-")); throw mapFailure(e) }
         finally { releaseQuietly(c) }
     }
 
@@ -240,7 +240,7 @@ object HelperClient {
         catch (e: java.net.SocketTimeoutException) { throw Unreachable(NO_PC) }
         catch (e: java.net.ConnectException) { throw Unreachable(NO_PC) }
         catch (e: java.net.UnknownHostException) { throw Unreachable(NO_PC) }
-        catch (e: Exception) { throw mapFailure(e) }
+        catch (e: Exception) { android.util.Log.i("BMDiag", "helperIoFail at=relayCall class=" + e.javaClass.name + " cause=" + (e.cause?.javaClass?.name ?: "-") + " cause2=" + (e.cause?.cause?.javaClass?.name ?: "-")); throw mapFailure(e) }
         finally { releaseQuietly(conn) }
     }
 
@@ -400,7 +400,7 @@ object HelperClient {
         catch (e: java.net.SocketTimeoutException) { throw ConnectTimeout(NO_PC) }
         catch (e: java.net.ConnectException) { throw ConnectTimeout(NO_PC) }
         catch (e: java.net.UnknownHostException) { throw ConnectTimeout(NO_PC) }
-        catch (e: Exception) { throw mapFailure(e) }
+        catch (e: Exception) { android.util.Log.i("BMDiag", "helperIoFail at=postForBody class=" + e.javaClass.name + " cause=" + (e.cause?.javaClass?.name ?: "-") + " cause2=" + (e.cause?.cause?.javaClass?.name ?: "-")); throw mapFailure(e) }
         finally { releaseQuietly(c) }
     }
 
@@ -477,7 +477,7 @@ object HelperClient {
             throw BadPairCode(if (detail.isNotBlank()) detail else fallback)
         } catch (e: BadPairCode) { throw e }
         catch (e: Unreachable) { throw e }
-        catch (e: Exception) { throw mapFailure(e) }
+        catch (e: Exception) { android.util.Log.i("BMDiag", "helperIoFail at=pairSecure class=" + e.javaClass.name + " cause=" + (e.cause?.javaClass?.name ?: "-") + " cause2=" + (e.cause?.cause?.javaClass?.name ?: "-")); throw mapFailure(e) }
         finally { releaseQuietly(c) }
     }
 
@@ -644,7 +644,7 @@ object HelperClient {
         } catch (e: Unreachable) { throw e }
         catch (e: ConnectTimeout) { throw e }
         catch (e: BadToken) { throw e }
-        catch (e: Exception) { throw mapFailure(e) }
+        catch (e: Exception) { android.util.Log.i("BMDiag", "helperIoFail at=volumeGet class=" + e.javaClass.name + " cause=" + (e.cause?.javaClass?.name ?: "-") + " cause2=" + (e.cause?.cause?.javaClass?.name ?: "-")); throw mapFailure(e) }
         finally { releaseQuietly(c) }
     }
 

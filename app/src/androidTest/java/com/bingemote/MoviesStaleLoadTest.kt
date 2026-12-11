@@ -165,6 +165,10 @@ class MoviesStaleLoadTest {
                 runCatching { device.takeScreenshot(java.io.File(dir, "bm-dump3-$phase-$n.png")) }
                 runCatching { device.dumpWindowHierarchy(java.io.File(dir, "bm-dump3-$phase-$n.uix")) }
                 runCatching {
+                    java.io.File(dir, "bm-dump3-$phase-$n.logcat").writeText(
+                        device.executeShellCommand("logcat -d -s BMDiag:I"))
+                }
+                runCatching {
                     java.io.File(dir, "bm-dump3-$phase-$n.txt").writeText(buildString {
                         appendLine("t=${System.currentTimeMillis()} phase=$phase")
                         appendLine("browseRequests=${stub.browseRequests.get()} aHeldCount=${stub.aHeld.count}")

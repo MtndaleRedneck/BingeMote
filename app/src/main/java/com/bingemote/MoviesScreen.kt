@@ -353,6 +353,7 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
     }
 
     fun loadVlc(dir: String, restore: Pair<Int, Int>?) {
+        android.util.Log.i("BMDiag", "loadVlc start dir=" + dir)
         val g = gate.bump()
         // Pairing guard: a re-pair mid-browse drops this listing - the next load lists the new PC.
         val gen0 = remote.store.pairingGeneration
@@ -383,6 +384,8 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
     }
 
     fun loadHelper(rel: String, restore: Pair<Int, Int>? = null, healed: Boolean = false) {
+        val diagT0 = android.os.SystemClock.elapsedRealtime()
+        android.util.Log.i("BMDiag", "loadHelper start rel=" + rel + " healed=" + healed)
         val g = gate.bump()
         // Pairing guard: a re-pair mid-browse drops this listing - the next load lists the new PC.
         val gen0 = remote.store.pairingGeneration
@@ -405,6 +408,7 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
                 pcCache = Triple(items, path, listingGen)
             } catch (e: Exception) {
                 if (!gate.isCurrent(g)) return@launch
+                android.util.Log.i("BMDiag", "loadHelperFail class=" + e.javaClass.name + " cause=" + (e.cause?.javaClass?.name ?: "-") + " cause2=" + (e.cause?.cause?.javaClass?.name ?: "-") + " elapsedMs=" + (android.os.SystemClock.elapsedRealtime() - diagT0) + " healed=" + healed + " rel=" + rel)
                 // Self-heal once: the PC may have lost or never received the folder. If the
                 // PC's copy is empty or different, re-save the phone's copy and retry.
                 if (!healed && remote.store.moviesPath.isNotBlank()) {
@@ -452,10 +456,12 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
                 }
                 if (e is HelperClient.ConnectTimeout) {
                     // The PC app can't answer at all - fall back to VLC for this listing.
+                    android.util.Log.i("BMDiag", "loadHelperDecision fallback=loadVlc")
                     viaHelper = false
                     loadVlc(toAbs(rel), restore)
                     return@launch
                 }
+                android.util.Log.i("BMDiag", "loadHelperDecision error=shown isUnreachable=" + (e is HelperClient.Unreachable))
                 loading = false
                 error = e.message?.takeIf { e is HelperClient.Unreachable } ?: "Couldn't open that folder on the PC."
             }
