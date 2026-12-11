@@ -1,4 +1,4 @@
-// BingeMote Helper: the small Windows companion for the BingeMote Android app.
+// The small Windows companion for the paired Android app.
 // It listens on the home network for mouse, scroll, zoom and keyboard commands from the
 // paired phone and plays them back with SendInput. See README.md for setup.
 using System.Diagnostics;
@@ -129,7 +129,7 @@ internal static class PopupLook
         var dlg = new DarkDialog
         {
             AutoScaleMode = AutoScaleMode.None, // sized in device pixels below (measured text is already at the screen scale)
-            Text = "BingeMote",
+            Text = Branding.AppName,
             FormBorderStyle = FormBorderStyle.FixedSingle,
             MaximizeBox = false, MinimizeBox = false,
             StartPosition = ownerless ? FormStartPosition.CenterScreen : FormStartPosition.CenterParent,
@@ -163,53 +163,38 @@ internal static class PopupLook
 /// <summary>A small themed box whose confirm button says what it does (MessageBox can't relabel).</summary>
 internal static class ConfirmDialog
 {
-    public static bool Ask(IWin32Window owner, string text, string confirmLabel)
+    public static bool Ask(IWin32Window owner, string text, string confirmLabel, bool defaultYes = false)
     {
         var answer = false;
-        using var dlg = PopupLook.Build(text, out var btns, new[] { confirmLabel, "Cancel" }, new[] { 110, 90 });
+        using var dlg = PopupLook.Build(text, out var btns, new[] { confirmLabel, "Cancel" }, new[] { 110, 90 }, ownerless: owner == null);
         var yes = btns[0];
         var no = btns[1];
-        // Every confirm here is a removal: raised dark button with the light-red label from the design spec.
-        yes.ForeColor = Color.FromArgb(255, 138, 142);
+        if (defaultYes)
+        {
+            // A setup prompt whose only sensible answer is Yes: the confirm is the primary button.
+            HelperWindow.StylePrimary(yes);
+        }
+        else
+        {
+            // Every other confirm here is a removal: raised dark button with the light-red label from the design spec.
+            yes.ForeColor = Color.FromArgb(255, 138, 142);
+        }
         yes.DialogResult = DialogResult.OK;
         no.DialogResult = DialogResult.Cancel;
-        yes.TabIndex = 1;
-        no.TabIndex = 0;
-        dlg.ActiveControl = no;
-        dlg.Shown += (_, _) => no.Select();
-        dlg.AcceptButton = no; // Enter on a destructive prompt must mean No
+        yes.TabIndex = defaultYes ? 0 : 1;
+        no.TabIndex = defaultYes ? 1 : 0;
+        // Enter on a destructive prompt must mean No. A setup prompt whose only sensible
+        // answer is Yes (first-run permission) makes Continue the default instead.
+        var def = defaultYes ? yes : no;
+        dlg.ActiveControl = def;
+        dlg.Shown += (_, _) => def.Select();
+        dlg.AcceptButton = def;
         dlg.CancelButton = no;
         answer = dlg.ShowDialog(owner) == DialogResult.OK;
         return answer;
     }
 }
 
-
-/// <summary>The first-run setup prompt (Zephyr dark dialog spec): one short sentence,
-/// dark window, and Continue as the DEFAULT button with Enter bound - the spec's hard rule,
-/// after a Cancel-default silently abandoned setup twice. Continue = go ahead to the one
-/// Windows permission prompt; Cancel = not now (setup is offered again next launch).</summary>
-internal static class SetupDialog
-{
-    public static bool Ask(IWin32Window? owner)
-    {
-        using var dlg = PopupLook.Build(
-            "Windows will ask for permission once. Click Yes so your phone can find this PC.",
-            out var btns, new[] { "Continue", "Cancel" }, new[] { 110, 90 }, ownerless: owner == null);
-        var go = btns[0];
-        var cancel = btns[1];
-        HelperWindow.StylePrimary(go);
-        go.DialogResult = DialogResult.OK;
-        cancel.DialogResult = DialogResult.Cancel;
-        go.TabIndex = 0;
-        cancel.TabIndex = 1;
-        dlg.ActiveControl = go;
-        dlg.Shown += (_, _) => go.Select();
-        dlg.AcceptButton = go; // Enter means Continue here: this prompt STARTS setup, so the default is the way forward.
-        dlg.CancelButton = cancel;
-        return dlg.ShowDialog(owner) == DialogResult.OK;
-    }
-}
 
 /// <summary>A one-button themed note (used for short confirmations).</summary>
 internal static class NoteDialog
@@ -231,8 +216,7 @@ internal static class NoteDialog
 /// feedback page: a public GitHub issue or a private form. The preview shows exactly what goes out.</summary>
 internal sealed class FeedbackDialog : Form
 {
-    private const string RepoIssues = "https://github.com/MtndaleRedneck/BingeMote/issues/new";
-    private const string BugFormUrl = "https://docs.google.com/forms/d/e/1FAIpQLSeD1ytVTxoA0GgftLr5wSu2kZm1yxRwCHcOV4Pb100Lm6hLcQ/viewform";
+    private const string RepoIssues = Branding.RepoIssues;
 
     private readonly TextBox _message;
     private readonly HelperWindow.RoundedPanel _messageFrame;
@@ -245,7 +229,7 @@ internal sealed class FeedbackDialog : Form
     public FeedbackDialog()
     {
         AutoScaleMode = AutoScaleMode.Dpi;
-        Text = "BingeMote";
+        Text = Branding.AppName;
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         MinimizeBox = false;
@@ -371,7 +355,7 @@ internal sealed class FeedbackDialog : Form
         // Long messages preview their start and keep the footer: the preview always shows
         // everything else that goes out.
         var shortMsg = msg.Length > 280 ? msg[..280] + "…" : msg;
-        _preview.Text = shortMsg + "\n\nBingeMote PC version: " + Program.VersionText +
+        _preview.Text = shortMsg + "\n\n" + Branding.AppName + " PC version: " + Program.VersionText +
             "\nWindows version: " + OsVersion() +
             "\nDevice: PC" +
             "\n\nNothing else. No PC name, user name, Wi-Fi, phones, or paths.";
@@ -512,7 +496,7 @@ internal sealed class FeedbackDialog : Form
         var msg = Clean(_message.Text, 4000);
         var title = "Feedback: " + (msg.Length <= 60 ? msg : msg.Substring(0, 57) + "...");
         // Trim the message, never the body: the version lines always survive a long report.
-        string Body(string m) => m + "\n\nBingeMote PC version: " + Program.VersionText + "\nWindows version: " + OsVersion();
+        string Body(string m) => m + "\n\n" + Branding.AppName + " PC version: " + Program.VersionText + "\nWindows version: " + OsVersion();
         var url = RepoIssues + "?title=" + Uri.EscapeDataString(title) + "&body=" + Uri.EscapeDataString(Body(msg));
         while (url.Length > 8000 && msg.Length > 280)
         {
@@ -525,11 +509,7 @@ internal sealed class FeedbackDialog : Form
     private string FormUrl()
     {
         var msg = Clean(_message.Text, 3000);
-        return BugFormUrl +
-            "?entry.1980878269=" + Uri.EscapeDataString(msg) +
-            "&entry.857472167=" + Uri.EscapeDataString("PC") +
-            "&entry.2017214675=" + Uri.EscapeDataString(OsVersion()) +
-            "&entry.446486963=" + Uri.EscapeDataString(Program.VersionText);
+        return Branding.FormUrl(msg, Program.VersionText, OsVersion());
     }
 
     private static void OpenUrl(string url)
