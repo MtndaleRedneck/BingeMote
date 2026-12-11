@@ -29,7 +29,7 @@ private fun awaitServiceDestroyed(ctx: Context) {
 }
 
 /**
- * a bar button press must tick, and nothing else may.
+ * Haptic feedback: a bar button press must tick, and nothing else may.
  * The real Vibrator is replaced by a recorder through the MediaControlsService.performTick
  * seam - what the phone physically feels (VibratorManager + EFFECT_CLICK) cannot be proven
  * on an emulator. What IS proven here: (1) an action intent reaches tick, (2) the app's
@@ -37,6 +37,7 @@ private fun awaitServiceDestroyed(ctx: Context) {
  * it, (4) the 2 s status poll never ticks.
  */
 class HapticTickTest {
+    @org.junit.After fun cleanSecurePairing() { FixtureTeardown.cleanup(androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext) }
     @get:Rule val failureDump = FailureDumpRule()
 
     private val hits = AtomicInteger(0)
@@ -112,7 +113,7 @@ class HapticTickTest {
         internal fun deadPort(): Int = ServerSocket(0).use { it.localPort }
 
         internal fun seedPrefs(ctx: Context, haptics: Boolean, port: Int) {
-            ctx.getSharedPreferences("settings", Context.MODE_PRIVATE).edit()
+            val prefsEditor = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE).edit()
                 .putBoolean("setupDone", true)
                 .putString("host", "127.0.0.1")
                 .putInt("vlcPort", port)
@@ -120,7 +121,8 @@ class HapticTickTest {
                 .putBoolean("demoControls", false)
                 .putBoolean("haptics", haptics)
                 .putInt("skipMainSec", 5)
-                .apply()
+            // App-specific source seeding (Zephyr selects its VLC source; BM seeds nothing) through the adapter.
+            FixtureTeardown.seedSourcePrefs(prefsEditor).apply()
             Store(ctx).vlcPassword = "x"
             Store(ctx).helperToken = ""
         }
@@ -171,9 +173,7 @@ class HapticTickTest {
          *  production path and clear the same two prefs files
          *  AutoSetupCheckTest.freshStore() clears. */
         internal fun clearPairingAndPrefs(ctx: Context) {
-            SecurePairSave.forget(Store(ctx).securePairStore)
-            ctx.getSharedPreferences("settings", Context.MODE_PRIVATE).edit().clear().commit()
-            ctx.getSharedPreferences("secrets", Context.MODE_PRIVATE).edit().clear().commit()
+            FixtureTeardown.cleanup(ctx)
         }
     }
 
@@ -350,6 +350,7 @@ class HapticTickTest {
  * repro of the reported behavior.
  */
 class ImmediateFlipTest {
+    @org.junit.After fun cleanSecurePairing() { FixtureTeardown.cleanup(androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext) }
     // Same failure-evidence rule as the sheet tests: this class failed in run
     // 45310990361 with zero captures; never leave a failure undocumented.
     @get:Rule val failureDump = FailureDumpRule()
