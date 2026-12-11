@@ -1,3 +1,7 @@
+## v1.26.0 - (date stamped at publish)
+
+- The playback controls card no longer shows twice in the notification shade when you leave and come back while a movie is playing.
+
 ## v1.25.4 - (date stamped at publish)
 
 - The app reconnects more reliably after a PC or network change, and tells you when you actually need to pair again.
