@@ -289,8 +289,15 @@ class HapticTickTest {
                                         out.flush(); sock.close(); return@thread
                                     }
                                     if (line.contains("/movies/list") && hangMoviesList) {
-                                        // Opt-in hang: no bytes ever; the socket closes with the stub.
+                                        // Deterministic hang: no bytes AND no close - hold the socket
+                                        // (a strong ref + a live thread; an orphaned accepted socket is
+                                        // finalized within seconds on ART, which turned this "hang" into
+                                        // a server-side close/EOF). The connection outlives the app's
+                                        // read timeout, so HelperClient surfaces ConnectTimeout - the
+                                        // Movies screen's only VLC-relay fallback trigger.
                                         reqLog += "${System.currentTimeMillis()} HANG /movies/list"
+                                        while (running.get()) Thread.sleep(100)
+                                        try { sock.close() } catch (_: Exception) {}
                                         return@thread
                                     }
                                     if (failAuth) {
