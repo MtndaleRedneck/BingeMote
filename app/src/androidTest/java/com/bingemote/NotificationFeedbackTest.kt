@@ -209,6 +209,11 @@ class HapticTickTest {
          *  hang into ConnectTimeout - the Movies screen's only VLC-relay fallback trigger.
          *  Set by the stale-load test only; cleared by its @After. */
         @Volatile var hangMoviesList = false
+        /** Opt-in: GET/POST /config answers {"moviesFolder": <this>} (JSON-escaped) instead of the
+         *  VLC-status fallthrough. Lets a helper-paired test make the Movies heal check see a PC
+         *  folder identical to the phone's, so a forced /movies/list failure reaches the VLC-relay
+         *  fallback after ONE helper timeout, with no heal push and no second hang. Null: unchanged. */
+        @Volatile var configMoviesFolder: String? = null
         private val isTls = tls != null
         @Volatile var beforeStatusResponse: (() -> Unit)? = null
         @Volatile var beforeCommandResponse: (() -> Unit)? = null
@@ -273,6 +278,14 @@ class HapticTickTest {
                                         val pb = "{}"
                                         val out = sock.getOutputStream()
                                         out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${pb.toByteArray().size}\r\nConnection: close\r\n\r\n$pb".toByteArray())
+                                        out.flush(); sock.close(); return@thread
+                                    }
+                                    if (line.contains("/config") && configMoviesFolder != null) {
+                                        val esc = configMoviesFolder!!.replace("\\", "\\\\").replace("\"", "\\\"")
+                                        val cb = """{"moviesFolder":"$esc"}"""
+                                        reqLog += "${System.currentTimeMillis()} RESP 200 /config moviesFolder"
+                                        val out = sock.getOutputStream()
+                                        out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${cb.toByteArray().size}\r\nConnection: close\r\n\r\n$cb".toByteArray())
                                         out.flush(); sock.close(); return@thread
                                     }
                                     if (line.contains("/movies/list") && hangMoviesList) {
