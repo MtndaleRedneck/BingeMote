@@ -55,4 +55,72 @@ internal object VlcRelayForward {
             conn?.disconnect()
         }
     }
+
+    /**
+     * Streaming variant for the held-late-reply fixture: a real VLC (and the stub that stands
+     * in for it) can start answering and then hold the body open, and the phone's relay read
+     * timeout is PER READ, so the fake helper must pass those early bytes straight through
+     * instead of buffering the whole body first. Writes the full HTTP response to [out]:
+     * a 2xx goes out close-delimited (headers first, then each body chunk as it arrives, then
+     * the caller closes the socket); errors keep the buffered Content-Length framing and the
+     * same status mapping as [forward].
+     */
+    fun forwardStreaming(targetPort: Int, password: String?, requestBody: String, out: java.io.OutputStream) {
+        val page: String
+        val query: String
+        try {
+            val j = JSONObject(requestBody)
+            page = j.optString("page").ifBlank { "status.json" }
+            query = j.optString("query")
+        } catch (e: Exception) {
+            writeBuffered(out, 400, "{\"error\":\"bad relay request\"}")
+            return
+        }
+        if (targetPort <= 0) {
+            writeBuffered(out, 502, "{\"error\":\"vlc unreachable\"}")
+            return
+        }
+        val url = "http://127.0.0.1:$targetPort/requests/$page" + (if (query.isEmpty()) "" else "?$query")
+        var conn: HttpURLConnection? = null
+        try {
+            conn = (URL(url).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 3000
+                readTimeout = 3000
+                if (password != null) {
+                    val basic = android.util.Base64.encodeToString(":$password".toByteArray(), android.util.Base64.NO_WRAP)
+                    setRequestProperty("Authorization", "Basic $basic")
+                }
+            }
+            val code = conn.responseCode
+            if (code == 401) {
+                writeBuffered(out, 422, "{\"error\":\"vlc rejected the password\"}")
+            } else if (code in 200..299) {
+                out.write("HTTP/1.1 200 X\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n".toByteArray())
+                out.flush()
+                val buf = ByteArray(256)
+                conn.inputStream.use { s ->
+                    while (true) {
+                        val n = s.read(buf)
+                        if (n < 0) break
+                        if (n > 0) { out.write(buf, 0, n); out.flush() }
+                    }
+                }
+            } else {
+                writeBuffered(out, 502, "{\"error\":\"vlc error\",\"code\":$code}")
+            }
+        } catch (e: java.net.SocketTimeoutException) {
+            writeBuffered(out, 504, "{\"error\":\"vlc timeout\"}")
+        } catch (e: Exception) {
+            writeBuffered(out, 502, "{\"error\":\"vlc unreachable\"}")
+        } finally {
+            conn?.disconnect()
+        }
+    }
+
+    private fun writeBuffered(out: java.io.OutputStream, code: Int, body: String) {
+        val bytes = body.toByteArray(Charsets.UTF_8)
+        out.write("HTTP/1.1 $code X\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray())
+        out.write(bytes)
+        out.flush()
+    }
 }

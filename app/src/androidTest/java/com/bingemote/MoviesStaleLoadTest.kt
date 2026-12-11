@@ -92,13 +92,16 @@ class MoviesStaleLoadTest {
             val e = (1..5).joinToString(",") { """{"type":"dir","name":"Folder $prefix$it","path":"C:\\Movies\\$prefix$it","uri":"file:///x","size":0}""" }
             return """{"element":[$e]}"""
         }
-        /** Send the headers, then one whitespace byte per second until released: the app's 4 s READ timeout (Vlc.get default)
-         *  is per read, so the held request stays alive and ends as a real late SUCCESS, not as a timeout. Leading whitespace is valid JSON. */
+        /** Send the headers, then one whitespace byte per second until released: the fake helper streams
+         *  these bytes through to the phone, whose 4 s relay READ timeout (Vlc.get default) is per read, so
+         *  the held request stays alive and ends as a real late SUCCESS, not as a timeout. The same cadence
+         *  keeps the fake relay's own 3 s read timeout alive. Leading whitespace is valid JSON. */
         private fun dripUntilReleased(s: java.net.Socket) {
             val o = s.getOutputStream()
             o.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n".toByteArray()); o.flush()
             // Release-latency sits inside the app's 4 s relay read window, so poll the latch
-            // tightly; the 1 B drip cadence keeps the fake relay's 3 s read timeout alive either way.
+            // tightly; the 1 B drip cadence keeps both the fake relay's 3 s and the phone's 4 s
+            // per-read timeouts alive either way.
             while (!releaseA.await(50, TimeUnit.MILLISECONDS)) { o.write(" ".toByteArray()); o.flush() }
         }
         fun start() = thread {
@@ -160,25 +163,25 @@ class MoviesStaleLoadTest {
             assertNotNull("Home Movies button", btn)
             LoadGate.successes.clear()
             btn.click()
-            // The phone-tab detour runs during A's helper-hang dead time (~5 s before the
-            // ConnectTimeout fallback). The app's 4 s relay read window starts when A's
-            // fallback request reaches the stub (aHeld), so after aHeld the only work before
-            // the release is the PC click plus B's straight-to-relay load.
+            // Wait until A's fallback request is in flight (held by the stub), THEN run the
+            // phone-tab detour: loadPhone's gate bump kills A's ConnectTimeout fallback if it
+            // lands before A reaches the stub, but it cannot cancel A's in-flight relay read -
+            // that read only turns stale, which is exactly what this test proves. The fake
+            // helper streams the stub's 1 B/s drip through to the phone, so A's per-read 4 s
+            // relay window stays fed across B's own helper-hang (the PC reload always re-arms
+            // viaHelper and pays one helper timeout before its relay fallback).
+            assertTrue("request A is in flight (held by the stub)", stub.aHeld.await(15, TimeUnit.SECONDS))
             val phone = device.wait(Until.findObject(By.text("Phone")), 10000)
             assertNotNull("PC | Phone selector shows Phone", phone)
             phone.click()
-            assertTrue("Phone state shown", device.wait(Until.hasObject(By.text("Pick the Android movies folder first.")), 10000))
             val pc = device.wait(Until.findObject(By.text("PC")), 10000)
             assertNotNull("PC | Phone selector shows PC", pc)
-            assertTrue("request A is in flight (held by the stub)", stub.aHeld.await(15, TimeUnit.SECONDS))
             pc.click() // starts request B
             // Explicit synchronization, not a sleep: B must be ACCEPTED by the generation gate
-            // before A is allowed to complete. After A's fallback the screen's viaHelper is
-            // cleared, so B goes straight to the VLC relay and its record lands fast; releasing
-            // A immediately after keeps A's delivery inside the phone's 4 s relay read window
-            // (the real helper buffers each relay body fully before answering, so the phone sees
-            // no bytes until the helper finishes - that window cannot be extended by a drip).
-            val bDeadline = android.os.SystemClock.elapsedRealtime() + 15_000
+            // before A is allowed to complete. B pays its own helper timeout (~5 s) before its
+            // relay request, so A is held for roughly that long; the streamed drip keeps A's
+            // read window alive for the whole hold.
+            val bDeadline = android.os.SystemClock.elapsedRealtime() + 20_000
             var b: LoadGate.Success? = null
             while (b == null && android.os.SystemClock.elapsedRealtime() < bDeadline) {
                 Thread.sleep(50)
@@ -207,6 +210,10 @@ class MoviesStaleLoadTest {
             device.waitForIdle()
             assertFalse("the late older listing must not replace the newer one", device.hasObject(By.text("Folder A1")))
             assertNotNull("the newer listing is still shown", device.findObject(By.text("Folder B1")))
+            // The phone-tab check, separate from the hold: A and B are complete, so the gate
+            // bump from this switch is harmless.
+            phone.click()
+            assertTrue("Phone state shown", device.wait(Until.hasObject(By.text("Pick the Android movies folder first.")), 10000))
         }
     }
 }
