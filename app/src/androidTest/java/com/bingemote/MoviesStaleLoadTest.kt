@@ -38,6 +38,7 @@ class MoviesStaleLoadTest {
     private var savedPrefs: Map<String, Any?>? = null
     private var savedVlcPassword: String? = null
     private var savedHelperToken: String? = null
+    private var savedRelayTarget: Int = Int.MIN_VALUE
     private var scenario: ActivityScenario<MainActivity>? = null
 
     // Leave no trace for the next class. This test seeds the shared "settings" prefs and the two secrets the VLC stub
@@ -48,6 +49,7 @@ class MoviesStaleLoadTest {
         savedPrefs = ctx.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).all.toMap()
         savedVlcPassword = Store(ctx).vlcPassword
         savedHelperToken = Store(ctx).helperToken
+        savedRelayTarget = HapticTickTest.StatusStub.relayTargetPort
     }
 
     @After fun restoreStateAndFinishActivity() {
@@ -71,6 +73,11 @@ class MoviesStaleLoadTest {
                 savedVlcPassword?.let { Store(ctx).vlcPassword = it }
                 savedHelperToken?.let { Store(ctx).helperToken = it }
             }
+            if (savedRelayTarget != Int.MIN_VALUE) HapticTickTest.StatusStub.relayTargetPort = savedRelayTarget
+            savedRelayTarget = Int.MIN_VALUE
+            // The test pairs through the real secure save path; pairing residue is process-
+            // and disk-wide, so forget it through the production path too.
+            SecurePairSave.forget(Store(ctx).securePairStore)
         }
     }
 
@@ -85,12 +92,17 @@ class MoviesStaleLoadTest {
             val e = (1..5).joinToString(",") { """{"type":"dir","name":"Folder $prefix$it","path":"C:\\Movies\\$prefix$it","uri":"file:///x","size":0}""" }
             return """{"element":[$e]}"""
         }
-        /** Send the headers, then one whitespace byte per second until released: the app's 4 s READ timeout (Vlc.get default)
-         *  is per read, so the held request stays alive and ends as a real late SUCCESS, not as a timeout. Leading whitespace is valid JSON. */
+        /** Send the headers, then one whitespace byte per second until released: the fake helper streams
+         *  these bytes through to the phone, whose 4 s relay READ timeout (Vlc.get default) is per read, so
+         *  the held request stays alive and ends as a real late SUCCESS, not as a timeout. The same cadence
+         *  keeps the fake relay's own 3 s read timeout alive. Leading whitespace is valid JSON. */
         private fun dripUntilReleased(s: java.net.Socket) {
             val o = s.getOutputStream()
             o.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n".toByteArray()); o.flush()
-            while (!releaseA.await(1, TimeUnit.SECONDS)) { o.write(" ".toByteArray()); o.flush() }
+            // Release-latency sits inside the app's 4 s relay read window, so poll the latch
+            // tightly; the 1 B drip cadence keeps both the fake relay's 3 s and the phone's 4 s
+            // per-read timeouts alive either way.
+            while (!releaseA.await(50, TimeUnit.MILLISECONDS)) { o.write(" ".toByteArray()); o.flush() }
         }
         fun start() = thread {
             while (running.get()) {
@@ -120,11 +132,29 @@ class MoviesStaleLoadTest {
         override fun close() { running.set(false); releaseA.countDown(); server.close() }
     }
 
+    @org.junit.After fun clearMoviesListHang() {
+        HapticTickTest.sharedTlsHelper.hangMoviesList = false
+        HapticTickTest.sharedTlsHelper.configMoviesFolder = null
+    }
+
     @Test fun lateOlderPcListingNeverOverwritesTheNewerPcListing() {
         val releaseA = CountDownLatch(1)
         TwoRequestVlc(releaseA).use { stub ->
             stub.start()
-            HapticTickTest.seedPrefs(ctx, false, stub.port)
+            // Post-pairing-rework the phone reaches VLC ONLY through the paired helper's
+            // /vlc/relay: an unpaired seed makes every request fail closed before any bytes
+            // reach the stub. Pair through the real secure save path and aim the fake
+            // helper's relay at this test's plaintext stub, so request A and B are real.
+            HapticTickTest.StatusStub.relayTargetPort = stub.port
+            // The fake helper must NOT answer /movies/list: a parseable-but-wrong 200
+            // ends the load on the error line, and only ConnectTimeout falls back to the
+            // VLC relay that produces requests A and B against the stub.
+            HapticTickTest.sharedTlsHelper.hangMoviesList = true
+            // Match the PC's movies folder to the seeded one: the heal check then sees no
+            // difference, so each phase pays ONE helper timeout before the VLC-relay fallback
+            // instead of a heal push plus a second hang. Deterministic ~4 s phase cost.
+            HapticTickTest.sharedTlsHelper.configMoviesFolder = "C:\\Movies"
+            HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
             Store(ctx).moviesPath = "C:\\Movies"
             Store(ctx).moviesPhoneTreeUri = ""
             scenario = ActivityScenario.launch(Intent(ctx, MainActivity::class.java)
@@ -133,22 +163,39 @@ class MoviesStaleLoadTest {
             assertNotNull("Home Movies button", btn)
             LoadGate.successes.clear()
             btn.click()
+            // Wait until A's fallback request is in flight (held by the stub), THEN run the
+            // phone-tab detour: loadPhone's gate bump kills A's ConnectTimeout fallback if it
+            // lands before A reaches the stub, but it cannot cancel A's in-flight relay read -
+            // that read only turns stale, which is exactly what this test proves. The fake
+            // helper streams the stub's 1 B/s drip through to the phone, so A's per-read 4 s
+            // relay window stays fed across B's own helper-hang (the PC reload always re-arms
+            // viaHelper and pays one helper timeout before its relay fallback).
             assertTrue("request A is in flight (held by the stub)", stub.aHeld.await(15, TimeUnit.SECONDS))
-
             val phone = device.wait(Until.findObject(By.text("Phone")), 10000)
             assertNotNull("PC | Phone selector shows Phone", phone)
             phone.click()
-            assertTrue("Phone state shown", device.wait(Until.hasObject(By.text("Pick the Android movies folder first.")), 10000))
             val pc = device.wait(Until.findObject(By.text("PC")), 10000)
             assertNotNull("PC | Phone selector shows PC", pc)
             pc.click() // starts request B
-            assertTrue("B's rows are on screen", device.wait(Until.hasObject(By.text("Folder B1")), 15000))
+            // Explicit synchronization, not a sleep: B must be ACCEPTED by the generation gate
+            // before A is allowed to complete. B pays its own helper timeout (~5 s) before its
+            // relay request, so A is held for roughly that long; the streamed drip keeps A's
+            // read window alive for the whole hold.
+            val bDeadline = android.os.SystemClock.elapsedRealtime() + 20_000
+            var b: LoadGate.Success? = null
+            while (b == null && android.os.SystemClock.elapsedRealtime() < bDeadline) {
+                Thread.sleep(50)
+                b = LoadGate.successes.firstOrNull { it.firstRow == "Folder B1" }
+            }
+            assertNotNull("B's success reached the loader", b)
+            assertTrue("B accepted", b!!.accepted)
             assertEquals("exactly A and B were requested", 2, stub.browseRequests.get())
             assertNull("A has not answered yet", device.findObject(By.text("Folder A1")))
 
             val before = LoadGate.successes.toList()
-            releaseA.countDown() // the late, older reply is delivered now
+            releaseA.countDown() // the late, older reply is delivered now - after B's acceptance
             assertTrue("A's reply was written to the app", stub.aServed.await(10, TimeUnit.SECONDS)) // signal, not a sleep
+            assertTrue("B's rows are on screen", device.wait(Until.hasObject(By.text("Folder B1")), 15000))
             // Request-specific completion signal: the loader that fetched A's folder recorded its own SUCCESS (a timeout or
             // error would record nothing here), with its generation and whether the gate accepted it. Bounded poll on that record.
             val until = android.os.SystemClock.elapsedRealtime() + 10_000
@@ -158,14 +205,15 @@ class MoviesStaleLoadTest {
             assertNotNull("A's late SUCCESS reached the loader (a timeout would leave no record)", a)
             assertEquals("loader kind", "vlc", a!!.kind)
             assertFalse("the gate REJECTED A's late success", a.accepted)
-            val b = LoadGate.successes.firstOrNull { it.firstRow == "Folder B1" }
-            assertNotNull("B's success was recorded", b)
-            assertTrue("B accepted", b!!.accepted)
             assertTrue("A is the older generation", a.gen < b.gen)
             assertEquals("A's record was written after the release, not before", null, before.firstOrNull { it.firstRow == "Folder A1" })
             device.waitForIdle()
             assertFalse("the late older listing must not replace the newer one", device.hasObject(By.text("Folder A1")))
             assertNotNull("the newer listing is still shown", device.findObject(By.text("Folder B1")))
+            // The phone-tab check, separate from the hold: A and B are complete, so the gate
+            // bump from this switch is harmless.
+            phone.click()
+            assertTrue("Phone state shown", device.wait(Until.hasObject(By.text("Pick the Android movies folder first.")), 10000))
         }
     }
 }

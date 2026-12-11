@@ -190,7 +190,6 @@ class HapticTickTest {
              *  Vlc side no longer contacts VLC's own port). Tests run sequentially in one
              *  process and each starts its own plaintext stub before driving the app. */
             @Volatile internal var relayTargetPort: Int = -1
-                private set
         }
 
         val polls = AtomicInteger(0)
@@ -206,6 +205,17 @@ class HapticTickTest {
         @Volatile var failStatus = false
         /** Answer the status endpoint 401 (VLC refuses the password). */
         @Volatile var failAuth = false
+        /** Opt-in: never answer GET /movies/list - hold the socket with no bytes and no close,
+         *  so HelperClient's read timeout turns the hang into ConnectTimeout, the Movies
+         *  screen's only VLC-relay fallback trigger. (Returning from the handler lets ART
+         *  finalize the socket within seconds, which delivers EOF -> Unreachable instead and
+         *  never exercises the fallback.) Set by the stale-load test only; cleared by its @After. */
+        @Volatile var hangMoviesList = false
+        /** Opt-in: GET/POST /config answers {"moviesFolder": <this>} (JSON-escaped) instead of the
+         *  VLC-status fallthrough. Lets a helper-paired test make the Movies heal check see a PC
+         *  folder identical to the phone's, so a forced /movies/list failure reaches the VLC-relay
+         *  fallback after ONE helper timeout, with no heal push and no second hang. Null: unchanged. */
+        @Volatile var configMoviesFolder: String? = null
         private val isTls = tls != null
         @Volatile var beforeStatusResponse: (() -> Unit)? = null
         @Volatile var beforeCommandResponse: (() -> Unit)? = null
@@ -234,11 +244,12 @@ class HapticTickTest {
                                     // The fake PC helper's relay route: forward to the current plaintext VLC stub.
                                     val chars = CharArray(contentLength)
                                     if (contentLength > 0) r.read(chars)
-                                    val (rcode, rbody) = VlcRelayForward.forward(relayTargetPort, null, String(chars))
-                                    reqLog += "${System.currentTimeMillis()} RELAY -> $rcode"
-                                    val out = sock.getOutputStream()
-                                    out.write("HTTP/1.1 $rcode X\r\nContent-Type: application/json\r\nContent-Length: ${rbody.toByteArray().size}\r\nConnection: close\r\n\r\n$rbody".toByteArray())
-                                    out.flush(); sock.close(); return@thread
+                                    // Stream the relay answer through: a held VLC reply's early bytes reach the
+                                    // phone as they arrive (the phone's relay read timeout is per read), so the
+                                    // fixture can hold request A open while request B is accepted.
+                                    VlcRelayForward.forwardStreaming(relayTargetPort, null, String(chars), sock.getOutputStream())
+                                    reqLog += "${System.currentTimeMillis()} RELAY (streamed)"
+                                    sock.close(); return@thread
                                 }
                                 reqLog += "${System.currentTimeMillis()} ARRIVE ${line.take(70)} failStatus=$failStatus failAuth=$failAuth state=$state"
                                 val snap: String
@@ -271,6 +282,23 @@ class HapticTickTest {
                                         val out = sock.getOutputStream()
                                         out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${pb.toByteArray().size}\r\nConnection: close\r\n\r\n$pb".toByteArray())
                                         out.flush(); sock.close(); return@thread
+                                    }
+                                    if (line.contains("/config") && configMoviesFolder != null) {
+                                        val esc = configMoviesFolder!!.replace("\\", "\\\\").replace("\"", "\\\"")
+                                        val cb = """{"moviesFolder":"$esc"}"""
+                                        reqLog += "${System.currentTimeMillis()} RESP 200 /config moviesFolder"
+                                        val out = sock.getOutputStream()
+                                        out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${cb.toByteArray().size}\r\nConnection: close\r\n\r\n$cb".toByteArray())
+                                        out.flush(); sock.close(); return@thread
+                                    }
+                                    if (line.contains("/movies/list") && hangMoviesList) {
+                                        // Deterministic hang: no bytes AND no close - hold the socket
+                                        // (strong ref + live thread) until stop(), past the app's read
+                                        // timeout, so HelperClient surfaces ConnectTimeout.
+                                        reqLog += "${System.currentTimeMillis()} HANG /movies/list"
+                                        while (running.get()) Thread.sleep(100)
+                                        try { sock.close() } catch (_: Exception) {}
+                                        return@thread
                                     }
                                     if (failAuth) {
                                         val out = sock.getOutputStream()
