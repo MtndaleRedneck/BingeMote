@@ -1,3 +1,10 @@
+## v1.20.0 - (date stamped at publish)
+
+**Changed**
+- The helper window and its pop-ups match BingeMote's design.
+- A VLC settings write that lost to a running VLC now retries when VLC closes.
+- Canceling a pairing code while a phone is pairing can no longer leave a half-cleared state.
+
 ## v1.19.1 - (date stamped at publish)
 
 - The Remove confirmation has rounded buttons and fits the app's design.
