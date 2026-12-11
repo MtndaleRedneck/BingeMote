@@ -113,22 +113,25 @@ class StreamControlsCardTest {
             assertTrue("server still up under the controls", bound.server.baseUrl.startsWith("https://"))
 
             // 3. Controls detach mid-stream: the stream card returns on the shared id.
-            ctx.stopService(bar)
-            // Continuous watch over the whole detach window: any miss of the shared id, or any
-            // drop of the foreground signal, fails - a first-appearance poll would not catch a gap.
+            // Continuous watch covering the actual detach transition: started BEFORE the detach
+            // request, sampling until the re-assert event lands (timeout 15s). Any miss of the
+            // shared id, or any drop of the foreground signal, fails - a first-appearance poll
+            // would not catch a gap.
             val idGap = java.util.concurrent.atomic.AtomicBoolean(false)
             val fgGap = java.util.concurrent.atomic.AtomicBoolean(false)
             val watch = kotlin.concurrent.thread {
-                val deadline = System.currentTimeMillis() + 5_000
-                while (System.currentTimeMillis() < deadline) {
+                val deadline = System.currentTimeMillis() + 15_000
+                while (System.currentTimeMillis() < deadline &&
+                    !StreamService.testEvents.contains("card-reasserted")) {
                     if (!ids().contains(StreamService.NOTIF_ID)) { idGap.set(true); break }
                     if (!StreamService.testForegroundActive) { fgGap.set(true); break }
                     Thread.sleep(25)
                 }
             }
+            ctx.stopService(bar)
             watch.join()
-            assertFalse("shared id dropped during the detach window", idGap.get())
-            assertFalse("foreground dropped during the detach window", fgGap.get())
+            assertFalse("shared id dropped during the detach transition", idGap.get())
+            assertFalse("foreground dropped during the detach transition", fgGap.get())
             waitFor("stream card re-asserted after detach", 15_000, { StreamService.testEvents.toList().toString() }) {
                 StreamService.testEvents.contains("card-reasserted")
             }
