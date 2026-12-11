@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.AndroidJUnit4
+import com.bingemote.FailureDumpRule
 import com.bingemote.MediaControlsService
 import com.bingemote.Store
 import kotlinx.coroutines.runBlocking
@@ -42,13 +43,26 @@ import kotlin.concurrent.thread
  */
 @RunWith(AndroidJUnit4::class)
 class StreamControlsCardTest {
+    @get:org.junit.Rule val failureDump = FailureDumpRule()
     private val ctx get() = InstrumentationRegistry.getInstrumentation().targetContext
+
+    /** Every real bar post, via the service's own probe; read in failure diags. */
+    private val posts = java.util.concurrent.CopyOnWriteArrayList<Boolean>()
 
     @Before fun notificationPermission() {
         val inst = InstrumentationRegistry.getInstrumentation()
         androidx.test.uiautomator.UiDevice.getInstance(inst)
             .executeShellCommand("pm grant com.bingemote android.permission.POST_NOTIFICATIONS")
+        posts.clear()
+        MediaControlsService.postProbe = { playing -> posts += playing }
     }
+
+    @org.junit.After fun clearProbe() {
+        MediaControlsService.postProbe = null
+    }
+
+    private fun barDiag(): String =
+        "ids=${ids()} posts=${posts.size} fgUp=${MediaControlsService.foregroundUp} serving=${StreamService.serving}"
 
     /** Minimal stub VLC: answers status polls so the controls service promotes and posts. */
     private class StubVlc {
@@ -90,6 +104,11 @@ class StreamControlsCardTest {
     private fun nm() = ctx.getSystemService(NotificationManager::class.java)
     private fun ids() = nm().activeNotifications.map { it.id }
     private fun card(id: Int) = nm().activeNotifications.firstOrNull { it.id == id }?.notification
+    /** The CONTROLS row (5 button intents, custom view), never the stream's minimal card. */
+    private fun controlsCardOn(id: Int): Boolean {
+        val n = card(id) ?: return false
+        return n.contentView != null || (n.actions?.size ?: 0) >= 5
+    }
 
     @Test fun oneCardNoForegroundGapAcrossTheWholeLifecycle() {
         val stub = StubVlc(); stub.start()
@@ -110,13 +129,13 @@ class StreamControlsCardTest {
         try {
             // 1. Stream alone: its MIN card on the shared id.
             bound = runBlocking { StreamCoordinator.bind(ctx) }
-            waitFor("stream card on the shared id", 15_000, { ids().toString() }) { ids().contains(StreamService.NOTIF_ID) }
+            waitFor("stream card on the shared id", 15_000, { barDiag() }) { ids().contains(StreamService.NOTIF_ID) }
             assertTrue("serving", StreamService.serving)
 
             // 2. Controls attach while streaming: one card, the controls row on the shared id.
-            ctx.startService(bar)
-            waitFor("controls row on the shared id", 25_000, { ids().toString() }) {
-                card(StreamService.NOTIF_ID)?.contentView != null
+            assertTrue("controls service start accepted", ctx.startService(bar) != null)
+            waitFor("controls row on the shared id", 25_000, { barDiag() }) {
+                controlsCardOn(StreamService.NOTIF_ID)
             }
             assertFalse("no solo bar card while streaming", ids().contains(101))
             assertTrue("serving continues under the controls", StreamService.serving)
@@ -127,21 +146,21 @@ class StreamControlsCardTest {
             waitFor("stream card re-asserted after detach", 15_000, { StreamService.testEvents.toList().toString() }) {
                 StreamService.testEvents.contains("card-reasserted")
             }
-            waitFor("shared id still posted after detach", 10_000, { ids().toString() }) { ids().contains(StreamService.NOTIF_ID) }
+            waitFor("shared id still posted after detach", 10_000, { barDiag() }) { ids().contains(StreamService.NOTIF_ID) }
             assertFalse("no solo bar card after detach", ids().contains(101))
             assertTrue("stream still serving after controls detach", StreamService.serving)
             assertTrue("server still up after controls detach", bound.server.baseUrl.startsWith("https://"))
 
             // 4. Controls again, then the stream stops: the bar returns to its solo id.
-            ctx.startService(bar)
-            waitFor("controls row back on the shared id", 25_000, { ids().toString() }) {
-                card(StreamService.NOTIF_ID)?.contentView != null
+            assertTrue("controls service restart accepted", ctx.startService(bar) != null)
+            waitFor("controls row back on the shared id", 25_000, { barDiag() }) {
+                controlsCardOn(StreamService.NOTIF_ID)
             }
             StreamCoordinator.release(ctx, bound)
             bound = null
             ctx.stopService(stream)
-            waitFor("bar back on its solo id", 15_000, { ids().toString() }) { ids().contains(101) }
-            waitFor("shared id gone", 15_000, { ids().toString() }) { !ids().contains(StreamService.NOTIF_ID) }
+            waitFor("bar back on its solo id", 15_000, { barDiag() }) { ids().contains(101) }
+            waitFor("shared id gone", 15_000, { barDiag() }) { !ids().contains(StreamService.NOTIF_ID) }
         } finally {
             runCatching { bound?.let { StreamCoordinator.release(ctx, it) } }
             ctx.stopService(bar)
