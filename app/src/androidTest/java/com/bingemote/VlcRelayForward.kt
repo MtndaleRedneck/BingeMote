@@ -5,7 +5,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Test-fixture mirror of the PC helper's /vlc/relay route (helper/BingeMoteHelper/VlcRelay.cs).
+ * Test-fixture mirror of the PC helper's /vlc/relay route (the PC helper's VlcRelay.cs).
  * The phone's Vlc side now reaches VLC only through the paired helper over the pinned TLS
  * channel, so any fake that stands in for the PC must forward relay requests to the local
  * plaintext VLC stub the way the real helper does: GET /requests/<page>?<query> on loopback
