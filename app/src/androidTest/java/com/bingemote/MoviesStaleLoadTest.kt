@@ -97,7 +97,9 @@ class MoviesStaleLoadTest {
         private fun dripUntilReleased(s: java.net.Socket) {
             val o = s.getOutputStream()
             o.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n".toByteArray()); o.flush()
-            while (!releaseA.await(1, TimeUnit.SECONDS)) { o.write(" ".toByteArray()); o.flush() }
+            // Release-latency sits inside the app's 4 s relay read window, so poll the latch
+            // tightly; the 1 B drip cadence keeps the fake relay's 3 s read timeout alive either way.
+            while (!releaseA.await(50, TimeUnit.MILLISECONDS)) { o.write(" ".toByteArray()); o.flush() }
         }
         fun start() = thread {
             while (running.get()) {
@@ -158,14 +160,17 @@ class MoviesStaleLoadTest {
             assertNotNull("Home Movies button", btn)
             LoadGate.successes.clear()
             btn.click()
-            assertTrue("request A is in flight (held by the stub)", stub.aHeld.await(15, TimeUnit.SECONDS))
-
+            // The phone-tab detour runs during A's helper-hang dead time (~5 s before the
+            // ConnectTimeout fallback). The app's 4 s relay read window starts when A's
+            // fallback request reaches the stub (aHeld), so after aHeld the only work before
+            // the release is the PC click plus B's straight-to-relay load.
             val phone = device.wait(Until.findObject(By.text("Phone")), 10000)
             assertNotNull("PC | Phone selector shows Phone", phone)
             phone.click()
             assertTrue("Phone state shown", device.wait(Until.hasObject(By.text("Pick the Android movies folder first.")), 10000))
             val pc = device.wait(Until.findObject(By.text("PC")), 10000)
             assertNotNull("PC | Phone selector shows PC", pc)
+            assertTrue("request A is in flight (held by the stub)", stub.aHeld.await(15, TimeUnit.SECONDS))
             pc.click() // starts request B
             // Explicit synchronization, not a sleep: B must be ACCEPTED by the generation gate
             // before A is allowed to complete. After A's fallback the screen's viaHelper is
