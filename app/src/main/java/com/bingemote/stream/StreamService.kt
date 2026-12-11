@@ -102,6 +102,7 @@ class StreamService : Service() {
             if (com.bingemote.BuildConfig.DEBUG && testForegroundRefusal) throw IllegalStateException("test: foreground start refused")
             startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) // type under verification
             ev("card-asserted")
+            if (com.bingemote.BuildConfig.DEBUG) testForegroundActive = true
         } catch (e: Exception) { fgRefused = true; ev("created-refused"); stopSelf() } // foreground start refused: end the service instead of crashing
         // If the controls card is already up on its solo id, it migrates onto the shared id now,
         // so both cards never persist together. Peer call resolves the CURRENT controls instance
@@ -209,6 +210,7 @@ class StreamService : Service() {
         // and a queued stale runnable is provably a no-op (ServingTokenTest).
         destroyed = true
         token.release(this, stamp)
+        if (com.bingemote.BuildConfig.DEBUG) testForegroundActive = false
         serving = false
         watchdogStop = true
         watchdog?.interrupt()
@@ -262,6 +264,10 @@ class StreamService : Service() {
         }
         /** Debug-build test seam ONLY (BuildConfig.DEBUG gate at the use): the instrumented test sets and resets it. Not production state. */
         @Volatile internal var testForegroundRefusal = false
+        /** Debug-build test seam ONLY (writes are BuildConfig.DEBUG-gated at each boundary): mirrors this
+         *  service's foreground state - set at the successful promotion, cleared in onDestroy - so the
+         *  instrumented test can assert foreground is HELD across the controls handoff. Not production state. */
+        @Volatile internal var testForegroundActive = false
         /** Debug-build test seam ONLY: lifecycle events so a test can prove what a refused instance did NOT build. */
         internal val testEvents = java.util.concurrent.CopyOnWriteArrayList<String>()
         internal fun ev(s: String) { if (com.bingemote.BuildConfig.DEBUG) testEvents.add(s) }
