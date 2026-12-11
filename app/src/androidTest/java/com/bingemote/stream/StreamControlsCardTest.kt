@@ -6,8 +6,8 @@ import android.content.Intent
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.runner.AndroidJUnit4
 import com.bingemote.FailureDumpRule
+import com.bingemote.HapticTickTest
 import com.bingemote.MediaControlsService
-import com.bingemote.Store
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -64,34 +64,6 @@ class StreamControlsCardTest {
     private fun barDiag(): String =
         "ids=${ids()} posts=${posts.size} fgUp=${MediaControlsService.foregroundUp} serving=${StreamService.serving}"
 
-    /** Minimal stub VLC: answers status polls so the controls service promotes and posts. */
-    private class StubVlc {
-        private val running = AtomicBoolean(true)
-        private val server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
-        val port = server.localPort
-        fun start() {
-            thread {
-                while (running.get()) {
-                    try {
-                        val sock = server.accept()
-                        thread {
-                            try {
-                                val r = BufferedReader(InputStreamReader(sock.getInputStream()))
-                                r.readLine()
-                                while (true) { val h = r.readLine() ?: break; if (h.isEmpty()) break }
-                                val body = """{"time":30,"length":3600,"volume":128,"state":"playing","information":{"category":{"meta":{"filename":"demo.mkv"}}}}"""
-                                val out = sock.getOutputStream()
-                                out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body".toByteArray())
-                                out.flush(); sock.close()
-                            } catch (_: Exception) {}
-                        }
-                    } catch (_: Exception) {}
-                }
-            }
-        }
-        fun stop() { running.set(false); try { server.close() } catch (_: Exception) {} }
-    }
-
     private fun waitFor(what: String, timeoutMs: Long, diag: () -> String = { "" }, cond: () -> Boolean) {
         val end = System.currentTimeMillis() + timeoutMs
         while (System.currentTimeMillis() < end) {
@@ -111,17 +83,13 @@ class StreamControlsCardTest {
     }
 
     @Test fun oneCardNoForegroundGapAcrossTheWholeLifecycle() {
-        val stub = StubVlc(); stub.start()
-        ctx.getSharedPreferences("settings", Context.MODE_PRIVATE).edit()
-            .putBoolean("setupDone", true)
-            .putString("host", "127.0.0.1")
-            .putInt("vlcPort", stub.port)
-            .putBoolean("lockScreenControls", true)
-            .putBoolean("demoControls", false)
-            .putInt("skipMainSec", 5)
-            .apply()
-        Store(ctx).vlcPassword = "x"
-        Store(ctx).helperToken = ""
+        // Post-pairing-rework the phone reaches VLC ONLY through the paired helper's /vlc/relay:
+        // an unpaired seed makes every poll fail closed and the service stops itself after 5
+        // failures (the first red run's posts=1 fgUp=false at timeout was exactly that path).
+        // Pair through the real secure save path and aim the fake helper's relay at a plaintext
+        // StatusStub, the same wiring HapticTickTest and MoviesStaleLoadTest use.
+        val stub = HapticTickTest.StatusStub(); stub.start()
+        HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
         val stream = Intent(ctx, StreamService::class.java)
         val bar = Intent(ctx, MediaControlsService::class.java)
         StreamService.testEvents.clear()
@@ -166,6 +134,8 @@ class StreamControlsCardTest {
             ctx.stopService(bar)
             ctx.stopService(stream)
             stub.stop()
+            // The test paired through the real secure save path; leave nothing for the next class.
+            runCatching { com.bingemote.FixtureTeardown.cleanup(ctx) }
         }
     }
 }
