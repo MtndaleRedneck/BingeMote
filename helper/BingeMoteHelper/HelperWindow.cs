@@ -83,6 +83,9 @@ internal sealed partial class HelperWindow : Form
     partial void AfterConstructed();
     private partial string? CancelPairCodeCore();
     private partial bool VlcChangePending();
+    // Gap between "Remove all phones..." and the pending note slot. Each app keeps its
+    // shipped spacing (BingeMote 24, Zephyr 8) so the split changes no rendered layout.
+    private partial int PhonesTailGap();
     private partial bool AddPhoneRowExtras(Control row, Label name, Control remove, Program.PairedPhone ph, int rowWidth, Font removeFont, Color btnBg, Color text, Color muted, Color card);
     private partial void IssuePairCode(string pendingName, Program.PairedPhone? replaceFor);
     private partial Func<Task<string>> CreateDownload(string version, string exeUrl, string sha256, Action<string> setProgressText);
@@ -201,7 +204,7 @@ internal sealed partial class HelperWindow : Form
         _removeAll = MakeButton("Remove all phones...", margin, y, FitWidth("Remove all phones...", new Font("Segoe UI", 8.5f), 150));
         _removeAll.Height = 32;
         _removeAll.Click += (_, _) => RemoveAllPhones();
-        y += 32 + 8;
+        y += 32 + PhonesTailGap();
         // The rotation's published pending state, in plain words, under the list.
         _vlcNote = new Label
         {
