@@ -30,6 +30,8 @@ internal sealed partial class HelperWindow
     // No rotation pending-state note in this app today: the note row stays hidden. Wire this to
     // VlcSetup.Pending only as a deliberate product decision.
     private partial bool VlcChangePending() => false;
+    // Shipped BingeMote spacing after "Remove all phones..." (the pending note never shows here).
+    private partial int PhonesTailGap() => 24;
 
     private partial void IssuePairCode(string pendingName, Program.PairedPhone? replaceFor)
     {
