@@ -89,11 +89,18 @@ class MediaControlsService : Service() {
     private val pollMutex = Mutex()
     private var foregroundStarted = false
     private var lastRender: List<Any?>? = null
+    /** The notification id THIS instance currently holds foreground on: the solo id alone,
+     *  the stream's shared id while a stream serves. Never changes without an immediate
+     *  startForeground re-assert on the new id, so foreground state is never dropped. */
+    @Volatile private var fgId = NOTIF_ID
+    /** The last card this instance posted, kept so an id migration can re-assert it verbatim. */
+    @Volatile private var lastPosted: Notification? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        activeCtl = this
         if (BuildConfig.DEBUG) { testServiceAlive = true; requestTestPoll = { refreshNow() }; requestObservedPoll = { observer -> scope.launch { pollOnce(observer) } }; observeHeldPoll = { observer -> activePollObserver = observer } }
         // A prior version's session is released when its process is replaced.
         // No new session is created here, so the row cannot supply a media token.
@@ -293,8 +300,28 @@ class MediaControlsService : Service() {
         /** Test seam: instrumented tests watch every real bar post (true = play glyph). */
         internal var postProbe: ((Boolean) -> Unit)? = null
 
-        /** True while this service runs foreground: its card already keeps the process
-         * foreground-imported, so StreamService serves under it WITHOUT its own card. */
+        /** The live instance, if any: stream-side peer calls resolve through this so a callback
+         *  meant for a destroyed instance can never reach it (cleared first in onDestroy). */
+        @Volatile private var activeCtl: MediaControlsService? = null
+
+        /** The stream just started serving: if this card runs on its solo id, it migrates onto
+         *  the stream's shared id so exactly one card shows. No-op when no controls run. */
+        internal fun peerStreamStarted() {
+            val ctl = activeCtl ?: return
+            if (ctl.destroyed || !ctl.foregroundStarted) return
+            if (ctl.fgId == NOTIF_ID) ctl.migrateToSharedId()
+        }
+
+        /** The stream just stopped: if this card rode the shared id, it returns to its solo id
+         *  and the leftover shared card is cancelled. No-op when no controls run. */
+        internal fun peerStreamStopped() {
+            val ctl = activeCtl ?: return
+            if (ctl.destroyed || !ctl.foregroundStarted) return
+            if (ctl.fgId == com.bingemote.stream.StreamService.NOTIF_ID) ctl.migrateToSoloId()
+        }
+
+        /** True while this service runs foreground (on its solo id, or on the stream's shared
+         * id while a stream serves: one visible card, both services foreground). */
         @Volatile var foregroundUp = false
             private set
         /** Debug-only barrier before atomic poll commit, never a production hook. */
@@ -489,16 +516,57 @@ class MediaControlsService : Service() {
             }
             .build()
         postProbe?.invoke(playing)
+        lastPosted = n
         if (foregroundStarted) {
-            nm.notify(NOTIF_ID, n)
-        } else if (android.os.Build.VERSION.SDK_INT >= 29) {
+            nm.notify(fgId, n)
+        } else {
+            // One card only (the owner's standing ask): while a phone stream serves, this card
+            // rides the STREAM service's notification id - the stream service already holds
+            // foreground on that id for its whole lifetime, so both services share one visible
+            // card and neither ever drops foreground state. Alone, this service keeps its own id.
+            fgId = if (com.bingemote.stream.StreamService.serving) com.bingemote.stream.StreamService.NOTIF_ID else NOTIF_ID
+            if (android.os.Build.VERSION.SDK_INT >= 29) {
+                startForeground(fgId, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            } else {
+                startForeground(fgId, n)
+            }
+        }
+        foregroundStarted = true
+        foregroundUp = true
+        if (fgId == com.bingemote.stream.StreamService.NOTIF_ID) {
+            // Pure observability on the stream side; the shared card is already posted above.
+            com.bingemote.stream.StreamService.controlsAttached()
+        }
+        lastRender = key
+    }
+
+    /** A stream started while this card runs on the solo id: migrate onto the shared id so the
+     *  shade keeps exactly one card. Re-assert FIRST on the new id (a foreground-to-foreground
+     *  update, always allowed while this service is foreground), then cancel the old id - at no
+     *  instant is this service without a posted foreground card. */
+    private fun migrateToSharedId() {
+        val n = lastPosted ?: return
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            startForeground(com.bingemote.stream.StreamService.NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+        } else {
+            startForeground(com.bingemote.stream.StreamService.NOTIF_ID, n)
+        }
+        fgId = com.bingemote.stream.StreamService.NOTIF_ID
+        getSystemService(NotificationManager::class.java).cancel(NOTIF_ID)
+        com.bingemote.stream.StreamService.controlsAttached()
+    }
+
+    /** The stream stopped while this card rode the shared id: return to the solo id. Same order
+     *  as the migration - re-assert on the new id first, then cancel the leftover on the old id. */
+    private fun migrateToSoloId() {
+        val n = lastPosted ?: return
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         } else {
             startForeground(NOTIF_ID, n)
         }
-        foregroundStarted = true
-        foregroundUp = true
-        lastRender = key
+        fgId = NOTIF_ID
+        getSystemService(NotificationManager::class.java).cancel(com.bingemote.stream.StreamService.NOTIF_ID)
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -513,8 +581,17 @@ class MediaControlsService : Service() {
             pollVersion.incrementAndGet()
             commandEpoch.incrementAndGet()
         }
+        // Unregister FIRST: after this line no stream-side peer call can reach this instance.
+        if (activeCtl === this) activeCtl = null
         foregroundUp = false
+        val wasShared = fgId == com.bingemote.stream.StreamService.NOTIF_ID
         stopForeground(STOP_FOREGROUND_REMOVE)
+        if (wasShared) {
+            // The remove above took the shared card with it; the stream service, still holding
+            // foreground on that id for its whole lifetime, re-asserts its own card now - a
+            // foreground-to-foreground update, never a background promotion.
+            com.bingemote.stream.StreamService.controlsDetached()
+        }
         scope.cancel()
         super.onDestroy()
         if (BuildConfig.DEBUG) { testServiceAlive = false; requestTestPoll = null; requestObservedPoll = null; observeHeldPoll = null; serviceDestroyed?.invoke() }

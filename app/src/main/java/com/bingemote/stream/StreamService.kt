@@ -44,6 +44,12 @@ class StreamService : Service() {
     private var server: StreamServer? = null
     /** Instance-local (no static state to reset): the foreground start was refused in onCreate. */
     @Volatile private var fgRefused = false
+    /** This instance's generation stamp, claimed first in onCreate and released first in onDestroy. */
+    private var stamp = 0L
+    /** Set at the very start of onDestroy: peer re-assert calls landing after this are no-ops. */
+    @Volatile private var destroyed = false
+    /** The MIN card, kept so it can be re-asserted when the controls card goes away mid-stream. */
+    private var card: Notification? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
     @Volatile private var watchdogStop = false
@@ -55,19 +61,19 @@ class StreamService : Service() {
         super.onCreate()
         serving = true
         val nm = getSystemService(NotificationManager::class.java)
-        // Android forces exactly one thing here: a FOREGROUND service must show SOME notification
-        // while it runs. Two cases: when the shade-controls service (MediaControlsService) is
-        // already foreground, its controls card keeps this whole process foreground-imported, so
-        // this service stays simply STARTED - no second card at all (the owner's standing ask),
-        // and the 6h/24h dataSync budget is not even touched. When the controls are not up, the
+        // One card, two services, zero foreground gaps (the owner's standing ask is exactly
+        // one card). This service is ALWAYS foreground for its whole serving lifetime and NEVER
+        // drops foreground state mid-stream: when the shade-controls service (MediaControlsService)
+        // runs at the same time, both services hold foreground on the SAME notification id, so the
+        // shade still shows exactly one card - the controls card, which the controls service keeps
+        // refreshed on that id. When the controls are not up, this service's own card is the
         // smallest result the platform allows: a MIN-importance channel - silent, no status-bar
         // icon, no badge, collapsed at the bottom of the shade. Channel importance is frozen once
         // a channel exists on a device, so this is a NEW channel id and the old one
         // (IMPORTANCE_LOW) is deleted; the leftover channel entry vanishes from Settings on upgrade.
-        // If the controls service ever stops mid-stream, this service keeps running started with
-        // its wake + Wi-Fi locks and the watchdog still ends it on idle; re-promoting to foreground
-        // from the background is not attempted (Android 12+ can refuse it, and a refusal must never
-        // kill a playing movie).
+        // Because this service never leaves foreground, no transition ever depends on promoting a
+        // service from the background: a controls teardown only RE-ASSERTS this card on the id this
+        // service already holds, which is a foreground-to-foreground update and always permitted.
         nm.deleteNotificationChannel(OLD_CHANNEL)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL, "Streaming", NotificationManager.IMPORTANCE_MIN).apply {
@@ -88,11 +94,41 @@ class StreamService : Service() {
             .addAction(0, "Stop", stopIntent)
             .setOngoing(true)
             .build()
+        card = notification
+        // Claim this generation FIRST, so any controls-side callback that lands during
+        // startup binds to this instance and no stale instance can be reached.
+        stamp = token.claim(this)
         try {
             if (com.bingemote.BuildConfig.DEBUG && testForegroundRefusal) throw IllegalStateException("test: foreground start refused")
-            if (com.bingemote.MediaControlsService.foregroundUp) ev("created-under-controls") // controls card carries the ongoing state; no card of our own
-            else startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) // type under verification
+            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) // type under verification
+            ev("card-asserted")
         } catch (e: Exception) { fgRefused = true; ev("created-refused"); stopSelf() } // foreground start refused: end the service instead of crashing
+        // If the controls card is already up on its solo id, it migrates onto the shared id now,
+        // so both cards never persist together. Peer call resolves the CURRENT controls instance
+        // only; nothing happens when no controls run.
+        if (!fgRefused) com.bingemote.MediaControlsService.peerStreamStarted()
+    }
+
+    /** The controls card took over the shared id: pure observability - the controls service owns
+     *  the visible content on the shared id while it runs; this service keeps holding foreground
+     *  on that id untouched. */
+    private fun onControlsAttached() {
+        ev("controls-attached")
+    }
+
+    /** The controls service is gone mid-stream and its stopForeground removed the shared card:
+     *  re-assert this instance's own card on the id this service ALREADY holds foreground on.
+     *  This is a foreground-to-foreground update, never a promotion from the background, so it
+     *  cannot hit the background-start restriction. Guards: only the live generation, never a
+     *  destroyed instance, never a refused one. */
+    private fun onControlsDetached() {
+        if (destroyed || fgRefused) return
+        if (!token.isCurrent(this, stamp)) return
+        val n = card ?: return
+        try {
+            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+            ev("card-reasserted")
+        } catch (e: Exception) { ev("card-reassert-refused") } // a refusal must never kill a playing movie
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -169,6 +205,10 @@ class StreamService : Service() {
     }
 
     override fun onDestroy() {
+        // Invalidate FIRST: after these two lines no peer callback can reach this instance,
+        // and a queued stale runnable is provably a no-op (ServingTokenTest).
+        destroyed = true
+        token.release(this, stamp)
         serving = false
         watchdogStop = true
         watchdog?.interrupt()
@@ -179,6 +219,10 @@ class StreamService : Service() {
         runCatching { wakeLock?.release() }
         // StreamServer drains owned provider/copy workers before deleting its cache.
         ev("destroyed")
+        // If the controls card rode the shared id, it returns to its solo id now: the controls
+        // instance re-asserts its own foreground on its own id, an update it is always allowed
+        // to make while it runs. Peer call resolves the CURRENT controls instance only.
+        com.bingemote.MediaControlsService.peerStreamStopped()
         super.onDestroy()
     }
 
@@ -199,6 +243,23 @@ class StreamService : Service() {
         const val CHANNEL = "stream_min"
         const val NOTIF_ID = 4101
         const val ACTION_STOP = "com.bingemote.stream.STOP_STREAM"
+        /** Generation-stamped ownership of the live instance: every cross-service callback
+         *  resolves through this token, so a callback captured by a destroyed or superseded
+         *  instance is a complete no-op (ServingTokenTest proves the invariant). */
+        private val token = ServingToken<StreamService>()
+        /** Called by the controls service when it promotes onto the shared notification id.
+         *  Main-thread only (service lifecycle callbacks); resolves the CURRENT instance. */
+        internal fun controlsAttached() {
+            val svc = token.current() ?: return
+            svc.onControlsAttached()
+        }
+        /** Called by the controls service AFTER its stopForeground removed the shared card:
+         *  the serving instance re-asserts its own card on the id it already holds foreground
+         *  on. Main-thread only; stale generations and destroyed instances no-op. */
+        internal fun controlsDetached() {
+            val svc = token.current() ?: return
+            svc.onControlsDetached()
+        }
         /** Debug-build test seam ONLY (BuildConfig.DEBUG gate at the use): the instrumented test sets and resets it. Not production state. */
         @Volatile internal var testForegroundRefusal = false
         /** Debug-build test seam ONLY: lifecycle events so a test can prove what a refused instance did NOT build. */
