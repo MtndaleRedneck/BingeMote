@@ -20,6 +20,10 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
+internal class MediaControlsStatusQuery(
+    val retry: Boolean, val status: () -> VlcStatus, val heal: () -> Boolean,
+)
+
 /** Starts or stops the lock-screen controls service to match the setting. */
 object MediaControls {
     fun allowed(context: Context): Boolean =
@@ -53,7 +57,7 @@ object MediaControls {
         val i = Intent(context, MediaControlsService::class.java)
         // The CI screenshot state seeds demo controls with no PC paired.
         val demo = BuildConfig.DEBUG && store.demoControls
-        if (store.lockScreenControls && (store.isConfigured || demo) && allowed(context)) {
+        if (store.lockScreenControls && (MediaControlsPlayback.configured(store) || demo) && allowed(context)) {
             androidx.core.content.ContextCompat.startForegroundService(context, i)
         } else context.stopService(i)
     }
@@ -110,35 +114,10 @@ class MediaControlsService : Service() {
      * (RemoteState.volumeStep): when the helper answers, drive WINDOWS volume (and
      * unmute only if it was muted); otherwise drive VLC volume, capped at 100%. */
     @Volatile private var lastStatus: VlcStatus? = null
-    private fun currentPlayback(store: Store): VlcStatus = lastStatus
-        ?: run { val vt = store.vlcTarget() ?: throw Vlc.Unreachable("Could not reach VLC."); Vlc.status(vt.host, vt.port, vt.password) }
-
     private fun volumeBy(store: Store, delta: Int) {
         scope.launch {
             try {
-                // ONE capture owns the whole get->set sequence: a re-pair mid-sequence
-                // drops the rest instead of redirecting it onto the new pairing.
-                val seq = store.pairingSequence()
-                val helper = if (seq != null)
-                    try { HelperClient.volumeGet(seq.snapshot.host, seq.snapshot.helperPort, seq.snapshot.helperToken) } catch (_: Exception) { null }
-                else null
-                if (helper != null && seq != null) {
-                    if (!seq.isCurrent()) { Diag.cmdsPairingDropped.incrementAndGet(); return@launch }
-                    val win = helper.volume; val winMuted = helper.mute
-                    val next = (win + if (delta > 0) 5 else -5).coerceIn(0, 100)
-                    HelperClient.volumeSet(seq.snapshot.host, seq.snapshot.helperPort, seq.snapshot.helperToken, next)
-                    if (winMuted) {
-                        if (!seq.isCurrent()) { Diag.cmdsPairingDropped.incrementAndGet(); return@launch }
-                        HelperClient.volumeMute(seq.snapshot.host, seq.snapshot.helperPort, seq.snapshot.helperToken, false)
-                    }
-                } else {
-                    val st = currentPlayback(store)
-                    val next = (st.volumeRaw + delta).coerceIn(0, Vlc.VOLUME_100)
-                    val vt = store.vlcTarget() ?: throw Vlc.Unreachable("Could not reach VLC.")
-                    Vlc.setVolume(vt.host, vt.port, vt.password, next)
-                    lastStatus = st.copy(volumeRaw = next)
-                            }
-                refreshNow()
+                if (MediaControlsPlayback.volumeBy(store, delta, lastStatus) { lastStatus = it }) refreshNow()
             } catch (e: Exception) { if (e is CancellationException) throw e }
         }
     }
@@ -146,8 +125,7 @@ class MediaControlsService : Service() {
     private fun jump(store: Store, deltaSec: Int) {
         scope.launch {
             try {
-                val vt = store.vlcTarget() ?: throw Vlc.Unreachable("Could not reach VLC.")
-                Vlc.skip(vt.host, vt.port, vt.password, deltaSec)
+                MediaControlsPlayback.skip(store, deltaSec)
                 refreshNow()
             } catch (e: Exception) { if (e is CancellationException) throw e }
         }
@@ -161,7 +139,7 @@ class MediaControlsService : Service() {
         }
         // A start with no button action is a sync (app opened, movie started): post the bar
         // again even if the text is unchanged, so a swiped-away or lost bar comes back.
-        if (intent?.action == null && foregroundStarted) {
+        if (MediaControlsPlayback.repostOnSync && intent?.action == null && foregroundStarted) {
             lastRender = null
             postMediaNotification(lastPlaying, 0, 0, lastStatus?.let { Vlc.displayTitle(it, Store(this).lastStreamPlayName) })
         }
@@ -221,8 +199,7 @@ class MediaControlsService : Service() {
                     try {
                         val store = Store(this@MediaControlsService)
                         deliveryObserver?.invoke()
-                        val vt = store.vlcTarget() ?: throw Vlc.Unreachable("Could not reach VLC.")
-                        Vlc.togglePause(vt.host, vt.port, vt.password)
+                        MediaControlsPlayback.togglePause(store)
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
                         synchronized(this@MediaControlsService) {
@@ -308,16 +285,14 @@ class MediaControlsService : Service() {
          *  the stream's shared id so exactly one card shows. No-op when no controls run. */
         internal fun peerStreamStarted() {
             val ctl = activeCtl ?: return
-            if (ctl.destroyed || !ctl.foregroundStarted) return
-            if (ctl.fgId == NOTIF_ID) ctl.migrateToSharedId()
+            ctl.migrateToSharedId()
         }
 
         /** The stream just stopped: if this card rode the shared id, it returns to its solo id
          *  and the leftover shared card is cancelled. No-op when no controls run. */
         internal fun peerStreamStopped() {
             val ctl = activeCtl ?: return
-            if (ctl.destroyed || !ctl.foregroundStarted) return
-            if (ctl.fgId == com.bingemote.stream.StreamService.NOTIF_ID) ctl.migrateToSoloId()
+            ctl.migrateToSoloId()
         }
 
         /** True while this service runs foreground (on its solo id, or on the stream's shared
@@ -374,7 +349,7 @@ class MediaControlsService : Service() {
             // give-up rule stands unchanged.
             if (System.currentTimeMillis() - Store(this).lastStreamPlayAt < HANDBOFF_QUIET_MS) return
             // While the phone is serving a movie to the PC, VLC's slow answers are not a dead PC.
-            if (com.bingemote.stream.StreamService.serving) return
+            if (MediaControlsPlayback.suppressStrikesWhileServing && MediaControlsStream.active) return
             failures++
             if (failures >= 5) stopSelf()
         }
@@ -385,7 +360,7 @@ class MediaControlsService : Service() {
         // killed the service silently - the bar simply vanished.
         try {
             val store = Store(this)
-            if (!store.lockScreenControls || !store.isConfigured) {
+            if (!store.lockScreenControls || !MediaControlsPlayback.configured(store)) {
                         stopSelf()
                 return
             }
@@ -400,14 +375,12 @@ class MediaControlsService : Service() {
             val failureObserver = if (BuildConfig.DEBUG) beforePollFailure else null
             val commitObserver = if (BuildConfig.DEBUG) beforePollCommit else null
             val committedObserver = if (BuildConfig.DEBUG) pollCommitted else null
+            val playback = MediaControlsPlayback.statusQuery(store)
             val st = try {
-                twiceIO {
-                    val vt = store.vlcTarget() ?: throw Vlc.Unreachable("Could not reach VLC.")
-                    Vlc.status(vt.host, vt.port, vt.password)
-                }
+                if (playback.retry) twiceIO(playback.status) else playback.status()
             } catch (e: Vlc.BadAuth) {
                 // The one automatic heal: adopt the PC's current password once; never push ours.
-                if (VlcAuthRepair.tryHealOnce(store) != null) { return } // healed: the next poll uses it
+                if (playback.heal()) return
                 recordPollFailure(epoch, failureObserver)
                 return
             } catch (e: Exception) { if (e is CancellationException) throw e;
@@ -524,7 +497,7 @@ class MediaControlsService : Service() {
             // rides the STREAM service's notification id - the stream service already holds
             // foreground on that id for its whole lifetime, so both services share one visible
             // card and neither ever drops foreground state. Alone, this service keeps its own id.
-            fgId = if (com.bingemote.stream.StreamService.serving) com.bingemote.stream.StreamService.NOTIF_ID else NOTIF_ID
+            fgId = if (MediaControlsStream.active) MediaControlsStream.notificationId else NOTIF_ID
             if (android.os.Build.VERSION.SDK_INT >= 29) {
                 startForeground(fgId, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
             } else {
@@ -533,9 +506,9 @@ class MediaControlsService : Service() {
         }
         foregroundStarted = true
         foregroundUp = true
-        if (fgId == com.bingemote.stream.StreamService.NOTIF_ID) {
+        if (fgId == MediaControlsStream.notificationId) {
             // Pure observability on the stream side; the shared card is already posted above.
-            com.bingemote.stream.StreamService.controlsAttached()
+            MediaControlsStream.attached()
         }
         lastRender = key
     }
@@ -544,21 +517,23 @@ class MediaControlsService : Service() {
      *  shade keeps exactly one card. Re-assert FIRST on the new id (a foreground-to-foreground
      *  update, always allowed while this service is foreground), then cancel the old id - at no
      *  instant is this service without a posted foreground card. */
-    private fun migrateToSharedId() {
+    @Synchronized private fun migrateToSharedId() {
+        if (destroyed || !foregroundStarted || fgId != NOTIF_ID) return
         val n = lastPosted ?: return
         if (android.os.Build.VERSION.SDK_INT >= 29) {
-            startForeground(com.bingemote.stream.StreamService.NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+            startForeground(MediaControlsStream.notificationId, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         } else {
-            startForeground(com.bingemote.stream.StreamService.NOTIF_ID, n)
+            startForeground(MediaControlsStream.notificationId, n)
         }
-        fgId = com.bingemote.stream.StreamService.NOTIF_ID
+        fgId = MediaControlsStream.notificationId
         getSystemService(NotificationManager::class.java).cancel(NOTIF_ID)
-        com.bingemote.stream.StreamService.controlsAttached()
+        MediaControlsStream.attached()
     }
 
     /** The stream stopped while this card rode the shared id: return to the solo id. Same order
      *  as the migration - re-assert on the new id first, then cancel the leftover on the old id. */
-    private fun migrateToSoloId() {
+    @Synchronized private fun migrateToSoloId() {
+        if (destroyed || !foregroundStarted || fgId != MediaControlsStream.notificationId) return
         val n = lastPosted ?: return
         if (android.os.Build.VERSION.SDK_INT >= 29) {
             startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
@@ -566,7 +541,7 @@ class MediaControlsService : Service() {
             startForeground(NOTIF_ID, n)
         }
         fgId = NOTIF_ID
-        getSystemService(NotificationManager::class.java).cancel(com.bingemote.stream.StreamService.NOTIF_ID)
+        getSystemService(NotificationManager::class.java).cancel(MediaControlsStream.notificationId)
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
@@ -584,13 +559,13 @@ class MediaControlsService : Service() {
         // Unregister FIRST: after this line no stream-side peer call can reach this instance.
         if (activeCtl === this) activeCtl = null
         foregroundUp = false
-        val wasShared = fgId == com.bingemote.stream.StreamService.NOTIF_ID
+        val wasShared = fgId == MediaControlsStream.notificationId
         stopForeground(STOP_FOREGROUND_REMOVE)
         if (wasShared) {
             // The remove above took the shared card with it; the stream service, still holding
             // foreground on that id for its whole lifetime, re-asserts its own card now - a
             // foreground-to-foreground update, never a background promotion.
-            com.bingemote.stream.StreamService.controlsDetached()
+            MediaControlsStream.detached()
         }
         scope.cancel()
         super.onDestroy()
