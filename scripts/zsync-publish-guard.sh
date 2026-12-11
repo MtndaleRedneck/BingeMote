@@ -37,7 +37,7 @@ esac
 case "$job" in
   app) v=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts) || { echo "REFUSED: cannot read app versionName"; exit 1; }
        tag="android-v$v" ;;
-  pc)  v=$(grep -oP '<Version>\K[^<]+' helper/BingeMoteHelper/BingeMoteHelper.csproj | sed 's/\.0$//') || { echo "REFUSED: cannot read helper Version"; exit 1; }
+  pc)  v=$(grep -oP '<Version>\K[^<]+' helper/BingeMoteHelper/BingeMoteHelper.csproj | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+)\.0$/\1/') || { echo "REFUSED: cannot read helper Version"; exit 1; }
        tag="pc-v$v" ;;
 esac
 [ -n "$tag" ] || { echo "REFUSED: computed empty tag for $job"; exit 1; }

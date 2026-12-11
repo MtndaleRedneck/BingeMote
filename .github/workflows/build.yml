@@ -269,7 +269,7 @@ jobs:
           if ((git cat-file -t $base) -ne "commit") { throw "baseline pin did not resolve to a commit" }
           git worktree add old $base
           dotnet publish old/helper/BingeMoteHelper/BingeMoteHelper.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o old/helper/out
-          $v = Select-String -Path old/helper/BingeMoteHelper/BingeMoteHelper.csproj -Pattern '<Version>([^<]+)</Version>' | ForEach-Object { $_.Matches.Groups[1].Value -replace '\.0$','' }
+          $v = Select-String -Path old/helper/BingeMoteHelper/BingeMoteHelper.csproj -Pattern '<Version>([^<]+)</Version>' | ForEach-Object { $_.Matches.Groups[1].Value -replace '^(\d+\.\d+\.\d+)\.0$','$1' }
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$v" old/helper/installer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC (baseline) failed" }
           New-Item -ItemType Directory -Force helper/Output-old | Out-Null
