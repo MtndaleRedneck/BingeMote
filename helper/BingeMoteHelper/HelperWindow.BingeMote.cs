@@ -82,8 +82,8 @@ internal sealed partial class HelperWindow
     private void RemovePhone(Program.PairedPhone ph)
     {
         if (!ConfirmDialog.Ask(this,
-                "Remove " + ph.Name + "? It stops controlling this PC right away.",
-                "Remove")) return;
+                "Remove " + ph.Name + "?",
+                "Remove", detail: "It will no longer be able to control this PC.")) return;
         // Transactional: the removal is durable before it is reported; a failed save restores it.
         lock (Program.ConfigSaveLock)
         {
@@ -105,8 +105,8 @@ internal sealed partial class HelperWindow
     {
         if (Program.PhonesCount == 0) return;
         if (!ConfirmDialog.Ask(this,
-                "Remove all phones? They stop controlling this PC right away.",
-                "Remove all")) return;
+                "Remove all phones?",
+                "Remove all", detail: "They will no longer be able to control this PC.")) return;
         // Transactional: the removal is durable before it is reported; a failed save restores it.
         lock (Program.ConfigSaveLock)
         {

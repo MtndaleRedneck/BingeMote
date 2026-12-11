@@ -119,12 +119,13 @@ internal static class PopupLook
 {
     internal const int ClientWidth = 360;
 
-    internal static DarkDialog Build(string text, out HelperWindow.ReadableButton[] buttons, string[] labels, int[] minWidths, bool ownerless = false)
+    internal static DarkDialog Build(string text, out HelperWindow.ReadableButton[] buttons, string[] labels, int[] minWidths, bool ownerless = false, string? detail = null)
     {
         var dark = HelperWindow.IsDarkMode();
         var bg = dark ? HelperWindow.DarkBg : HelperWindow.LightBg;
         var card = dark ? HelperWindow.DarkCard : HelperWindow.LightCard;
         var fg = dark ? HelperWindow.DarkText : HelperWindow.LightText;
+        var muted = dark ? HelperWindow.DarkMuted : HelperWindow.LightMuted;
         var border = dark ? HelperWindow.DarkBorder : HelperWindow.LightBorder;
         var dlg = new DarkDialog
         {
@@ -141,7 +142,13 @@ internal static class PopupLook
         var m = DialogLook.Px(24, s);          // same outer margin as the main window
         var label = DialogLook.Text(text, new Font("Segoe UI", 9.5f), fg, m, m, clientW - 2 * m);
         label.BackColor = bg;
-        label.AccessibleName = text;
+        label.AccessibleName = detail == null ? text : text + " " + detail;
+        Label? detailLabel = null;
+        if (detail != null)
+        {
+            detailLabel = DialogLook.Text(detail, new Font("Segoe UI", 8.5f), muted, m, label.Bottom + DialogLook.Px(6, s), clientW - 2 * m);
+            detailLabel.BackColor = bg;
+        }
         var btnFont = new Font("Segoe UI", 8.5f);
         buttons = new HelperWindow.ReadableButton[labels.Length];
         for (var i = 0; i < labels.Length; i++)
@@ -151,10 +158,11 @@ internal static class PopupLook
             b.UseMnemonic = false;
             buttons[i] = b;
         }
-        var rowTop = label.Bottom + DialogLook.Px(16, s);
+        var rowTop = (detailLabel?.Bottom ?? label.Bottom) + DialogLook.Px(16, s);
         DialogLook.RowRight(s, clientW - m, rowTop, buttons);
         dlg.ClientSize = new Size(clientW, buttons[0].Bottom + m);
         dlg.Controls.Add(label);
+        if (detailLabel != null) dlg.Controls.Add(detailLabel);
         foreach (var b in buttons) dlg.Controls.Add(b);
         return dlg;
     }
@@ -163,10 +171,10 @@ internal static class PopupLook
 /// <summary>A small themed box whose confirm button says what it does (MessageBox can't relabel).</summary>
 internal static class ConfirmDialog
 {
-    public static bool Ask(IWin32Window owner, string text, string confirmLabel, bool defaultYes = false)
+    public static bool Ask(IWin32Window owner, string text, string confirmLabel, bool defaultYes = false, string? detail = null)
     {
         var answer = false;
-        using var dlg = PopupLook.Build(text, out var btns, new[] { confirmLabel, "Cancel" }, new[] { 110, 90 }, ownerless: owner == null);
+        using var dlg = PopupLook.Build(text, out var btns, new[] { confirmLabel, "Cancel" }, new[] { 110, 90 }, ownerless: owner == null, detail: detail);
         var yes = btns[0];
         var no = btns[1];
         if (defaultYes)
@@ -178,6 +186,8 @@ internal static class ConfirmDialog
         {
             // Every other confirm here is a removal: raised dark button with the light-red label from the design spec.
             yes.ForeColor = Color.FromArgb(255, 138, 142);
+            // Cancel is the safe default: the accent edge marks the button Enter lands on.
+            no.FlatAppearance.BorderColor = HelperWindow.Orange;
         }
         yes.DialogResult = DialogResult.OK;
         no.DialogResult = DialogResult.Cancel;
