@@ -30,6 +30,7 @@ import kotlin.concurrent.thread
  * the Phone error card masks stale rows, so it could not fail.)
  */
 class MoviesStaleLoadTest {
+    @org.junit.After fun cleanSecurePairing() { FixtureTeardown.cleanup(androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext) }
     @get:Rule val failureDump = FailureDumpRule()
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val ctx get() = inst.targetContext

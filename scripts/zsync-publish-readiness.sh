@@ -15,7 +15,7 @@ case "$target" in
   app)    re='^android-v[0-9]+\.[0-9]+\.[0-9]+$'; notes='release-notes-app.md'
           v=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts || true); tag="android-v$v" ;;
   helper) re='^pc-v[0-9]+\.[0-9]+\.[0-9]+$';      notes='release-notes-pc.md'
-          v=$(grep -oP '<Version>\K[^<]+' helper/BingeMoteHelper/BingeMoteHelper.csproj | sed 's/\.0$//' || true); tag="pc-v$v" ;;
+          v=$(grep -oP '<Version>\K[^<]+' helper/BingeMoteHelper/BingeMoteHelper.csproj | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+)\.0$/\1/' || true); tag="pc-v$v" ;;
   *)      re=''; notes=''; tag='' ;;
 esac
 tag_ok=no; [ -n "$tag" ] && printf '%s' "$tag" | grep -Eq "$re" && tag_ok=yes
