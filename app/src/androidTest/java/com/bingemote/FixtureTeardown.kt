@@ -18,6 +18,13 @@ object FixtureTeardown {
         ctx.getSharedPreferences("secrets", android.content.Context.MODE_PRIVATE).edit().clear().commit()
     }
 
+    /** BingeMote's configured gate for the plain seed: a stored VLC password and the
+     *  legacy plain-token helper state (BM's VLC path needs no Secure pairing). */
+    fun seedConfigured(ctx: android.content.Context) {
+        Store(ctx).vlcPassword = "x"
+        Store(ctx).helperToken = ""
+    }
+
     /** BingeMote's only source is VLC: the shared seed adds nothing here. */
     fun seedSourcePrefs(editor: android.content.SharedPreferences.Editor): android.content.SharedPreferences.Editor = editor
 }
