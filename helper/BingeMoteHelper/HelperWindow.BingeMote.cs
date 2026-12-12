@@ -48,18 +48,23 @@ internal sealed partial class HelperWindow
     {
         // Shown while the entry cannot be used: the update's pairing reset knocked it out
         // (dead, can never connect) or it has not connected since this app started. The row
-        // says WHY (the update, not a generic "not connected") and offers the one-tap repair:
-        // a FRESH code for THIS entry. The re-pair replaces the old entry only after the phone
-        // pairs with the new code, so the phone keeps its slot, never twins.
+        // says WHY and offers the one-tap repair: a FRESH code for THIS entry. The re-pair
+        // replaces the old entry only after the phone pairs with the new code, so the phone
+        // keeps its slot, never twins.
         if (!ph.NeedsRepair && ph.LastSeenUtc != null) return false;
         var rePairW = FitWidth("Re-pair", removeFont, 72);
         var labelW = rowWidth - 14 - remove.Width - rePairW - 8 - 10 - 10;
         name.Top = 5;
         name.Height = name.PreferredHeight;
         name.Width = labelW;
+        // A known reset says so; a phone that merely has not connected since this app started
+        // gets the neutral wording - it may simply be off, and the row clears when it connects.
+        var noteText = ph.NeedsRepair
+            ? "The " + Branding.AppName + " update reset this pairing - tap Re-pair, then enter it in the app on this phone."
+            : "Not connected yet - if it stays that way, tap Re-pair for a fresh code, then enter it in the app on this phone.";
         var note = new Label
         {
-            Text = "The " + Branding.AppName + " update reset this pairing - tap Re-pair, then enter it in the app on this phone.",
+            Text = noteText,
             AutoEllipsis = true, AutoSize = false,
             Left = 14, Width = labelW,
             Top = row.Height - 20, Height = 16,
