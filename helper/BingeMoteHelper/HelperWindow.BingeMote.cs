@@ -46,19 +46,20 @@ internal sealed partial class HelperWindow
 
     private partial bool AddPhoneRowExtras(Control row, Label name, Control remove, Program.PairedPhone ph, int rowWidth, Font removeFont, Color btnBg, Color text, Color muted, Color card)
     {
-        if (!ph.NeedsRepair) return false;
-        // The update's pairing reset knocked this entry out: it can never connect
-        // again, so the row says WHY (the update, not a generic "not connected") and
-        // offers the one-tap repair: a FRESH code for THIS entry. The re-pair replaces
-        // the dead entry by name (any name shape), so the phone keeps its slot, never twins.
-        var rePairW = FitWidth("New code", removeFont, 72);
+        // Shown while the entry cannot be used: the update's pairing reset knocked it out
+        // (dead, can never connect) or it has not connected since this app started. The row
+        // says WHY (the update, not a generic "not connected") and offers the one-tap repair:
+        // a FRESH code for THIS entry. The re-pair replaces the old entry only after the phone
+        // pairs with the new code, so the phone keeps its slot, never twins.
+        if (!ph.NeedsRepair && ph.LastSeenUtc != null) return false;
+        var rePairW = FitWidth("Re-pair", removeFont, 72);
         var labelW = rowWidth - 14 - remove.Width - rePairW - 8 - 10 - 10;
         name.Top = 5;
         name.Height = name.PreferredHeight;
         name.Width = labelW;
         var note = new Label
         {
-            Text = "The " + Branding.AppName + " update reset this pairing - tap New code, then enter it in the app on this phone.",
+            Text = "The " + Branding.AppName + " update reset this pairing - tap Re-pair, then enter it in the app on this phone.",
             AutoEllipsis = true, AutoSize = false,
             Left = 14, Width = labelW,
             Top = row.Height - 20, Height = 16,
@@ -68,7 +69,7 @@ internal sealed partial class HelperWindow
         row.Controls.Add(note);
         var rePair = new ReadableButton
         {
-            Text = "New code", Width = rePairW, Height = 30,
+            Text = "Re-pair", Width = rePairW, Height = 30,
             Left = remove.Left - rePairW - 8,
             Font = removeFont,
             BackColor = btnBg, ForeColor = text,

@@ -641,8 +641,8 @@ internal sealed partial class HelperWindow : Form
             remove.Click += (_, _) => RemovePhone(phone);
             row.Controls.Add(name);
             row.Controls.Add(remove);
-            // Per-app row extras (a repair note + New code button for an entry the update reset,
-            // or a New code button for an entry that never connected). True = it laid the row out.
+            // Per-app row extras (a why-note + Re-pair button for an entry that cannot be used:
+            // the update reset it, or it never connected). True = it laid the row out.
             if (!AddPhoneRowExtras(row, name, remove, phone, rowWidth, removeFont, btnBg, text, muted, card))
                 CenterChildrenVertically(row);
             _phoneList.Controls.Add(row);

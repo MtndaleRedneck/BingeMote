@@ -500,7 +500,16 @@ internal sealed class HttpServer : IDisposable
         // A phone marked "needs re-pairing" is refused like an unknown one: its pairing
         // predates encrypted pairing and the current phone apps will not use it, so the
         // entry is visibly invalid on the PC rather than silently answering.
-        lock (Program.PhonesLock) { return Program.Phones.Any(p => !p.NeedsRepair && ConstantTimeEq(token, p.Token)); }
+        var firstSeenAuth = false;
+        bool foundAuth;
+        lock (Program.PhonesLock)
+        {
+            var phone = Program.Phones.FirstOrDefault(p => !p.NeedsRepair && ConstantTimeEq(token, p.Token));
+            foundAuth = phone != null;
+            if (phone != null) { firstSeenAuth = phone.LastSeenUtc == null; phone.LastSeenUtc = DateTime.UtcNow; }
+        }
+        if (firstSeenAuth) { try { Program.PhonesChanged?.Invoke(); } catch { } } // the list drops its re-pair row on first connect
+        return foundAuth;
     }
 
     private static Program.PairedPhone? FindPhone(HttpListenerRequest req)
@@ -509,7 +518,15 @@ internal sealed class HttpServer : IDisposable
         if (token == null) return null;
         // A needs-repairing entry is dead: its token is refused everywhere (same rule as the
         // authorization check above), never matched back to a live-looking phone record.
-        lock (Program.PhonesLock) { return Program.Phones.FirstOrDefault(p => !p.NeedsRepair && ConstantTimeEq(token, p.Token)); }
+        var firstSeen = false;
+        Program.PairedPhone? found;
+        lock (Program.PhonesLock)
+        {
+            found = Program.Phones.FirstOrDefault(p => !p.NeedsRepair && ConstantTimeEq(token, p.Token));
+            if (found != null) { firstSeen = found.LastSeenUtc == null; found.LastSeenUtc = DateTime.UtcNow; }
+        }
+        if (firstSeen) { try { Program.PhonesChanged?.Invoke(); } catch { } } // the list drops its re-pair row on first connect
+        return found;
     }
 
     /// <summary>The verified-probe attestation: 200 = VLC accepted the very password the vlcrc

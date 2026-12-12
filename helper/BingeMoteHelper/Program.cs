@@ -98,6 +98,8 @@ internal static class Program
         /// The password value itself is never stored here.</summary>
         public string? AdoptRequestId { get; set; }
         public DateTime? AdoptServedAtUtc { get; set; }
+        /// <summary>In memory only, never saved: when this phone last authenticated in this run. Null = has not connected since the app started.</summary>
+        public DateTime? LastSeenUtc { get; set; }
         /// <summary>This entry's pairing predates encrypted pairing (or a later breaking
         /// change): the phone's own app refuses the record, so the token is dead. Kept on the
         /// list, marked "needs re-pairing", never authorized; a same-name re-pair replaces it.
