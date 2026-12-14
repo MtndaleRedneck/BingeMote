@@ -1144,11 +1144,16 @@ public static class WinScan {
         public IntPtr active, focus, capture, menuOwner, moveSize, caret;
         public RECT caretRect;
     }
-    public static string FocusText(IntPtr window) {
+    static IntPtr ThreadFocusedWindow(IntPtr window) {
         uint pid; uint tid = GetWindowThreadProcessId(window, out pid);
         var g = new GUIINFO { cbSize = Marshal.SizeOf(typeof(GUIINFO)) };
-        if (!GetGUIThreadInfo(tid, ref g)) throw new Exception("GetGUIThreadInfo failed");
-        return Text(g.focus);
+        if (tid == 0 || !GetGUIThreadInfo(tid, ref g)) throw new Exception("GetGUIThreadInfo failed");
+        return g.focus;
+    }
+    public static string FocusText(IntPtr window) => Text(ThreadFocusedWindow(window));
+    public static IntPtr FocusedChild(IntPtr window) {
+        IntPtr focused = ThreadFocusedWindow(window);
+        return focused != IntPtr.Zero && IsChild(window, focused) ? focused : IntPtr.Zero;
     }
     [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint command);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
@@ -1356,8 +1361,9 @@ if ($requireSameRunShipping) {
     $installedId = $installed[0].Id
     Write-Host "shipping dialog candidate process id: $installedId"
     try {
+        # One tray-show signal is enough; relaunching between keys can race the new modal.
+        & $payload
         foreach ($key in @('{ENTER}', '{ESC}')) {
-            & $payload
             $owner = [IntPtr]::Zero
             $remove = [IntPtr]::Zero
             foreach ($i in 1..40) {
@@ -1386,17 +1392,26 @@ if ($requireSameRunShipping) {
             Assert ([WinScan]::ClickVisible($remove)) 'visible installed helper Remove button was clicked'
             $dialog = [IntPtr]::Zero
             $cancel = [IntPtr]::Zero
+            $initialFocus = [IntPtr]::Zero
             foreach ($i in 1..40) {
                 $dialog = [WinScan]::VisibleWindow($installedId, $owner, 'BingeMote')
                 $cancel = [WinScan]::VisibleChild($dialog, 'Cancel')
-                if ($cancel -ne [IntPtr]::Zero -and [WinScan]::FocusText($dialog) -eq 'Cancel') { break }
+                if ($cancel -ne [IntPtr]::Zero) {
+                    $initialFocus = [WinScan]::FocusedChild($dialog)
+                    if ($initialFocus -ne [IntPtr]::Zero) { break }
+                }
                 Start-Sleep -Milliseconds 250
             }
             Assert ($cancel -ne [IntPtr]::Zero) 'installed helper opened its owned confirmation with Cancel'
-            Assert ([WinScan]::Foreground($dialog)) 'owned shipping confirmation is foreground before sending keys'
-            $focusText = [WinScan]::FocusText($dialog)
-            Write-Host "exact shipping dialog initial focus: $focusText; key=$key"
-            Assert ($focusText -eq 'Cancel') 'exact shipping confirmation initial focus is Cancel'
+            # Check the first focused child of this exact modal before requesting activation.
+            Write-Host "exact shipping dialog initial focus HWND: $initialFocus; Cancel HWND: $cancel; key=$key"
+            Assert ($initialFocus -eq $cancel) 'exact shipping confirmation initial focus is Cancel'
+            foreach ($i in 1..20) {
+                if ([WinScan]::Foreground($dialog)) { break }
+                [WinScan]::SetForegroundWindow($dialog) | Out-Null
+                Start-Sleep -Milliseconds 250
+            }
+            Assert ([WinScan]::Foreground($dialog) -and [WinScan]::FocusedChild($dialog) -eq $cancel) 'owned shipping confirmation is foreground with Cancel focused before sending keys'
             [System.Windows.Forms.SendKeys]::SendWait($key)
             foreach ($i in 1..40) {
                 if (-not [WinScan]::IsWindowVisible($dialog)) { break }
