@@ -1387,9 +1387,15 @@ if ($requireSameRunShipping) {
                 Start-Sleep -Milliseconds 250
             }
             Assert ($remove -ne [IntPtr]::Zero) 'visible installed helper Remove button was found'
-            [WinScan]::SetForegroundWindow($owner) | Out-Null
+            # The tray-show signal is asynchronous. Wait for the exact main window to actually activate.
+            foreach ($i in 1..20) {
+                if ([WinScan]::Foreground($owner)) { break }
+                [WinScan]::SetForegroundWindow($owner) | Out-Null
+                Start-Sleep -Milliseconds 250
+            }
             Assert ([WinScan]::Foreground($owner)) 'installed helper main window is foreground before clicking Remove'
-            Assert ([WinScan]::ClickVisible($remove)) 'visible installed helper Remove button was clicked'
+            $remove = [WinScan]::VisibleChild($owner, 'Remove')
+            Assert ($remove -ne [IntPtr]::Zero -and [WinScan]::Foreground($owner) -and [WinScan]::ClickVisible($remove)) 'visible installed helper Remove button was clicked'
             $dialog = [IntPtr]::Zero
             $cancel = [IntPtr]::Zero
             $initialFocus = [IntPtr]::Zero
