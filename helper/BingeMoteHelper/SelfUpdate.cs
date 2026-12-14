@@ -11,7 +11,7 @@ namespace BingeMoteHelper;
 /// </summary>
 internal static class SelfUpdate
 {
-    private static readonly HttpClient Http = new();
+    private static readonly HttpClient Http = new(new HttpClientHandler { AllowAutoRedirect = false });
 
     /// <summary>Live download facts for the window: bytes so far, total when the server
     /// says it, and the average speed since the download started.</summary>
@@ -45,10 +45,8 @@ internal static class SelfUpdate
             RefreshMarker();
             for (var hops = 0; ; hops++)
             {
-                var host = new Uri(current).Host;
-                if (!host.Equals("github.com", StringComparison.OrdinalIgnoreCase) &&
-                    !host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("The download address was not trusted: " + host);
+                if (!UpdateDownloadPolicy.IsTrusted(current))
+                    throw new InvalidOperationException("The download address was not trusted.");
                 using var req = new HttpRequestMessage(HttpMethod.Get, current);
                 req.Headers.UserAgent.ParseAdd("BingeMotePC");
                 using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, stall.Token);
@@ -61,7 +59,10 @@ internal static class SelfUpdate
                     continue;
                 }
                 resp.EnsureSuccessStatusCode();
-                var dest = Path.Combine(Path.GetTempPath(), "BingeMote-PC-" + version + ".exe");
+                // Keep the verified installer in its own download directory.
+                var dest = Path.Combine(Path.GetTempPath(), "bm-update-" + Guid.NewGuid().ToString("N"),
+                    "BingeMote-PC-" + version + ".exe");
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
                 var total = resp.Content.Headers.ContentLength ?? -1;
                 var clock = Stopwatch.StartNew();
                 var lastMarkerRefresh = clock.Elapsed;
@@ -125,27 +126,20 @@ internal static class SelfUpdate
         bytesPerSec >= 1048576.0 ? (bytesPerSec / 1048576.0).ToString("0.0") + " MB/s"
         : Math.Max(bytesPerSec / 1024.0, 1).ToString("0") + " KB/s";
 
-    /// <summary>Open the downloaded installer (it asks Windows for permission once) and
-    /// quit so it can replace the running exe.</summary>
+    /// <summary>Open the verified installer and quit so it can replace the executable.</summary>
     public static void LaunchAndQuit(string path, int quitDelayMs = 0)
     {
-        Program.Log("Starting the downloaded installer silently, quitting for the update.");
-        // Tell the watchdog an install is about to run so its 5-minute check cannot start a
-        // copy mid-install. Fresh for 10 minutes; any normal start deletes it.
+        Program.Log("Starting the downloaded installer; the installer writes update-install.log.");
+        // The per-app watchdog owns the marker's lifetime.
         try { File.WriteAllText(Program.UpdatingMarkerPath, DateTime.UtcNow.ToString("O")); } catch { }
-        // One Windows permission prompt, a small progress bar, done: no wizard pages,
-        // and it keeps the choices from the first install. The installer relaunches the app.
-        // /LOG leaves the installer's own record next to helper.log: without it an install
-        // writes no log anywhere and a slow or failed update has no evidence after the fact.
         Process.Start(new ProcessStartInfo(path)
         {
             UseShellExecute = true,
-            Arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /LOG=\"" + System.IO.Path.Combine(Program.DataDir, "update-install.log") + "\"",
+            Arguments = "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS /LOG=\"" + Path.Combine(Program.DataDir, "update-install.log") + "\"",
         });
         if (quitDelayMs <= 0) { System.Windows.Forms.Application.Exit(); return; }
-        // Leave the "Installing update" line on screen for a moment so the window does not just vanish.
-        var t = new System.Windows.Forms.Timer { Interval = quitDelayMs };
-        t.Tick += (_, _) => { t.Stop(); System.Windows.Forms.Application.Exit(); };
-        t.Start();
+        var timer = new System.Windows.Forms.Timer { Interval = quitDelayMs };
+        timer.Tick += (_, _) => { timer.Stop(); timer.Dispose(); System.Windows.Forms.Application.Exit(); };
+        timer.Start();
     }
 }

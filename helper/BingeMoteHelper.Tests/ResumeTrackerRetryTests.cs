@@ -8,7 +8,7 @@ namespace BingeMoteHelper.Tests;
 [Collection("ProgramState")]
 public class ResumeTrackerRetryTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bm-resume-" + Guid.NewGuid().ToString("N"));
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "resume-retry-" + Guid.NewGuid().ToString("N"));
 
     public ResumeTrackerRetryTests()
     {

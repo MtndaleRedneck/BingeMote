@@ -331,7 +331,7 @@ for f in cancel-inside-ring.png cancel-after-ring.png \
   fi
 done
 # Automatic-only setup: keep the PC-address fallback and Done, with no manual VLC fields.
-adb shell am instrument -w -e class com.bingemote.AutomaticOnlySetupTest,com.bingemote.AutoSetupCheckTest \
+adb shell am instrument -w -e class com.bingemote.AutomaticOnlySetupTest,com.bingemote.AutoSetupCheckTest,com.bingemote.HelperMoveFixtureTest \
   com.bingemote.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee screenshots/automatic-setup-instrument.txt \
   || echo "INSTRUMENT DIAG: adb/instrument pipeline failed (rc=$?) - partial output above; the grep assert below records the failure"
 # Named setup captures via the same verified pull: a missing/failed/error pull is
@@ -357,7 +357,7 @@ if ! grep -q '^OK (' screenshots/automatic-setup-instrument.txt; then
   # Runs AFTER the capture and failure-evidence pulls above, so the retry cannot overwrite the original run's evidence.
   # Known-flake retry, same validator as focused-ui.sh. Expected count is derived from SOURCE (the @Test
   # methods of the two classes named in the -e class list above), never from the run's own summary.
-  AUTO_TESTS=$(cat app/src/androidTest/java/com/bingemote/AutomaticOnlySetupTest.kt app/src/androidTest/java/com/bingemote/AutoSetupCheckTest.kt | grep -cE '^[[:space:]]*@Test' || true)
+  AUTO_TESTS=$(cat app/src/androidTest/java/com/bingemote/AutomaticOnlySetupTest.kt app/src/androidTest/java/com/bingemote/AutoSetupCheckTest.kt app/src/androidTest/java/com/bingemote/HelperMoveFixtureTest.kt | grep -cE '^[[:space:]]*@Test' || true)
   if bash scripts/flake-retry.sh screenshots/automatic-setup-instrument.txt screenshots/automatic-setup-flake-retry.txt "$AUTO_TESTS"; then
     echo 'ASSERT NOTE: automatic-only setup known flake(s) passed on retry; see automatic-setup-flake-retry.txt'
   else

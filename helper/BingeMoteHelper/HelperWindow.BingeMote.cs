@@ -23,6 +23,7 @@ internal sealed partial class HelperWindow
             name = Program.PendingPhoneName;
             Program.PairCode = null;
             Program.PendingPhoneName = null;
+            Program.PendingReplaceToken = null;
         }
         return name;
     }
@@ -38,6 +39,7 @@ internal sealed partial class HelperWindow
         lock (HttpServer.PairLock)
         {
             Program.PendingPhoneName = pendingName;
+            Program.PendingReplaceToken = replaceFor?.Token;
             Program.PairCode = Program.NewPairCode();
             Program.PairCodeIssuedUtc = DateTime.UtcNow;
             Program.PairFailures = 0;
@@ -46,19 +48,25 @@ internal sealed partial class HelperWindow
 
     private partial bool AddPhoneRowExtras(Control row, Label name, Control remove, Program.PairedPhone ph, int rowWidth, Font removeFont, Color btnBg, Color text, Color muted, Color card)
     {
-        if (!ph.NeedsRepair) return false;
-        // The update's pairing reset knocked this entry out: it can never connect
-        // again, so the row says WHY (the update, not a generic "not connected") and
-        // offers the one-tap repair: a FRESH code for THIS entry. The re-pair replaces
-        // the dead entry by name (any name shape), so the phone keeps its slot, never twins.
-        var rePairW = FitWidth("New code", removeFont, 72);
+        // Shown while the entry cannot be used: the update's pairing reset knocked it out
+        // (dead, can never connect) or it has not connected since this app started. The row
+        // says WHY and offers the one-tap repair: a FRESH code for THIS entry. The re-pair
+        // replaces the old entry only after the phone pairs with the new code, so the phone
+        // keeps its slot, never twins.
+        if (!ph.NeedsRepair && ph.LastSeenUtc != null) return false;
+        var rePairW = FitWidth("Re-pair", removeFont, 72);
         var labelW = rowWidth - 14 - remove.Width - rePairW - 8 - 10 - 10;
         name.Top = 5;
         name.Height = name.PreferredHeight;
         name.Width = labelW;
+        // A known reset says so; a phone that merely has not connected since this app started
+        // gets the neutral wording - it may simply be off, and the row clears when it connects.
+        var noteText = ph.NeedsRepair
+            ? "An update reset this pairing."
+            : "Not connected yet.";
         var note = new Label
         {
-            Text = "The " + Branding.AppName + " update reset this pairing - tap New code, then enter it in the app on this phone.",
+            Text = noteText,
             AutoEllipsis = true, AutoSize = false,
             Left = 14, Width = labelW,
             Top = row.Height - 20, Height = 16,
@@ -68,8 +76,8 @@ internal sealed partial class HelperWindow
         row.Controls.Add(note);
         var rePair = new ReadableButton
         {
-            Text = "New code", Width = rePairW, Height = 30,
-            Left = remove.Left - rePairW - 8,
+            Text = "Re-pair", Width = rePairW, Height = 30,
+            Left = remove.Left - rePairW - 8, Top = (row.Height - 30) / 2,
             Font = removeFont,
             BackColor = btnBg, ForeColor = text,
         };

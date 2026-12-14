@@ -27,6 +27,7 @@ class LiveWs(private val host: String, private val port: Int, private val token:
         .build()
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private var ws: WebSocket? = null
+    private var wsRecord: String? = null
     private var attempts = 0
     @Volatile var open = false
         private set
@@ -76,9 +77,10 @@ class LiveWs(private val host: String, private val port: Int, private val token:
         val req = try {
             Request.Builder()
                 .url("https://${SecureHttp.urlHost(cred.host)}:${cred.port}/ws")
-                .header("X-BingeMote-Token", cred.token)
+                .header(HelperWire.TOKEN_HEADER, cred.token)
                 .build()
         } catch (e: Exception) { return } // a malformed saved host must never crash the screen
+        wsRecord = cred.encode()
         ws = secureClient.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 // A late onOpen from a replaced socket must not mark the new one open
@@ -143,6 +145,13 @@ class LiveWs(private val host: String, private val port: Int, private val token:
         if (w.queueSize() > 2048) return false
         json.put("seq", seq.incrementAndGet())
         return try { w.send(json.toString()) } catch (e: Exception) { false }
+    }
+
+    /** Null if no matching connection; false means the matching socket refused the frame. */
+    @Synchronized
+    internal fun sendFor(record: PairedCredential, json: JSONObject): Boolean? {
+        if (!open || wsRecord != record.encode()) return null
+        return send(json)
     }
 
     @Synchronized

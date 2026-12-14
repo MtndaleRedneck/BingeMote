@@ -165,4 +165,69 @@ public class AdoptGrantTests
         Assert.False(r.Served);
         Assert.False(phone.AdoptSpent);
     }
+
+    [Fact]
+    public void SpendPersistFailureRestoresTheServedRecord()
+    {
+        var (phone, saves) = FreshPhone();
+        var t0 = DateTime.UtcNow;
+        AdoptGrant.Serve(phone, () => "pw-1", "req-1", t0, () => saves.Add(true));
+        // The retry window expires without an ack; the spend's persist then fails. Memory
+        // must keep the SERVED record - the disk still holds it, and "never served" in
+        // memory would hand the password out again under a fresh grant (round-7 N2). The
+        // failure is reported, not thrown: the route turns it into a 503 (E4).
+        var r = AdoptGrant.Serve(phone, () => "pw-1", "req-2", t0.AddMinutes(10),
+            () => throw new InvalidOperationException("disk full"));
+        Assert.True(r.Failed);
+        Assert.False(r.Served);
+        Assert.False(phone.AdoptSpent);
+        Assert.Equal("req-1", phone.AdoptRequestId);
+        Assert.Equal(t0, phone.AdoptServedAtUtc);
+    }
+
+    [Fact]
+    public void AckPersistFailureRestoresAllThreeValues()
+    {
+        var (phone, saves) = FreshPhone();
+        var t0 = DateTime.UtcNow;
+        AdoptGrant.Serve(phone, () => "pw-1", "req-1", t0, () => saves.Add(true));
+        var r = AdoptGrant.Ack(phone, "req-1", () => throw new InvalidOperationException("disk full"));
+        Assert.True(r.Failed);
+        Assert.False(r.Acked);
+        Assert.False(phone.AdoptSpent);
+        Assert.Equal("req-1", phone.AdoptRequestId);
+        Assert.Equal(t0, phone.AdoptServedAtUtc);
+        // The grant is still replayable (memory == disk): a retry inside the window replays.
+        var replay = AdoptGrant.Serve(phone, () => "pw-1", "req-1", t0.AddMinutes(1), () => saves.Add(true));
+        Assert.True(replay.Served);
+        Assert.True(replay.Replayed);
+    }
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void FirstServeSaveFailureRestoresPartiallyPopulatedMarkers(bool idOnly)
+    {
+        var (phone, saves) = FreshPhone();
+        var originalUtc = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        string? priorId = idOnly ? "loaded-id" : null;
+        DateTime? priorUtc = idOnly ? null : originalUtc;
+        phone.AdoptRequestId = priorId;
+        phone.AdoptServedAtUtc = priorUtc;
+        var recovered = Rehydrate(phone);
+        var now = originalUtc.AddMinutes(1);
+        var bad = AdoptGrant.Serve(recovered, () => "fixture-password", "new-id", now,
+            () => throw new InvalidOperationException("fixture save failure"));
+        Assert.True(bad.Failed);
+        Assert.False(bad.Served);
+        Assert.Null(bad.Password);
+        Assert.False(recovered.AdoptSpent);
+        Assert.Equal(priorId, recovered.AdoptRequestId);
+        Assert.Equal(priorUtc, recovered.AdoptServedAtUtc);
+        var retry = AdoptGrant.Serve(recovered, () => "fixture-password", "new-id", now, () => saves.Add(true));
+        Assert.True(retry.Served);
+        Assert.Equal("new-id", recovered.AdoptRequestId);
+        Assert.Equal(now, recovered.AdoptServedAtUtc);
+        Assert.Single(saves);
+    }
+
 }

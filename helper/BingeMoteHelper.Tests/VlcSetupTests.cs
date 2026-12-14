@@ -1,58 +1,45 @@
-using System.Text.Json;
-using BingeMoteHelper;
 using Xunit;
 
 namespace BingeMoteHelper.Tests;
 
-[Collection("ProgramState")] // touches VlcSetup process-global statics: serialize with every other ProgramState class
+[Collection("ProgramState")]
 public class VlcSetupTests : IDisposable
 {
-    // Fresh temp fixture on ANY machine: VlcSetup honors VlcDirOverride for every read/write,
-    // so the real %AppData%\\vlc\\vlcrc is never touched (previously this class wrote it for
-    // real, with only a text backup for protection). Statics restored in Dispose.
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "bmh-vlcsetup-" + Guid.NewGuid().ToString("N"));
+    private readonly string _dir = Path.Combine(Path.GetTempPath(), "vlc-setup-contract-" + Guid.NewGuid().ToString("N"));
     private string VlcrcPath => Path.Combine(_dir, "vlc", "vlcrc");
 
     public VlcSetupTests()
     {
-        Directory.CreateDirectory(Path.Combine(_dir, "vlc"));
-        VlcSetup.VlcDirOverride = Path.Combine(_dir, "vlc");
-        VlcSetup.ResetPendingForTests();
+        Directory.CreateDirectory(Path.GetDirectoryName(VlcrcPath)!);
+        VlcSetupContractFixture.Start(_dir);
     }
 
     public void Dispose()
     {
-        VlcSetup.VlcDirOverride = null;
-        VlcSetup.ResetPendingForTests();
+        VlcSetupContractFixture.Stop();
         try { Directory.Delete(_dir, true); } catch { }
     }
 
-    private void WriteVlcrc(params string[] lines)
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(VlcrcPath)!);
-        File.WriteAllLines(VlcrcPath, lines);
-    }
+    private void WriteVlcrc(params string[] lines) => File.WriteAllLines(VlcrcPath, lines);
 
     [Fact]
     public void UnchangedSettingsAreANoOpNotAPendingWrite()
     {
-        WriteVlcrc("extraintf=http", "http-host=127.0.0.1", "http-password=pw-1");
-        var r = VlcSetup.WriteVlcrc("pw-1");
-        using var doc = JsonDocument.Parse(r);
-        Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
-        // A running VLC read exactly this vlcrc at startup, so nothing may be deferred:
-        // a false pending would tell the owner a reopen is required when control works now.
+        const string password = "fixture-password-1";
+        WriteVlcrc("extraintf=http", "http-host=127.0.0.1", "http-password=" + password);
+        var before = File.ReadAllBytes(VlcrcPath);
+        Assert.True(VlcSetupContractFixture.Finish(password));
         Assert.False(VlcSetup.Pending);
-        Assert.Equal("pw-1", VlcSetup.ReadVlcrcValue("http-password"));
+        Assert.Equal(before, File.ReadAllBytes(VlcrcPath));
     }
 
     [Fact]
     public void ReusingThePasswordAlsoEnsuresInterfaceAndBind()
     {
-        WriteVlcrc("http-password=pw-1"); // a vlcrc can carry a password with the interface off
-        var r = VlcSetup.WriteVlcrc("pw-1");
-        using var doc = JsonDocument.Parse(r);
-        Assert.True(doc.RootElement.GetProperty("ok").GetBoolean());
+        const string password = "fixture-password-1";
+        WriteVlcrc("http-password=" + password);
+        Assert.False(VlcSetup.Configured);
+        Assert.True(VlcSetupContractFixture.Finish(password));
         Assert.Equal("http", VlcSetup.ReadVlcrcValue("extraintf"));
         Assert.Equal("127.0.0.1", VlcSetup.ReadVlcrcValue("http-host"));
         Assert.False(VlcSetup.Pending);
@@ -60,11 +47,68 @@ public class VlcSetupTests : IDisposable
     }
 
     [Fact]
-    public void PasswordAloneIsNotConfigured()
+    public void SetupAttestationUsesOneConfigAndDoesNotReturnPasswordWhenUnverified()
     {
-        Directory.CreateDirectory(Path.GetDirectoryName(VlcrcPath)!);
-        if (File.Exists(VlcrcPath)) File.Delete(VlcrcPath);
-        WriteVlcrc("http-password=pw-1");
-        Assert.False(VlcSetup.Configured); // no interface, no bind: never a green attestation
+        const string password = "fixture-password-1";
+        WriteVlcrc("extraintf=http", "http-host=127.0.0.1", "http-password=" + password, "http-port=8188");
+        var ready = VlcSetup.SetupAttestation();
+        Assert.True(ready.configured);
+        Assert.False(ready.pending);
+        Assert.Equal(password, ready.password);
+        Assert.Equal(8188, ready.port);
+
+        WriteVlcrc("http-password=" + password);
+        var incomplete = VlcSetup.SetupAttestation();
+        Assert.False(incomplete.configured);
+        Assert.Null(incomplete.password);
     }
+
+    [Fact]
+    public void UnreadableConfigCannotAttestSetup()
+    {
+        Directory.CreateDirectory(VlcrcPath);
+        VlcSetupContractFixture.AssertUnreadable();
+    }
+    [Fact]
+    public void FreshClosedSetupLandsAndReportsConfigured()
+    {
+        Assert.False(File.Exists(VlcrcPath));
+        Assert.True(VlcSetupContractFixture.Finish("fixture-password-new"));
+        var ready = VlcSetup.SetupAttestation();
+        Assert.True(ready.configured);
+        Assert.False(ready.pending);
+        Assert.Equal("fixture-password-new", ready.password);
+    }
+
+    [Fact]
+    public void RunningVlcDefersFreshSetupAndProtectsTheOwedPassword()
+    {
+        VlcSetupContractFixture.SetVlcRunning(true);
+        Assert.False(VlcSetupContractFixture.Finish("fixture-password-first"));
+        Assert.False(File.Exists(VlcrcPath));
+        var first = VlcSetup.SetupAttestation();
+        Assert.False(first.configured);
+        Assert.True(first.pending);
+        Assert.False(VlcSetupContractFixture.Finish("fixture-password-other"));
+        Assert.False(File.Exists(VlcrcPath));
+        Assert.True(VlcSetup.SetupAttestation().pending);
+        VlcSetupContractFixture.SetVlcRunning(false);
+        Assert.True(VlcSetupContractFixture.Finish("fixture-password-first"));
+        Assert.Equal("fixture-password-first", VlcSetup.SetupAttestation().password);
+    }
+
+    [Fact]
+    public void DifferentAppliedPasswordHasAnExplicitProductDisposition()
+    {
+        const string oldPassword = "fixture-password-applied";
+        const string asked = "fixture-password-requested";
+        WriteVlcrc("extraintf=http", "http-host=127.0.0.1", "http-password=" + oldPassword);
+        var expected = VlcSetupContractFixture.ExplicitFinishMayReplaceDifferentAppliedPassword;
+        Assert.Equal(expected, VlcSetupContractFixture.Finish(asked));
+        var result = VlcSetup.SetupAttestation();
+        Assert.True(result.configured);
+        Assert.False(result.pending);
+        Assert.Equal(expected ? asked : oldPassword, result.password);
+    }
+
 }

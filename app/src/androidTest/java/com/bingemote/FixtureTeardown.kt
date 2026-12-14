@@ -18,6 +18,21 @@ object FixtureTeardown {
         ctx.getSharedPreferences("secrets", android.content.Context.MODE_PRIVATE).edit().clear().commit()
     }
 
+    /** Playback fixtures need both the pairing and residual preferences reset before starting. */
+    fun resetPlayback(ctx: android.content.Context) = cleanup(ctx)
+
+    const val pcHelperTokenHeader = "X-BingeMote-Token"
+    const val pcHelperName = "BingeMote"
+    val settingsTopText = "Your PC"
+    fun seedDeadHelper(store: Store, port: Int) {
+        store.helperToken = "modernization-fixture"
+        store.helperPort = port
+    }
+    @Suppress("UNUSED_PARAMETER")
+    fun settingsScrollDiagnostics(text: String) = Unit
+
+    @Suppress("UNUSED_PARAMETER")
+    fun setupPairedPcFixture(intent: android.content.Intent) = Unit
     /** BingeMote's configured gate for the plain seed: a stored VLC password and the
      *  legacy plain-token helper state (BM's VLC path needs no Secure pairing). */
     fun seedConfigured(ctx: android.content.Context) {

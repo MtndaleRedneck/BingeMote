@@ -61,13 +61,15 @@ fun MainScreen(
     startSubtitlesOpen: Boolean = false,
 ) {
     val s = remote.status
-    val flashAll = remote.store.buttonFlash == 1
     var subtitlesOpen by remember { mutableStateOf(startSubtitlesOpen) }
 
     Box(Modifier.fillMaxSize().background(Bg)) {
         Column(Modifier.fillMaxSize()) {
             TopBar(
-                pill = { StatusPill(paired = remote.store.helperPairing() is PairedCredential.State.Secure, connected = remote.pcReachable) },
+                pill = {
+                    val connection = rememberDisplayedPcConnection(remote.store)
+                    StatusPill(homePcStatus(connection))
+                },
                 settings = {
                     HeaderIconButton(onSettings, remote.store.haptics, startPad = 6.dp) {
                         androidx.compose.material3.Icon(
@@ -95,7 +97,7 @@ fun MainScreen(
                 // Probe pass: the true non-gap content height in dp (seed margins
                 // only affect width; the +14dp is the fixed bottom margin).
                 val probe = subcompose("probe") {
-                    HomeContent(remote, flashAll, 12f, onSubtitles = { subtitlesOpen = true }, onMovies = onMovies, onMouse = onMouse)
+                    HomeContent(remote, 12f, onSubtitles = { subtitlesOpen = true }, onMovies = onMovies, onMouse = onMouse)
                 }.map { it.measure(loose) }
                 val gapCount = (probe.size - 1).coerceAtLeast(1)
                 val contentDp = probe.sumOf { it.height } / d + 14f
@@ -123,7 +125,7 @@ fun MainScreen(
                 val scaled = Density(d * uniform, fs)
                 val placeables = subcompose("main") {
                     CompositionLocalProvider(LocalDensity provides scaled) {
-                        HomeContent(remote, flashAll, shareContent, onSubtitles = { subtitlesOpen = true }, onMovies = onMovies, onMouse = onMouse)
+                        HomeContent(remote, shareContent, onSubtitles = { subtitlesOpen = true }, onMovies = onMovies, onMouse = onMouse)
                     }
                 }.map { it.measure(loose) }
                 val bottomPx = 14f * d * uniform
@@ -163,7 +165,6 @@ fun MainScreen(
 @Composable
 private fun HomeContent(
     remote: RemoteState,
-    flashAll: Boolean,
     marginDp: Float,
     onSubtitles: () -> Unit,
     onMovies: () -> Unit,
@@ -189,8 +190,7 @@ private fun HomeContent(
             Text(
                 if (remote.needsPcUpdate) "Update BingeMote on the PC"
                 else if (remote.pairAgain) "Pair this phone again"
-                else if (refused) "VLC refused the password" else if (lost) "Trying to reconnect" else if (vlcOut) "VLC isn't open"
-                else s?.title?.let { displayName(it).ifBlank { "Nothing playing" } } ?: "Nothing playing",
+                else playbackHeadline(refused, lost, vlcOut, s?.title),
                 color = OnAccent, fontSize = 21.sp, fontWeight = FontWeight.Bold,
                 maxLines = 2,
             )
@@ -198,13 +198,7 @@ private fun HomeContent(
                 if (remote.needsPcUpdate) "The PC app is too old for this phone app - update it, then open Pair on the PC and pair this phone"
                 else if (remote.pairAgain) "Open Pair on the PC and pair this phone"
                 else if (refused) "Pair again in Settings to get the password from your PC"
-                else if (lost) "Both devices need to be on the same network"
-                else if (vlcOut) "Pick a film in Movies and it starts by itself"
-                else when (s?.state) {
-                    "playing" -> "Playing"
-                    "paused" -> "Paused"
-                    else -> "Stopped"
-                },
+                else playbackCaption(lost, vlcOut, s?.state),
                 color = OnAccentSub, fontSize = 14.sp,
                 // Reconnect line only: slightly tighter tracking so it fits one line (size unchanged).
                 letterSpacing = if (lost) 0.sp else TextUnit.Unspecified,
@@ -240,35 +234,10 @@ private fun HomeContent(
 
     val seekDrag = remember { SeekDrag() }
     SeekBlock(remote, marginDp, seekDrag)
-    VolumeRow(remote, flashAll, marginDp)
-    SkipRow(remote, flashAll, marginDp, seekDrag = seekDrag)
+    VolumeRow(remote, marginDp)
+    SkipRow(remote, marginDp, seekDrag = seekDrag)
     SecondarySkipRow(remote, marginDp)
-    BottomRow(remote, flashAll, marginDp, onSubtitles = onSubtitles, onMovies = onMovies, onMouse = onMouse)
-}
-
-/** The connection state, top right: a quiet dot + word. An indicator only - not tappable. */
-@Composable
-internal fun StatusPill(paired: Boolean, connected: Boolean, modifier: Modifier = Modifier) {
-    Row(
-        modifier
-            .clip(RoundedCornerShape(24.dp))
-            .background(HeaderBtn)
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .size(9.dp)
-                .clip(CircleShape)
-                .background(if (!paired) Dimmed else if (connected) OkGreen else ErrorRed),
-        )
-        Spacer(Modifier.width(8.dp))
-        Text(
-            if (!paired) "Not paired" else if (connected) "Connected" else "Disconnected",
-            color = TextC, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
-            maxLines = 1, overflow = TextOverflow.Ellipsis,
-        )
-    }
+    BottomRow(remote, marginDp, onSubtitles = onSubtitles, onMovies = onMovies, onMouse = onMouse)
 }
 
 /** Live seek-drag facts shared between the bar (the gesture owner) and the
@@ -534,7 +503,7 @@ private fun Modifier.graphicsLayoutX(fraction: Float, thumbSize: androidx.compos
     })
 
 @Composable
-private fun VolumeRow(remote: RemoteState, flashAll: Boolean, gapDp: Float, scale: Float = 1f) {
+private fun VolumeRow(remote: RemoteState, gapDp: Float, scale: Float = 1f) {
     val s = remote.status
     val muted = remote.muted
     Row(
@@ -548,7 +517,7 @@ private fun VolumeRow(remote: RemoteState, flashAll: Boolean, gapDp: Float, scal
             modifier = Modifier.weight(1f).height((84 * scale).dp),
             desc = "Volume down",
         ) { pressed ->
-            VolumeDownIcon(if (pressed && flashAll) Orange else TextC, size = 30.dp, extraWave = pressed && flashAll)
+            VolumeDownIcon(if (pressed) Orange else TextC, size = 30.dp, extraWave = pressed)
         }
         Spacer(Modifier.width(gapDp.dp))
         // Percent readout: tap toggles mute. Muted: dimmed 0% + MUTED, thin red strike corner to corner.
@@ -563,7 +532,7 @@ private fun VolumeRow(remote: RemoteState, flashAll: Boolean, gapDp: Float, scal
                 Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.offset(y = 3.dp)) {
                     Text(
                         if (muted) "0%" else "${remote.winVolume ?: (s?.volumePct ?: 0)}%",
-                        color = if (muted) Dimmed else if (pressed && flashAll) AccentText else TextC, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                        color = if (muted) Dimmed else if (pressed) AccentText else TextC, fontSize = 20.sp, fontWeight = FontWeight.Bold,
                     )
                     Text(
                         if (muted) "MUTED" else "VOL",
@@ -591,13 +560,13 @@ private fun VolumeRow(remote: RemoteState, flashAll: Boolean, gapDp: Float, scal
             modifier = Modifier.weight(1f).height((84 * scale).dp),
             desc = "Volume up",
         ) { pressed ->
-            VolumeUpIcon(if (pressed && flashAll) Orange else TextC, size = 30.dp, extraWave = pressed && flashAll)
+            VolumeUpIcon(if (pressed) Orange else TextC, size = 30.dp, extraWave = pressed)
         }
     }
 }
 
 @Composable
-private fun SkipRow(remote: RemoteState, flashAll: Boolean, gapDp: Float, scale: Float = 1f, seekDrag: SeekDrag? = null) {
+private fun SkipRow(remote: RemoteState, gapDp: Float, scale: Float = 1f, seekDrag: SeekDrag? = null) {
     val label = formatSkip(remote.store.skipMainSec)
     val playing = remote.shownStatus?.playing == true
     Row(
@@ -614,7 +583,7 @@ private fun SkipRow(remote: RemoteState, flashAll: Boolean, gapDp: Float, scale:
             SkipIcon(forward = false, label = label, pressed = pressed, tint = TextC, size = 44.dp, ringScale = 40f / 44f)
         }
         Spacer(Modifier.width(gapDp.dp))
-        PlayPauseButton(remote, playing, flashAll, seekDrag = seekDrag)
+        PlayPauseButton(remote, playing, seekDrag = seekDrag)
         Spacer(Modifier.width(gapDp.dp))
         PressTile(
             onTap = { remote.skip(remote.store.skipMainSec) },
@@ -629,7 +598,7 @@ private fun SkipRow(remote: RemoteState, flashAll: Boolean, gapDp: Float, scale:
 }
 
 @Composable
-private fun PlayPauseButton(remote: RemoteState, playing: Boolean, flashAll: Boolean, scale: Float = 1f, seekDrag: SeekDrag? = null) {
+private fun PlayPauseButton(remote: RemoteState, playing: Boolean, scale: Float = 1f, seekDrag: SeekDrag? = null) {
     // During a seek drag this circle is the cancel target, not a button: the tap
     // stays play/pause only when no drag is active.
     val activeDrag = seekDrag?.takeIf { it.active }
@@ -659,7 +628,7 @@ private fun PlayPauseButton(remote: RemoteState, playing: Boolean, flashAll: Boo
                 CancelCircleContent(activeDrag)
             } else {
                 androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
-                    drawCircle(if (pressed && flashAll) TextC else Orange, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.dp.toPx()))
+                    drawCircle(if (pressed) TextC else Orange, style = androidx.compose.ui.graphics.drawscope.Stroke(width = 3.dp.toPx()))
                 }
                 if (playing) PauseIcon(Orange, 40.dp) else PlayIcon(Orange, 40.dp)
             }
@@ -721,23 +690,23 @@ private fun SecondarySkipRow(remote: RemoteState, gapDp: Float, scale: Float = 1
 }
 
 @Composable
-private fun BottomRow(remote: RemoteState, flashAll: Boolean, gapDp: Float, onSubtitles: () -> Unit, onMovies: () -> Unit, onMouse: () -> Unit, scale: Float = 1f) {
+private fun BottomRow(remote: RemoteState, gapDp: Float, onSubtitles: () -> Unit, onMovies: () -> Unit, onMouse: () -> Unit, scale: Float = 1f) {
     // 1.5.0: icons only, no captions. Order: Movies, Subtitles, Fullscreen, Mouse.
     Row(Modifier.fillMaxWidth().padding(horizontal = gapDp.dp)) {
         PressTile(onTap = onMovies, hapticsOn = remote.store.haptics, modifier = Modifier.weight(1f).height((80 * scale).dp), desc = "Movies") { pressed ->
-            FolderIcon(if (pressed && flashAll) Orange else TextC, size = 47.5.dp)
+            FolderIcon(if (pressed) Orange else TextC, size = 47.5.dp)
         }
         Spacer(Modifier.width(gapDp.dp))
         PressTile(onTap = onSubtitles, hapticsOn = remote.store.haptics, modifier = Modifier.weight(1f).height((80 * scale).dp), desc = "Subtitles") { pressed ->
-            SubtitleIcon(if (pressed && flashAll) Orange else TextC, size = 47.5.dp)
+            SubtitleIcon(if (pressed) Orange else TextC, size = 47.5.dp)
         }
         Spacer(Modifier.width(gapDp.dp))
         PressTile(onTap = { remote.toggleFullscreen() }, hapticsOn = remote.store.haptics, modifier = Modifier.weight(1f).height((80 * scale).dp), desc = "Fullscreen") { pressed ->
-            FullscreenIcon(if (pressed && flashAll) Orange else TextC, size = 47.5.dp, pressed = pressed && flashAll)
+            FullscreenIcon(if (pressed) Orange else TextC, size = 47.5.dp, pressed = pressed)
         }
         Spacer(Modifier.width(gapDp.dp))
         PressTile(onTap = onMouse, hapticsOn = remote.store.haptics, modifier = Modifier.weight(1f).height((80 * scale).dp), desc = "Mouse") { pressed ->
-            CursorIcon(if (pressed && flashAll) Orange else TextC, size = 46.dp)
+            CursorIcon(if (pressed) Orange else TextC, size = 46.dp)
         }
     }
 }
@@ -746,10 +715,10 @@ private fun BottomRow(remote: RemoteState, flashAll: Boolean, gapDp: Float, onSu
 @Composable
 private fun SubtitleSheet(remote: RemoteState, onClose: () -> Unit) {
     val tracks = remote.status?.subtitleTracks ?: emptyList()
-    val picked = remote.pickedSubtitle
     val folder = remote.subtitleFolder
-    val mapped = folder?.files?.flatMap { it.trackIds }?.toSet() ?: emptySet()
-    val loadedTracks = tracks.filter { it.id !in mapped }
+    val rows = vlcSubtitleRows(tracks, folder, remote.pickedSubtitle, remote.pickedSubtitleFile,
+        remote.subtitleOutcomeUnknown, remote.unreachable, remote.helperDown,
+        remote.subtitleFilesLoading, remote.subtitleFileError)
     // Screenshot-rig only: once the connected rows have actually composed, hold them
     // long enough for the test to observe them, then drop the connection mid-view.
     // The armed flag is read INSIDE the effect: gating the effect itself on the flag
@@ -795,7 +764,7 @@ private fun SubtitleSheet(remote: RemoteState, onClose: () -> Unit) {
         ) {
             Text("Subtitles", color = TextC, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(14.dp))
-            SubtitleRow("Off", !remote.subtitleOutcomeUnknown && remote.pickedSubtitleFile == null && (picked == -1 || (picked == null && tracks.none { it.selected })), remote.store.haptics) {
+            SubtitleRow("Off", rows.offChecked, remote.store.haptics) {
                 remote.pickSubtitle(-1)
             }
             // Disconnected or helper not answering (same flags as the status pill and
@@ -805,34 +774,30 @@ private fun SubtitleSheet(remote: RemoteState, onClose: () -> Unit) {
             // stopped answering - every shippable helper serves /volume/get, and an
             // older helper that lacks folder subtitles still answers it, so it keeps
             // helperDown=false and its working embedded rows are untouched.
-            if (!remote.unreachable && !remote.helperDown) {
-                val showEmptyNotice = tracks.isEmpty() && folder != null && folder.files.isEmpty() && !remote.subtitleFilesLoading && remote.subtitleFileError == null
+            if (rows.showDetail) {
                 // Dividers only when there is actually something below them to separate
                 // from Off: real folder/track rows or a persistent notice. A transient
                 // "Checking..." line alone gets no divider.
-                if (folder?.files?.isNotEmpty() == true || loadedTracks.isNotEmpty() || remote.subtitleFileError != null || showEmptyNotice) SubtitleDivider()
-                if (remote.subtitleFilesLoading && folder == null) {
+                if (rows.showFirstDivider) SubtitleDivider()
+                if (rows.showChecking) {
                     Text("Checking subtitle files...", color = Muted, fontSize = 13.sp)
                 }
-                folder?.files?.forEach { file ->
-                    val checked = !remote.subtitleOutcomeUnknown && (remote.pickedSubtitleFile == file.id ||
-                        (remote.pickedSubtitleFile == null && file.trackIds.any { id -> if (picked != null) picked == id else tracks.any { it.id == id && it.selected } }))
+                rows.files.forEach { (file, checked) ->
                     SubtitleRow(file.name.substringBeforeLast('.'), checked, remote.store.haptics) {
                         remote.loadSubtitleFile(file)
                     }
                 }
-                remote.subtitleFileError?.let {
+                rows.error?.let {
                     Text(it, color = Muted, fontSize = 13.sp, lineHeight = 18.sp)
                     SubtitleRow("Retry", false, remote.store.haptics) { remote.refreshSubtitleFiles() }
                 }
-                if (folder?.files?.isNotEmpty() == true && loadedTracks.isNotEmpty()) SubtitleDivider()
-                loadedTracks.forEach { t ->
-                    val checked = !remote.subtitleOutcomeUnknown && remote.pickedSubtitleFile == null && (if (picked != null) picked == t.id else t.selected)
+                if (rows.showTrackDivider) SubtitleDivider()
+                rows.tracks.forEach { (t, checked) ->
                     SubtitleRow(t.name, checked, remote.store.haptics) {
                         remote.pickSubtitle(t.id)
                     }
                 }
-                if (showEmptyNotice) {
+                if (rows.showEmptyNotice) {
                     Spacer(Modifier.height(6.dp))
                     Text("No subtitle tracks or files found.", color = Muted, fontSize = 13.sp)
                 }

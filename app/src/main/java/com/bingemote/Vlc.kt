@@ -75,15 +75,24 @@ object Vlc {
 
     /** Hands a phone-hosted stream to the PC (replaceable by tests). */
     @Volatile internal var streamTransport: (url: String, subs: List<String>, name: String?) -> String =
-        { url, subs, name -> HelperClient.playStream(url, com.bingemote.stream.StreamTls.pinHex(), subs, name) }
+        { url, subs, name -> HelperClient.playStream(url, MediaControlsStream.identityPin(), subs, name) }
 
     /** The one way requests leave the phone (replaceable by tests). */
     @Volatile internal var transport: (page: String, query: String, connectMs: Int, readMs: Int) -> String =
         { page, query, connectMs, readMs -> HelperClient.vlcRelay(page, query, connectMs, readMs) }
 
     // host, port and password are kept in the signatures so callers do not change; they are not used any more.
-    fun status(host: String, port: Int, password: String): VlcStatus {
-        val obj = JSONObject(relayGet("status.json", "", connectMs = 1500))
+    fun status(host: String, port: Int, password: String): VlcStatus =
+        readStatus(try { HelperClient.pairingSource()?.pcId } catch (_: Exception) { null }) { page ->
+            relayGet(page, "", connectMs = 1500)
+        }
+
+    internal fun statusHeld(record: PairedCredential): VlcStatus = readStatus(record.encode()) { page ->
+        viaHelper { HelperClient.vlcRelayHeld(record, page, "", connectMs = 1500) }
+    }
+
+    private fun readStatus(identity: String?, readPage: (String) -> String): VlcStatus {
+        val obj = JSONObject(readPage("status.json"))
         val st = parseStatus(obj)
         // Real VLC does not put the input MRL in status meta.url: that field is item metadata and
         // is usually absent (verified against live VLC 3.0.16 and 3.0.20 status.json captures).
@@ -93,7 +102,7 @@ object Vlc {
         // helper refuses the page, which is remembered so the poll degrades to meta.url without
         // paying a 400 every time. The extra call fires only when the current item changes
         // (status currentplid), never when stopped, and a failed read keeps the meta.url value.
-        val uri = currentInputUriCached(obj)
+        val uri = currentInputUriCached(obj, identity, readPage)
         return if (uri.isBlank()) st else st.copy(inputUrl = uri)
     }
 
@@ -110,34 +119,34 @@ object Vlc {
         playlistUsable = true; cachePcId = null; lastPlid = Long.MIN_VALUE; lastUri = ""
     }
 
-    private fun currentInputUriCached(statusObj: JSONObject): String {
-        val pc = try { HelperClient.pairingSource()?.pcId } catch (e: Exception) { null }
-        if (pc != cachePcId) { playlistUsable = true; lastPlid = Long.MIN_VALUE; lastUri = ""; cachePcId = pc }
-        if (!playlistUsable) return ""
-        if (statusObj.optString("state", "").equals("stopped", ignoreCase = true)) {
-            lastPlid = Long.MIN_VALUE; lastUri = ""
-            return ""
-        }
+    private fun currentInputUriCached(statusObj: JSONObject, pc: String?, readPage: (String) -> String): String {
         val plid = statusObj.optLong("currentplid", Long.MIN_VALUE)
-        if (plid != Long.MIN_VALUE && plid == lastPlid) return lastUri
+        synchronized(this) {
+            if (pc != cachePcId) { playlistUsable = true; lastPlid = Long.MIN_VALUE; lastUri = ""; cachePcId = pc }
+            if (!playlistUsable) return ""
+            if (statusObj.optString("state", "").equals("stopped", ignoreCase = true)) {
+                lastPlid = Long.MIN_VALUE; lastUri = ""
+                return ""
+            }
+            if (plid != Long.MIN_VALUE && plid == lastPlid) return lastUri
+        }
         val uri = try {
-            currentInputUri()
+            currentInputUri(readPage)
         } catch (e: VlcError) {
-            // An older helper's allow-list refuses playlist.json with a 400: degrade once, don't
-            // re-ask. Any other code is transient: keep asking. Failures are never cached.
-            if (e.code == 400) playlistUsable = false
+            // Only a confirmed allow-list refusal disables it for this identity.
+            if (e.code == 400) synchronized(this) { if (cachePcId == pc) playlistUsable = false }
             return ""
         } catch (e: Exception) { return "" }
-        // A successful answer (found uri, or {} when nothing is flagged current) is cached per
-        // plid, so a moment with no current item does not cost a playlist call every poll either.
-        lastPlid = plid; lastUri = uri
+        synchronized(this) {
+            if (cachePcId == pc) { lastPlid = plid; lastUri = uri }
+        }
         return uri
     }
 
     /** The playing item's real input URL: the playlist tree's current node carries the MRL VLC
      *  was told to play, which never flips to an embedded tag the way status meta does. */
-    private fun currentInputUri(): String {
-        val root = JSONObject(relayGet("playlist.json", "", connectMs = 1500))
+    private fun currentInputUri(readPage: (String) -> String): String {
+        val root = JSONObject(readPage("playlist.json"))
         // Helper-filtered shape: the relay URL itself for a phone-served stream, or an opaque
         // "hmac256:..." key for anything else (a file path or a credentialed stream URL never
         // leaves the PC). Either way it is one stable key per playing item.
@@ -202,6 +211,10 @@ object Vlc {
     fun setSubtitleTrack(host: String, port: Int, pw: String, trackId: Int) =
         command(host, port, pw, "command=subtitle_track&val=$trackId")
 
+    internal fun setSubtitleTrackHeld(record: PairedCredential, trackId: Int) {
+        viaHelper { HelperClient.vlcRelayHeld(record, "status.json", "command=subtitle_track&val=$trackId") }
+    }
+
     /** Play a file on the PC by its VLC uri (from browse). */
     fun playUri(host: String, port: Int, pw: String, uri: String) = playUri(host, port, pw, uri, emptyList())
 
@@ -224,7 +237,25 @@ object Vlc {
         // VLC treats dir= as a plain filesystem path; a file:/// URI must go in uri=
         // or VLC answers with an HTML error page instead of JSON.
         val param = if (dir.startsWith("file:", ignoreCase = true)) "uri" else "dir"
-        val raw = relayGet("browse.json", "$param=${encode(dir)}")
+        return parseBrowse(relayGet("browse.json", "$param=${encode(dir)}"))
+    }
+
+    /** Browse through the helper bound to the listing workflow's starting pairing. */
+    internal fun browseBound(host: String, helperPort: Int, token: String, dir: String): List<BrowseItem> {
+        val param = if (dir.startsWith("file:", ignoreCase = true)) "uri" else "dir"
+        return parseBrowse(viaHelper { HelperClient.vlcRelayBound(host, helperPort, token, "browse.json", "$param=${encode(dir)}") })
+    }
+
+    internal fun browseHeld(record: PairedCredential, dir: String): List<BrowseItem> {
+        val param = if (dir.startsWith("file:", ignoreCase = true)) "uri" else "dir"
+        return parseBrowse(viaHelper { HelperClient.vlcRelayHeld(record, "browse.json", "$param=${encode(dir)}") })
+    }
+
+    internal fun playPcItemHeld(record: PairedCredential, uri: String) {
+        viaHelper { HelperClient.vlcRelayHeld(record, "status.json", "command=in_play&input=${encode(uri)}") }
+    }
+
+    private fun parseBrowse(raw: String): List<BrowseItem> {
         val root = JSONObject(raw)
         val el: Any? = root.opt("element")
         val arr: JSONArray = when (el) {

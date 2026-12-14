@@ -1,21 +1,32 @@
 package com.bingemote
 
-import com.bingemote.stream.StreamCoordinator
-import com.bingemote.stream.StreamIdlePolicy
-
-/** Where a phone stream is handed: VLC on the PC. */
+/** Captured target and shared handoff boundary. Product routes choose how and when to register. */
 object StreamTarget {
-    data class Target(val host: String, val port: Int, val credential: String) {
-        fun state(): StreamIdlePolicy.PlayerState =
-            StreamIdlePolicy.mapState(Vlc.status(host, port, credential).state)
+    internal interface Route {
+        val identity: Any
+        fun state(): String?
+        fun play(target: Target, url: String, subs: List<String>, name: String?, beforeSend: () -> Unit)
     }
-    /** One coherent VLC target (host+port+password from a single locked read) or null when the
-     *  store is broken or unpaired - the caller shows the same honest failure a dead VLC gives. */
-    fun capture(s: Store): Target? = s.vlcTarget()?.let { Target(it.host, it.port, it.password) }
-    fun play(target: Target, url: String, subs: List<String>, name: String? = null) {
-        // Capture ownership even if the final response is lost. UNKNOWN never authorizes stop.
-        StreamCoordinator.servedReceivers.add(target)
-        StreamCoordinator.servedTarget = StreamCoordinator.ServedTarget.VLC
-        Vlc.playUri(target.host, target.port, target.credential, url, subs, name)
+
+    class Target internal constructor(private val route: Route, internal val isPlayer: Boolean = false) {
+        override fun equals(other: Any?): Boolean = other is Target && isPlayer == other.isPlayer && route.identity == other.route.identity
+        override fun hashCode(): Int = 31 * isPlayer.hashCode() + route.identity.hashCode()
+        internal fun state() = route.state()
+        internal fun dispatch(url: String, subs: List<String>, name: String?, beforeSend: () -> Unit) =
+            route.play(this, url, subs, name, beforeSend)
+    }
+
+    fun capture(store: Store): Target? = captureProductStreamTarget(store)
+
+    fun play(target: Target, url: String, subs: List<String>, name: String? = null, beforeSend: () -> Unit = {}) =
+        target.dispatch(url, subs, name, beforeSend)
+
+    internal fun playVlc(receiver: VlcStreamReceiver, url: String, subs: List<String>, name: String?,
+                         beforeSend: () -> Unit, register: () -> Unit) {
+        receiver.play(url, subs, name) {
+            // The local pairing gate passed. Register before the request can reach the PC.
+            beforeSend()
+            register()
+        }
     }
 }

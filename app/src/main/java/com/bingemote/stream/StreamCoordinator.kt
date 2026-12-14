@@ -36,7 +36,7 @@ object StreamCoordinator {
     fun receiverState(): StreamIdlePolicy.PlayerState {
         val targets = servedReceivers.toList()
         if (targets.isEmpty()) return StreamIdlePolicy.PlayerState.UNKNOWN
-        val states = targets.map { runCatching { it.state() }.getOrDefault(StreamIdlePolicy.PlayerState.UNKNOWN) }
+        val states = targets.map { runCatching { StreamIdlePolicy.mapState(it.state()) }.getOrDefault(StreamIdlePolicy.PlayerState.UNKNOWN) }
         return if (states.all { it == StreamIdlePolicy.PlayerState.STOPPED_OR_ENDED }) StreamIdlePolicy.PlayerState.STOPPED_OR_ENDED else StreamIdlePolicy.PlayerState.UNKNOWN
     }
 
@@ -88,6 +88,15 @@ object StreamCoordinator {
         val url = bound.server.addMovie(movie, name, subtitles)
         val id = url.substringAfterLast('/')
         return url to subtitles.indices.map { "${bound.server.baseUrl}/$id/sub/$it" }
+    }
+
+    /** End an idle failed start, but never while a validated handoff or first fetch needs the server. Call after [release]. */
+    fun stopAfterFailedStart(context: Context, bound: Bound) {
+        val app = context.applicationContext
+        val server = bound.server
+        server.handoffGate.stopIfIdle({ !server.servedAny && server.openStreams.get() == 0 && !server.awaitingFirstFetch }) {
+            app.stopService(Intent(app, StreamService::class.java))
+        }
     }
 
     fun release(context: Context, bound: Bound) {

@@ -340,31 +340,24 @@ internal static class FirewallSetup
     /// A different URL containing the same port, or an Everyone grant, is not sufficient.</summary>
     internal static bool UrlAclExists()
     {
-        try
-        {
-            var psi = new ProcessStartInfo("netsh", "http show urlacl url=https://+:" + Program.HttpPort + "/")
-            {
-                RedirectStandardOutput = true,
-                UseShellExecute = false,
-                CreateNoWindow = true,
-            };
-            using var p = Process.Start(psi)!;
-            var read = p.StandardOutput.ReadToEndAsync();
-            if (!p.WaitForExit(10000)) { try { p.Kill(); } catch { } return false; }
-            return p.ExitCode == 0 && HasInteractiveOnlyGrant(read.GetAwaiter().GetResult());
-        }
-        catch { return false; }
+        var (found, sddl) = QueryUrlAcl("https://+:" + Program.HttpPort + "/");
+        if (found && string.IsNullOrWhiteSpace(sddl)) LastReadFailed = true;
+        return found && MatchesInteractiveGrant(sddl);
     }
 
+    // Retained for the hosted diagnostic comparison against netsh's output.
     internal static bool HasInteractiveOnlyGrant(string output)
     {
-        // Querying the exact URL avoids localized Reserved URL labels and substring matches.
-        // SDDL itself has locale-independent syntax; inspect its parsed ACE, not account names.
         var match = Regex.Match(output, @"(?m)^.*?:[^\S\r\n]*(D:[^\r\n]+)\r?$");
-        if (!match.Success) return false;
+        return match.Success && MatchesInteractiveGrant(match.Groups[1].Value);
+    }
+
+    private static bool MatchesInteractiveGrant(string? sddl)
+    {
+        if (string.IsNullOrWhiteSpace(sddl)) return false;
         try
         {
-            var descriptor = new RawSecurityDescriptor(match.Groups[1].Value.Trim());
+            var descriptor = new RawSecurityDescriptor(sddl.Trim());
             var acl = descriptor.DiscretionaryAcl;
             return acl is { Count: 1 } && acl[0] is CommonAce ace &&
                 ace.AceQualifier == AceQualifier.AccessAllowed &&
@@ -385,35 +378,13 @@ internal static class FirewallSetup
     /// <summary>Exact-match classification of a reservation's SDDL. A reservation that
     /// cannot be read or parsed is Foreign, never None (an unparsed block must never be
     /// deleted as if it were absent).</summary>
-    internal static AclOwnership ClassifySddl(string? sddl, string? sid)
-    {
-        if (string.IsNullOrWhiteSpace(sddl)) return AclOwnership.Foreign;
-        string normalized;
-        try
+    internal static AclOwnership ClassifySddl(string? sddl, string? sid) =>
+        ReservationSddl.Classify(sddl, sid) switch
         {
-            normalized = new RawSecurityDescriptor(sddl)
-                .GetSddlForm(AccessControlSections.All);
-        }
-        catch { return AclOwnership.Foreign; }
-        if (sid != null)
-        {
-            try
-            {
-                var ours = new RawSecurityDescriptor("D:(A;;GX;;;" + sid + ")")
-                    .GetSddlForm(AccessControlSections.All);
-                if (normalized == ours) return AclOwnership.Ours;
-            }
-            catch { }
-        }
-        try
-        {
-            var legacy = new RawSecurityDescriptor("D:(A;;GX;;;WD)")
-                .GetSddlForm(AccessControlSections.All);
-            if (normalized == legacy) return AclOwnership.Legacy;
-        }
-        catch { }
-        return AclOwnership.Foreign;
-    }
+            ReservationSddl.Ownership.Ours => AclOwnership.Ours,
+            ReservationSddl.Ownership.Legacy => AclOwnership.Legacy,
+            _ => AclOwnership.Foreign,
+        };
 
     /// <summary>Structured http.sys query of one reservation (no netsh text parsing).
     /// Any read error is (true, null) = present-but-unreadable, classified Foreign by the caller.</summary>

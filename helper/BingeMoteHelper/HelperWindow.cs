@@ -543,6 +543,114 @@ internal sealed partial class HelperWindow : Form
         Close();
     }
 
+#if WINDOW_SHOT_HOOK
+    /// <summary>Capture the real paired rows, and refuse to publish a blank or clipped fixture image.</summary>
+    internal void CaptureRePairFixture(string path, params (string Name, string Note)[] expected)
+    {
+        if (expected.Length == 0) throw new ArgumentException("Expected at least one phone row.", nameof(expected));
+        var statePath = Path.ChangeExtension(path, ".state.txt");
+        File.Delete(path);
+        File.Delete(statePath);
+        try
+        {
+            StartPosition = FormStartPosition.Manual;
+            Location = new Point(0, 0);
+            ShowInTaskbar = false;
+            Show();
+            Activate();
+            RefreshPhones();
+            _phoneList.PerformLayout();
+            Application.DoEvents();
+            Refresh();
+            Application.DoEvents();
+
+            var listBounds = _phoneList.RectangleToScreen(_phoneList.ClientRectangle);
+            var expectedControls = new List<Control>();
+            var diagnostics = new List<string> { "Fixture rows: " + expected.Length };
+            if (_phoneList.Controls.Count != expected.Length) throw new InvalidOperationException("Unexpected phone row count.");
+            foreach (var (name, note) in expected)
+            {
+                var row = _phoneList.Controls.Cast<Control>().Single(r => r.Controls.OfType<Label>().Any(c => c.Text == name));
+                var rowBounds = row.RectangleToScreen(row.ClientRectangle);
+                if (!row.Visible || !listBounds.Contains(rowBounds)) throw new InvalidOperationException("Phone row is hidden or clipped: " + name);
+                var title = row.Controls.OfType<Label>().Single(c => c.Text == name);
+                var detail = row.Controls.OfType<Label>().Single(c => c.Text == note);
+                var repair = row.Controls.OfType<ReadableButton>().Single(c => c.Text == "Re-pair");
+                var remove = row.Controls.OfType<ReadableButton>().Single(c => c.Text == "Remove");
+                if (Math.Abs(repair.Bounds.Top + repair.Bounds.Bottom - remove.Bounds.Top - remove.Bounds.Bottom) > 2)
+                    throw new InvalidOperationException("Re-pair and Remove are not vertically aligned: " + name);
+                if (repair.Right > remove.Left || title.Right > repair.Left || detail.Right > repair.Left)
+                    throw new InvalidOperationException("Re-pair controls overlap: " + name);
+                foreach (var c in new Control[] { title, detail, repair, remove })
+                {
+                    var bounds = c.RectangleToScreen(c.ClientRectangle);
+                    if (!c.Visible || !c.Enabled || bounds.Width < 16 || bounds.Height < 12 || !rowBounds.Contains(bounds))
+                        throw new InvalidOperationException("Phone control is hidden or clipped: " + c.Text);
+                    if (TextRenderer.MeasureText(c.Text, c.Font, new Size(int.MaxValue, int.MaxValue), TextFormatFlags.SingleLine | TextFormatFlags.NoPadding).Width > bounds.Width)
+                        throw new InvalidOperationException("Phone control text is wider than its bounds: " + c.Text);
+                    expectedControls.Add(c);
+                    diagnostics.Add(name + ": " + c.Text + " bounds=" + c.Bounds);
+                }
+            }
+
+            // PrintWindow can report success for an entirely black surface. Validate the actual
+            // row pixels, not its return code; try the same controls' in-memory paint as fallback.
+            using var bitmap = new Bitmap(Width, Height);
+            var origin = RectangleToScreen(ClientRectangle).Location;
+            var clientOffset = Point.Subtract(origin, new Size(Left, Top));
+            bool BitmapHasControls(Point imageClientOrigin) => expectedControls.All(c =>
+            {
+                var bounds = c.RectangleToScreen(c.ClientRectangle);
+                bounds.Offset(imageClientOrigin.X - origin.X, imageClientOrigin.Y - origin.Y);
+                return HasRePairControlPixels(bitmap, bounds, c.ForeColor, c.BackColor);
+            });
+            bool printed;
+            using (var g = Graphics.FromImage(bitmap))
+            {
+                var hdc = g.GetHdc();
+                try { printed = PrintWindow(Handle, hdc, 2); }
+                finally { g.ReleaseHdc(hdc); }
+            }
+            var method = "PrintWindow";
+            if (!printed || !BitmapHasControls(clientOffset))
+            {
+                using (var g = Graphics.FromImage(bitmap)) { g.Clear(BackColor); }
+                DrawToBitmap(bitmap, new Rectangle(Point.Empty, bitmap.Size));
+                method = "DrawToBitmap";
+                if (!BitmapHasControls(clientOffset) && !BitmapHasControls(Point.Empty))
+                    throw new InvalidOperationException("No valid rendered Re-pair rows (blank or missing label/button pixels).");
+            }
+            bitmap.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            diagnostics.Add("Capture: " + method + "; all phone names, notes and buttons have foreground and background pixels.");
+            File.WriteAllLines(statePath, diagnostics);
+        }
+        catch (Exception ex)
+        {
+            File.Delete(path);
+            File.WriteAllText(statePath, "FAILED: " + ex.Message + Environment.NewLine);
+            throw;
+        }
+        finally { Close(); }
+    }
+
+    private static bool HasRePairControlPixels(Bitmap image, Rectangle rect, Color fg, Color bg)
+    {
+        if (!new Rectangle(Point.Empty, image.Size).Contains(rect)) return false;
+        rect.Inflate(-3, -2);
+        static int Delta(Color x, Color y) => Math.Abs(x.R - y.R) + Math.Abs(x.G - y.G) + Math.Abs(x.B - y.B);
+        int foreground = 0, background = 0;
+        for (var y = rect.Top; y < rect.Bottom; y++)
+        for (var x = rect.Left; x < rect.Right; x++)
+        {
+            var pixel = image.GetPixel(x, y);
+            int toFg = Delta(pixel, fg), toBg = Delta(pixel, bg);
+            if (toFg < 120 && toFg + 48 < toBg) foreground++;
+            if (toBg < 84 && toBg + 48 < toFg) background++;
+        }
+        return foreground >= 5 && background >= rect.Width * rect.Height / 6;
+    }
+#endif
+
     /// <summary>Show or hide the pairing code block (window-visible work).</summary>
     private void TickStatus()
     {
@@ -641,8 +749,8 @@ internal sealed partial class HelperWindow : Form
             remove.Click += (_, _) => RemovePhone(phone);
             row.Controls.Add(name);
             row.Controls.Add(remove);
-            // Per-app row extras (a repair note + New code button for an entry the update reset,
-            // or a New code button for an entry that never connected). True = it laid the row out.
+            // Per-app row extras (a why-note + Re-pair button for an entry that cannot be used:
+            // the update reset it, or it never connected). True = it laid the row out.
             if (!AddPhoneRowExtras(row, name, remove, phone, rowWidth, removeFont, btnBg, text, muted, card))
                 CenterChildrenVertically(row);
             _phoneList.Controls.Add(row);

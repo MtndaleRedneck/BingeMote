@@ -20,20 +20,18 @@ class AutomaticOnlySetupTest {
         const val SETUP_TITLE = "Find your PC"
         const val SCROLL_VIEW_CLASS = "android.widget.ScrollView"
         const val PAIR_CODE_LABEL = "Code from your PC"
-        const val PAIR_CARD_BODY = "Enter the code BingeMote is showing on your PC"
+        const val PAIR_CARD_BODY = "Enter the code ${FixtureTeardown.pcHelperName} is showing on your PC"
         const val DEMO_PC_ROW = "MY-PC  ("
     }
-    // Failure evidence: registered like the 12 sibling UI test classes. failed()
+    // Failure evidence: registered like the sibling UI test classes. failed()
     // writes bm-dump-<method>.{png,uix,txt} + the paired bm-dump2-* recurrence
     // capture to getExternalFilesDir on ANY failure - including the hide asserts
     // below, which have no capture of their own (the *-fail files cover only the
     // reveal asserts). Both CI scripts clear and pull exactly these names.
     @get:Rule val failureDump = FailureDumpRule()
-    @org.junit.Before fun dismissSystemDialogs() {
-        val device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        val wait = device.findObject(By.text("Wait"))
-        wait?.click()
-        device.waitForIdle()
+    // FailureDumpRule handles only the identified launcher dialog. Never click an arbitrary Wait.
+    @org.junit.Before fun waitForIdle() {
+        UiDevice.getInstance(InstrumentationRegistry.getInstrumentation()).waitForIdle()
     }
 
     @Test fun updateSuccessSharesVersionRowAndExpires() {

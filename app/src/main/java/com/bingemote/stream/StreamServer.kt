@@ -393,13 +393,13 @@ class StreamServer(private val context: Context, private val wifiAddr: InetAddre
      *  AtomicInteger, because @Volatile does not make ++/-- atomic and a drifted
      *  count would stall (or rush) the idle watchdog (round-3 A4). */
     val openStreams = java.util.concurrent.atomic.AtomicInteger(0)
-    /** True once the first request was served: the shutdown watchdog arms only after this. */
+    internal val handoffGate = StreamHandoffGate()
+
+    /** True once the first request was served. */
     @Volatile var servedAny = false
 
-    /** Epoch ms until which the service is still needed for a movie whose handoff fully succeeded (URL given and the play call
-     *  returned) but whose first fetch has not started: [servedAny] and [openStreams] are idle in that window. Armed only by a
-     *  successful attempt (a failed tap never arms it, so it can never erase an earlier tap's protection), cleared on the first
-     *  valid fetch, and it expires on its own so a player that died right after play() cannot pin the service. */
+    /** Bounded first-fetch grace after an admitted send, even if its reply was lost.
+     *  The first valid fetch clears it. It cannot pin the service indefinitely. */
     @Volatile var awaitingFirstFetchUntil = 0L
     fun armAwaitingFirstFetch() { awaitingFirstFetchUntil = System.currentTimeMillis() + AWAITING_FIRST_FETCH_MS }
     val awaitingFirstFetch: Boolean get() = System.currentTimeMillis() < awaitingFirstFetchUntil

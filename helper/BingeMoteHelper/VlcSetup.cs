@@ -1,3 +1,4 @@
+using static BingeMoteHelper.VlcrcSettings;
 // VLC's web remote, configured for him: the phone's Finish step hands the chosen password
 // to the PC, and the PC writes extraintf=http + http-password into vlcrc, so a VLC opened
 // by hand has the remote too. Written only while VLC is closed - a running VLC rewrites
@@ -349,7 +350,7 @@ internal static class VlcSetup
     /// as ReadVlcrcValueStrict). Several separate strict reads could mix generations under an
     /// EXTERNAL writer (VLC itself); one read cannot. An external rewrite AFTER this read is
     /// the pre-existing named external residual (E5.6 guards writes against it).</summary>
-    private sealed class VlcrcSnapshot { public string? Password; public string? Extraintf; public string? Host; }
+    private sealed class VlcrcSnapshot { public string? Password; public string? Extraintf; public string? Host; public int Port = 8080; }
     private static VlcrcSnapshot ReadVlcrcSnapshotStrict()
     {
         var path = Path.Combine(VlcDir, "vlcrc");
@@ -357,7 +358,11 @@ internal static class VlcSetup
         try { lines = File.ReadAllLines(path).ToList(); }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { return new VlcrcSnapshot(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { throw new VlcrcUnreadableException(); }
-        return new VlcrcSnapshot { Password = FindValue(lines, "http-password"), Extraintf = FindValue(lines, "extraintf"), Host = FindValue(lines, "http-host") };
+        return new VlcrcSnapshot {
+            Password = FindValue(lines, "http-password"), Extraintf = FindValue(lines, "extraintf"),
+            Host = FindValue(lines, "http-host"),
+            Port = int.TryParse(FindValue(lines, "http-port"), out var port) && port is > 0 and <= 65535 ? port : 8080,
+        };
     }
 
     /// <summary>The staged-over baseline WITH its read status (I2 D2): a strict read, so a
@@ -373,8 +378,7 @@ internal static class VlcSetup
     private static bool StrictConfiguredOnDisk(VlcrcSnapshot s)
     {
         if (string.IsNullOrEmpty(s.Password)) return false;
-        var parts = (s.Extraintf ?? "").Split(new[] { ',', ':', ' ' }, StringSplitOptions.RemoveEmptyEntries).Select(x => x.Trim()).ToList();
-        if (!parts.Contains("http") && !parts.Contains("luahttp")) return false; // interface off
+        if (!WebInterfaceEnabled(s.Extraintf)) return false;
         // The phone no longer talks to VLC directly (the helper relays over TLS), so the web interface must
         // listen on loopback only. Anything else (an older 0.0.0.0, or no value) is repaired to loopback.
         return s.Host == "127.0.0.1";
@@ -395,6 +399,12 @@ internal static class VlcSetup
     /// answers 503, never an empty/false attestation.</summary>
     public static (bool configured, bool pending) StatusSnapshot()
     {
+        var status = SetupAttestation();
+        return (status.configured, status.pending);
+    }
+
+    internal static (bool configured, bool pending, string? password, int port) SetupAttestation()
+    {
         lock (Program.ConfigSaveLock)
         {
             string? pending; bool superseded; string? stagedOver; bool overUncertain;
@@ -408,7 +418,8 @@ internal static class VlcSetup
             var liveOwed = !string.IsNullOrEmpty(pending) && !superseded &&
                 (string.IsNullOrEmpty(snap.Password) ||
                  (snap.Password != pending && (overUncertain || snap.Password == stagedOver)));
-            return (!liveOwed && StrictConfiguredOnDisk(snap), liveOwed);
+            var configured = !liveOwed && StrictConfiguredOnDisk(snap);
+            return (configured, liveOwed, configured ? snap.Password : null, snap.Port);
         }
     }
 
@@ -1067,43 +1078,5 @@ internal static class VlcSetup
         catch { return null; }
     }
 
-    private static string? FindValue(List<string> lines, string key)
-    {
-        var prefix = key + "=";
-        foreach (var line in lines)
-        {
-            var raw = line.TrimStart();
-            if (raw.StartsWith('#')) continue; // only a live setting counts
-            if (raw.StartsWith(prefix, StringComparison.Ordinal)) return raw[prefix.Length..].Trim();
-        }
-        return null;
-    }
 
-    private static string MergeValue(string? existing, string wanted)
-    {
-        if (string.IsNullOrEmpty(existing)) return wanted;
-        // VLC's own preferences writer separates with ':' ("rc:http") and its loader also
-        // takes space and ','; "luahttp" is its old name for the same interface.
-        var parts = existing.Split(new[] { ',', ':', ' ' }, StringSplitOptions.RemoveEmptyEntries)
-                            .Select(p => p.Trim()).ToList();
-        if (parts.Contains(wanted) || (wanted == "http" && parts.Contains("luahttp"))) return existing;
-        parts.Add(wanted);
-        return string.Join(",", parts);
-    }
-
-    /// <summary>Replace the (usually commented-out) vlcrc line for a key, or append it.</summary>
-    private static void Upsert(List<string> lines, string key, string value)
-    {
-        var prefix = key + "=";
-        for (var i = 0; i < lines.Count; i++)
-        {
-            var t = lines[i].TrimStart().TrimStart('#').TrimStart();
-            if (t.StartsWith(prefix, StringComparison.Ordinal))
-            {
-                lines[i] = prefix + value;
-                return;
-            }
-        }
-        lines.Add(prefix + value);
-    }
 }

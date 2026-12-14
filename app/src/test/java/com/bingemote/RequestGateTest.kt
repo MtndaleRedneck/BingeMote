@@ -57,6 +57,19 @@ class RequestGateTest {
         assertTrue(RequestGate.decide({ a }, a.host, a.port, "c3".repeat(32)) is RequestGate.Decision.NotPaired) // same PC, wrong token
     }
 
+    @Test fun an_inactive_stream_pairing_is_not_used_for_receiver_status() {
+        val old = HelperClient.pairingSource
+        KeyChangeState.resetForTests()
+        try {
+            // Local check only: the identity guard must fail before opening a connection.
+            val replacement = cred("f".repeat(32), host = a.host, token = a.token)
+            HelperClient.pairingSource = { replacement }
+            org.junit.Assert.assertThrows(HelperClient.NotPairedSecurely::class.java) {
+                HelperClient.streamReceiverState(a)
+            }
+        } finally { HelperClient.pairingSource = old }
+    }
+
     @Test fun matchedTokenIsAllowedAndTheWebsocketStillPassesNull() {
         KeyChangeState.resetForTests()
         assertTrue(RequestGate.decide({ a }, a.host, a.port, a.token) is RequestGate.Decision.Allow)

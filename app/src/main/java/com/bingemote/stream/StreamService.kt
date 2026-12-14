@@ -191,7 +191,9 @@ class StreamService : Service() {
                 if (watchdogStop) break
                 val state = try { servedTargetState() }
                 catch (e: Exception) { StreamIdlePolicy.PlayerState.UNKNOWN } // unreachable cancels
-                if (policy.tick(srv.servedAny, srv.openStreams.get(), state)) { stopSelf(); break }
+                val served = srv.servedAny
+                if (policy.tick(served, srv.openStreams.get(), state, srv.awaitingFirstFetch) &&
+                    srv.handoffGate.stopIfIdle({ srv.servedAny == served && srv.openStreams.get() == 0 && !srv.awaitingFirstFetch }) { stopSelf() }) break
             }
         }.apply { isDaemon = true; name = "stream-watchdog"; start() }
     }
