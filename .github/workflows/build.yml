@@ -219,6 +219,8 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || (inputs.only != 'stage' && inputs.only != 'verify')
     runs-on: windows-latest
     needs: helper
+    outputs:
+      tested-installer-sha256: ${{ steps.runtime.outputs.tested-installer-sha256 }}
     steps:
       # Full history: the upgrade-baseline build checks out the 1.7.11 ancestor below.
       - uses: actions/checkout@v4
@@ -275,13 +277,29 @@ jobs:
           New-Item -ItemType Directory -Force helper/Output-old | Out-Null
           Copy-Item old/helper/Output/BingeMote-PC-*.exe helper/Output-old/
 
+      # The real PC release path verifies the same installer the release job downloads.
+      - name: Download this run's production PC installer
+        if: github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper'
+        uses: actions/download-artifact@v4
+        with:
+          name: BingeMote-PC
+          path: helper/Shipping
+
+      - name: Download exact prior PC installer for the secure-pair upgrade leg
+        if: github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper'
+        run: |
+          New-Item -ItemType Directory -Force helper/Prior | Out-Null
+          Invoke-WebRequest 'https://github.com/MtndaleRedneck/BingeMote/releases/download/pc-v1.20.1/BingeMote-PC-1.20.1.exe' -OutFile helper/Prior/BingeMote-PC-1.20.1.exe
+          $priorHash = (Get-FileHash helper/Prior/BingeMote-PC-1.20.1.exe -Algorithm SHA256).Hash.ToLower()
+          if ($priorHash -ne '9ece25f56db949eb178aac20397cdc7e31b7386e619fd37c2e78a60b9861cd62') { throw 'Exact PC 1.20.1 hash mismatch' }
+
       # The exact shipping installer (no hooks). Runs only when a publish run is
       # pinned via the shipping_run_id dispatch input: those bytes are the ones
       # bound for the hidden TestLab draft, and the e2e shipping leg asserts the
       # installer hash (shipping_sha256 input) before installing. Skipped on
       # source-only push runs, where no published artifact exists yet.
       - name: Download the shipping installer (exact TestLab-bound bytes)
-        if: ${{ inputs.shipping_run_id != '' }}
+        if: ${{ inputs.shipping_run_id != '' && !(github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper') }}
         uses: actions/download-artifact@v4
         with:
           name: BingeMote-PC
@@ -295,7 +313,7 @@ jobs:
       # instead of a public run artifact. helper-e2e.ps1 asserts its hash against
       # the shipping_sha256 input before installing.
       - name: Download the shipping installer from the TestLab draft (exact staged bytes)
-        if: ${{ inputs.shipping_testlab_asset_id != '' }}
+        if: ${{ inputs.shipping_testlab_asset_id != '' && !(github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper') }}
         env:
           TESTLAB_PAT: ${{ secrets.TESTLAB_PAT }}
         run: |
@@ -315,11 +333,13 @@ jobs:
 
 
       - name: Helper runtime tests (pairing, endpoints, discovery, firewall setup)
+        id: runtime
         timeout-minutes: 10
         env:
           BINGEMOTE_SHIP_SHA256: ${{ inputs.shipping_sha256 }}
-          BINGEMOTE_SHIPPING_ONLY: ${{ inputs.shipping_testlab_asset_id != '' && '1' || '0' }}
-          BINGEMOTE_REQUIRE_PRIOR_VERSION: ${{ inputs.shipping_testlab_asset_id != '' && '1.9.0' || '' }}
+          BINGEMOTE_SHIPPING_ONLY: ${{ inputs.shipping_testlab_asset_id != '' && !(github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper') && '1' || '0' }}
+          BINGEMOTE_REQUIRE_PRIOR_VERSION: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper') && '1.20.1' || (inputs.shipping_testlab_asset_id != '' && '1.9.0' || '') }}
+          BINGEMOTE_REQUIRE_SAME_RUN_SHIPPING: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper') && '1' || '0' }}
         run: pwsh -File scripts/helper-e2e.ps1
 
       - name: Render the window for layout review (CI only)
@@ -486,6 +506,8 @@ jobs:
     # skipped need still produces a logged table here instead of silently skipping.
     if: always() && github.event_name == 'workflow_dispatch' && (inputs.publish == true || inputs.stage_tested_apk == true) && inputs.only == 'all'
     needs: [android, helper, helper-e2e, scanner-test, focused-ui, screenshots]
+    outputs:
+      tested-installer-sha256: ${{ needs.helper-e2e.outputs.tested-installer-sha256 }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -550,6 +572,26 @@ jobs:
           ls -l artifacts
           [ "$(find artifacts -type f | wc -l)" = 1 ]
           sha256sum artifacts/*
+      - name: Verify Android release signer continuity
+        if: inputs.target == 'app'
+        run: |
+          set -euo pipefail
+          V=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          # Pinned to the verified APK Signature Scheme v2 signer of Android 1.26.0.
+          expected=2d15b89bf5fec3f558570e80a44bd0a93526c507b6e3982abf43865ae65b62f9
+          report=$("$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose --print-certs "artifacts/BingeMote-Android-$V.apk")
+          printf '%s\n' "$report" | grep -Fx 'Verified using v2 scheme (APK Signature Scheme v2): true'
+          printf '%s\n' "$report" | grep -Fx 'Number of signers: 1'
+          printf '%s\n' "$report" | grep -Fx "Signer #1 certificate SHA-256 digest: $expected"
+      - name: Verify the PC installer matches the successful shipping test
+        if: inputs.target == 'helper'
+        env:
+          TESTED_INSTALLER_SHA256: ${{ needs.release-gate.outputs.tested-installer-sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$TESTED_INSTALLER_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          V=$(grep -oP '<Version>\K[^<]+' helper/BingeMoteHelper/BingeMoteHelper.csproj | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+)\.0$/\1/')
+          printf '%s  %s\n' "$TESTED_INSTALLER_SHA256" "artifacts/BingeMote-PC-$V.exe" | sha256sum -c --strict
       - name: Publish reviewed build
         env:
           GH_TOKEN: ${{ github.token }}

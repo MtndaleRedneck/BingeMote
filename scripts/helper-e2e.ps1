@@ -1035,7 +1035,16 @@ try {
 Write-Host "== shipping-bytes smoke =="
 $unins = Join-Path $env:LOCALAPPDATA 'Programs\BingeMote\unins000.exe'
 
-$ship = Get-ChildItem "helper/Shipping/BingeMote-PC-*.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
+$shippingInstallers = @(Get-ChildItem "helper/Shipping/BingeMote-PC-*.exe" -File -ErrorAction SilentlyContinue)
+$requireSameRunShipping = $env:BINGEMOTE_REQUIRE_SAME_RUN_SHIPPING -eq '1'
+if ($requireSameRunShipping) {
+    Assert ($shippingInstallers.Count -eq 1) 'exactly one same-run production installer is required'
+    # Use clean disposable runner state for the old build's real no-hook pairing.
+    $runnerConfig = Join-Path $env:LOCALAPPDATA 'BingeMote/config.json'
+    if (Test-Path -LiteralPath $runnerConfig) { Remove-Item -LiteralPath $runnerConfig -Force }
+    Remove-Item Env:BINGEMOTE_PAIR_CODE -ErrorAction SilentlyContinue
+}
+$ship = $shippingInstallers | Select-Object -First 1
 $script:ShippingSkipped = $false
 if (-not $ship) {
     # Source-only push runs publish no installer, so there is nothing to pin yet.
@@ -1059,12 +1068,17 @@ $initialInstaller = $ship.FullName
 $priorLabel = '1.9.0 (the exact live public release)'
 $prior = Get-ChildItem 'helper/Prior/BingeMote-PC-1.9.0.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $prior) { $priorLabel = '1.7.15'; $prior = Get-ChildItem 'helper/Prior/BingeMote-PC-1.7.15.exe' -ErrorAction SilentlyContinue | Select-Object -First 1 }
+if ($requireSameRunShipping) {
+    $priorLabel = $env:BINGEMOTE_REQUIRE_PRIOR_VERSION
+    $prior = Get-Item -LiteralPath "helper/Prior/BingeMote-PC-$priorLabel.exe" -ErrorAction Stop
+}
 if ($env:BINGEMOTE_REQUIRE_PRIOR_VERSION) {
     # Fail closed: the shipping upgrade leg must start from the exact required live version, never a fallback.
     Assert ($prior -and $prior.Name -eq ('BingeMote-PC-' + $env:BINGEMOTE_REQUIRE_PRIOR_VERSION + '.exe')) "required prior installer BingeMote-PC-$($env:BINGEMOTE_REQUIRE_PRIOR_VERSION).exe is missing"
 }
 if ($prior) { $initialInstaller = $prior.FullName; Write-Host "Initial install: exact prior $priorLabel for paired upgrade retention ($($prior.Name))" }
 $script:Port = 8488   # the exact prior release listens on 8488
+if ($requireSameRunShipping) { $script:Scheme = 'https'; $script:Port = 8490 }
 $shipInstall = Start-Process $initialInstaller -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=shipping-install.log' -PassThru
 if (-not $shipInstall.WaitForExit(90000)) { Stop-Process -Id $shipInstall.Id -Force; Get-Content shipping-install.log -Tail 40; throw 'Initial installer exceeded90seconds' }
 if ($shipInstall.ExitCode -ne 0) { Get-Content shipping-install.log -Tail 40; throw "shipping install failed: $($shipInstall.ExitCode)" }
@@ -1074,10 +1088,10 @@ $up = $false
 foreach ($i in 1..40) {
     try {
         $c = New-Object Net.Sockets.TcpClient
-        $c.Connect('127.0.0.1', 8488); $c.Close(); $up = $true; break
+        $c.Connect('127.0.0.1', $script:Port); $c.Close(); $up = $true; break
     } catch { Start-Sleep -Milliseconds 500 }
 }
-if (-not $up) { throw "shipping helper did not start listening on 8488" }
+if (-not $up) { throw "shipping helper did not start listening on $($script:Port)" }
 $r = Invoke-Helper '/ping' '{}' $null
 Assert ($r.code -eq 401) "shipping bytes: ping without token is 401"
 $r = Invoke-Helper '/pair' '{"code":"0000"}' $null
@@ -1232,7 +1246,13 @@ $shipToken2 = ($r.body | ConvertFrom-Json).token
 $r = Invoke-Helper '/ping' '{}' $shipToken2
 Assert ($r.code -eq 200) "shipping bytes: the window-paired token authenticates"
 
-# Install the pinned shipping build over the genuinely paired prior1.7.15 state.
+if ($requireSameRunShipping) {
+    $priorConfig = Get-Content -LiteralPath (Join-Path $env:LOCALAPPDATA 'BingeMote/config.json') -Raw | ConvertFrom-Json
+    $securePhone = @($priorConfig.phones | Where-Object { $_.token -eq $shipToken2 -and $_.securePairing -eq $true -and -not $_.needsRepair })
+    Assert ($securePhone.Count -eq 1) 'prior installer saved exactly one active encrypted pairing for the test phone'
+}
+
+# Install the pinned shipping build over the genuinely paired prior state.
 $installedBefore = (Get-Item (Join-Path $env:LOCALAPPDATA 'Programs\BingeMote\BingeMote.exe')).VersionInfo.FileVersion
 Write-Host "installed baseline file version before upgrade: $installedBefore (prior $priorLabel)"
 if ($env:BINGEMOTE_REQUIRE_PRIOR_VERSION) { Assert ($installedBefore -like ($env:BINGEMOTE_REQUIRE_PRIOR_VERSION + '*')) "installed baseline is $installedBefore, required $($env:BINGEMOTE_REQUIRE_PRIOR_VERSION)" }
@@ -1346,3 +1366,10 @@ Assert-BingeRulesAbsent 'after cleaning up the partial-outcome check (journaled 
 # Final gate: only a READABLE-CURRENT standard-user verdict is product proof; every other verdict fails the job after all other proof ran.
 if ($script:DaclVerdict -ne 'DENIED-ALL') { throw "TASK DACL DENY NOT PROVEN: $($script:DaclVerdict)" }
 if ($script:StdVerdict -ne 'READABLE-CURRENT') { throw "STANDARD-USER READ NOT PROVEN: $($script:StdVerdict) - $($script:StdDetail)" }
+
+# A release may consume this digest only after the entire test script succeeds.
+if ($requireSameRunShipping) {
+    Assert (-not $script:ShippingSkipped) 'same-run shipping smoke completed'
+    Assert ((Get-FileHash $ship.FullName -Algorithm SHA256).Hash.ToLower() -eq $shipHash) 'installer bytes stayed unchanged through the shipping smoke'
+    "tested-installer-sha256=$shipHash" >> $env:GITHUB_OUTPUT
+}
