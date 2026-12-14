@@ -1309,10 +1309,49 @@ $installedBefore = (Get-Item (Join-Path $env:LOCALAPPDATA 'Programs\BingeMote\Bi
 Write-Host "installed baseline file version before upgrade: $installedBefore (prior $priorLabel)"
 if ($env:BINGEMOTE_REQUIRE_PRIOR_VERSION) { Assert ($installedBefore -like ($env:BINGEMOTE_REQUIRE_PRIOR_VERSION + '*')) "installed baseline is $installedBefore, required $($env:BINGEMOTE_REQUIRE_PRIOR_VERSION)" }
 Write-Host "Exact prior $priorLabel -> pinned shipping upgrade begins"
-Get-Process BingeMote -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Seconds 2
-$upgrade = Start-Process $ship.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=shipping-upgrade.log' -PassThru
-if (-not $upgrade.WaitForExit(90000)) { Stop-Process -Id $upgrade.Id -Force; Get-Content shipping-upgrade.log -Tail 40; throw 'Upgrade installer exceeded90seconds' }
+$upgradeArgs = @('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/LOG=shipping-upgrade.log')
+if ($requireSameRunShipping) {
+    # Mirror the shipped updater's watchdog pause and launch-before-graceful-exit handoff.
+    $priorExe = Join-Path $env:LOCALAPPDATA 'Programs/BingeMote/BingeMote.exe'
+    $priorProcs = @(Get-Process BingeMote -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $priorExe })
+    Assert ($priorProcs.Count -eq 1) 'exactly one installed baseline process will receive the update handoff'
+    $priorProc = $priorProcs[0]
+    $priorId = $priorProc.Id + 0
+    $updatingMarker = Join-Path $env:LOCALAPPDATA 'BingeMote/updating'
+    [IO.File]::WriteAllText($updatingMarker, [DateTime]::UtcNow.ToString('O'))
+    $quitEvent = [Threading.EventWaitHandle]::OpenExisting('Local\BingeMoteHelper.Quit')
+    try {
+        $upgradeArgs += '/CLOSEAPPLICATIONS'
+        $upgrade = Start-Process $ship.FullName -ArgumentList $upgradeArgs -PassThru
+        Write-Host "shipping handoff: installer PID $($upgrade.Id) launched; baseline PID $priorId"
+        Assert ($quitEvent.Set()) 'baseline graceful exit requested after installer launch'
+    } finally { $quitEvent.Dispose() }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $reported = @{}
+    $priorExited = $false
+    while ($timer.ElapsedMilliseconds -lt 90000) {
+        if (-not $priorExited -and $priorProc.HasExited) {
+            $priorExited = $true
+            Write-Host "shipping handoff: original baseline PID $priorId exited at $($timer.ElapsedMilliseconds) ms"
+        }
+        foreach ($instance in @(Get-Process BingeMote -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $priorExe -and $_.Id -ne $priorId })) {
+            if (-not $reported.ContainsKey($instance.Id)) {
+                $reported[$instance.Id] = $true
+                Write-Host "shipping handoff: another installed-path process PID $($instance.Id) observed at $($timer.ElapsedMilliseconds) ms; installer exited=$($upgrade.HasExited)"
+            }
+        }
+        if ($upgrade.HasExited) { break }
+        Start-Sleep -Milliseconds 250
+    }
+    Assert $upgrade.HasExited 'shipping installer finished inside the existing 90-second limit'
+    Assert $priorProc.HasExited 'original baseline exited in the graceful handoff'
+    Write-Host "shipping handoff: installer complete, baseline exited, observed replacement PIDs=$($reported.Count)"
+} else {
+    Get-Process BingeMote -ErrorAction SilentlyContinue | Stop-Process -Force
+    Start-Sleep -Seconds 2
+    $upgrade = Start-Process $ship.FullName -ArgumentList $upgradeArgs -PassThru
+    if (-not $upgrade.WaitForExit(90000)) { Stop-Process -Id $upgrade.Id -Force; Get-Content shipping-upgrade.log -Tail 40; throw 'Upgrade installer exceeded90seconds' }
+}
 if ($upgrade.ExitCode -ne 0) { Get-Content shipping-upgrade.log -Tail 40; throw "exact shipping upgrade failed: $($upgrade.ExitCode)" }
 $script:Port = 8490   # the candidate under test serves on 8490
 # Inspect the actual installed payload extracted by the pinned installer, not
