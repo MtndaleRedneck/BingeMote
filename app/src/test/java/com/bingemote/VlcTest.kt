@@ -319,6 +319,43 @@ class UpdaterTest {
     }
 
     @Test
+    fun update_feed_requires_a_digest_for_the_newest_compatible_offer() {
+        fun release(version: String, digest: String?) = JSONObject().apply {
+            put("tag_name", "android-v$version")
+            put("assets", org.json.JSONArray().put(JSONObject().apply {
+                put("name", "BingeMote-Android-$version.apk")
+                put("browser_download_url", "https://github.com/MtndaleRedneck/BingeMote/releases/download/android-v$version/BingeMote-Android-$version.apk")
+                put("size", 1000)
+                if (digest != null) put("digest", digest)
+            }))
+        }.toString()
+        val valid = "sha256:" + "a".repeat(64)
+        val older = release("1.0.1", valid)
+        assertEquals(Updater.CheckOutcome.NoRelease, Updater.classifyFeed("[]", "1.0.0"))
+        assertEquals(Updater.CheckOutcome.UpToDate, Updater.classifyFeed("[$older]", "1.0.1"))
+        assertTrue(Updater.classifyFeed("[$older]", "1.0.0") is Updater.CheckOutcome.Newer)
+        for (missingOrMalformed in listOf(null, "sha256:short")) {
+            val latest = release("1.0.2", missingOrMalformed)
+            assertEquals(Updater.CheckOutcome.Unavailable, Updater.classifyFeed("[$older,$latest]", "1.0.0"))
+        }
+    }
+
+    @Test
+    fun cached_update_requires_the_exact_offer_digest_and_size() {
+        val cached = kotlin.io.path.createTempFile().toFile()
+        try {
+            cached.writeText("test file")
+            val offer = UpdateInfo("1.0.1", emptyList(), "", cached.length(), Updater.sha256(cached))
+            assertTrue(Updater.cachedMatchesOffer(cached, offer))
+            assertFalse(Updater.cachedMatchesOffer(cached, offer.copy(sha256 = null)))
+            assertFalse(Updater.cachedMatchesOffer(cached, offer.copy(size = cached.length() + 1)))
+            cached.writeText("next file")
+            assertEquals(offer.size, cached.length())
+            assertFalse(Updater.cachedMatchesOffer(cached, offer))
+        } finally { cached.delete() }
+    }
+
+    @Test
     fun display_name_strips_only_known_video_extensions() {
         assertEquals("Avatar The Way Of Water", displayName("Avatar The Way Of Water.mkv"))
         assertEquals("Film.Name.With.Dots", displayName("Film.Name.With.Dots.mp4"))

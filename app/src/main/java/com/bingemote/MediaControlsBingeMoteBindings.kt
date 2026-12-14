@@ -1,11 +1,13 @@
 package com.bingemote
 
 import com.bingemote.stream.StreamService
+import com.bingemote.stream.StreamTls
 
 /** App bindings for the shared notification lifecycle. */
 internal object MediaControlsStream {
     const val notificationId = StreamService.NOTIF_ID
     val active get() = StreamService.serving
+    fun identityPin() = StreamTls.pinHex()
     fun attached() = StreamService.controlsAttached()
     fun detached() = StreamService.controlsDetached()
 }
@@ -61,6 +63,6 @@ internal object MediaControlsPlayback {
             val target = store.vlcTarget() ?: throw Vlc.Unreachable("Could not reach VLC.")
             Vlc.status(target.host, target.port, target.password)
         },
-        heal = { VlcAuthRepair.tryHealOnce(store) != null },
+        heal = { VlcAuthRepair.tryHealWithEvidence(store).committed },
     )
 }

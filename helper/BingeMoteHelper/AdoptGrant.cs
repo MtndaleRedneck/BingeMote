@@ -41,26 +41,41 @@ internal static class AdoptGrant
                     return new Result { Served = true, Replayed = true, Password = password() };
                 if (withinWindow)
                     return new Result { Conflict = true }; // another fetch attempt must wait for the window
-                // Window expired without an ack: the grant is spent. On a failed persist the
-                // markers are restored (E4): memory must never run ahead of disk, or a retry
-                // replays from memory and a restart re-arms the grant.
-                var ws = phone.AdoptSpent; var wr = phone.AdoptRequestId; var wa = phone.AdoptServedAtUtc;
+                // Window expired without an ack: the grant is spent. A failed persist
+                // rolls the in-memory marker back to EXACTLY the prior state - the disk
+                // still holds the served record, so memory must match it or the next
+                // fetch would serve the password again under a fresh grant (round-7 N2).
+                var priorSpent = phone.AdoptSpent;
+                var priorRequestId = phone.AdoptRequestId;
+                var priorServedAt = phone.AdoptServedAtUtc;
                 phone.AdoptSpent = true;
                 phone.AdoptRequestId = null;
                 phone.AdoptServedAtUtc = null;
                 try { persist(); }
-                catch { phone.AdoptSpent = ws; phone.AdoptRequestId = wr; phone.AdoptServedAtUtc = wa; return new Result { Failed = true }; }
+                catch
+                {
+                    phone.AdoptSpent = priorSpent;
+                    phone.AdoptRequestId = priorRequestId;
+                    phone.AdoptServedAtUtc = priorServedAt;
+                    return new Result { Failed = true };
+                }
                 return new Result { AlreadySpent = true };
             }
             var pw = password();
             // Persist the marker BEFORE serving: a restart now replays/spends from the
-            // record instead of silently re-arming a fresh grant. On a failed persist the
-            // markers are restored and nothing is served (E4).
-            var ps = phone.AdoptSpent; var pr = phone.AdoptRequestId; var pa = phone.AdoptServedAtUtc;
+            // record instead of silently re-arming a fresh grant. A failed persist rolls
+            // the in-memory marker back (round-6): no served grant exists only in memory.
+            var previousRequestId = phone.AdoptRequestId;
+            var previousServedAt = phone.AdoptServedAtUtc;
             phone.AdoptRequestId = requestId;
             phone.AdoptServedAtUtc = nowUtc;
             try { persist(); }
-            catch { phone.AdoptSpent = ps; phone.AdoptRequestId = pr; phone.AdoptServedAtUtc = pa; return new Result { Failed = true }; }
+            catch
+            {
+                phone.AdoptRequestId = previousRequestId;
+                phone.AdoptServedAtUtc = previousServedAt;
+                return new Result { Failed = true };
+            }
             return new Result { Served = true, Password = pw };
         }
     }
@@ -73,12 +88,22 @@ internal static class AdoptGrant
             if (phone.AdoptSpent) return new Result { Acked = true, AlreadySpent = true }; // idempotent ack
             if (phone.AdoptRequestId == null || phone.AdoptRequestId != requestId)
                 return new Result(); // nothing to ack
-            var as0 = phone.AdoptSpent; var ar = phone.AdoptRequestId; var aa = phone.AdoptServedAtUtc;
+            // Same rule as Serve: a failed persist restores ALL THREE prior values,
+            // or memory and disk disagree about whether the grant was served (round-7 N2).
+            var priorSpent = phone.AdoptSpent;
+            var priorRequestId = phone.AdoptRequestId;
+            var priorServedAt = phone.AdoptServedAtUtc;
             phone.AdoptSpent = true;
             phone.AdoptRequestId = null;
             phone.AdoptServedAtUtc = null;
             try { persist(); }
-            catch { phone.AdoptSpent = as0; phone.AdoptRequestId = ar; phone.AdoptServedAtUtc = aa; return new Result { Failed = true }; }
+            catch
+            {
+                phone.AdoptSpent = priorSpent;
+                phone.AdoptRequestId = priorRequestId;
+                phone.AdoptServedAtUtc = priorServedAt;
+                return new Result { Failed = true };
+            }
             return new Result { Acked = true };
         }
     }

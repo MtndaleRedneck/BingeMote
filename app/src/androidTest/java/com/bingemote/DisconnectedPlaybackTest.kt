@@ -12,8 +12,8 @@ class DisconnectedPlaybackTest {
     // Pairing residue is process- and disk-wide (see HapticTickTest.seedPrefsPaired):
     // the two polling tests pair for real, so every test starts and ends unpaired,
     // mirroring DisconnectedHomeUiTest. Order-independent.
-    @org.junit.Before fun resetPairing() = HapticTickTest.clearPairingAndPrefs(InstrumentationRegistry.getInstrumentation().targetContext)
-    @org.junit.After fun clearPairing() = HapticTickTest.clearPairingAndPrefs(InstrumentationRegistry.getInstrumentation().targetContext)
+    @org.junit.Before fun resetPairing() = FixtureTeardown.resetPlayback(InstrumentationRegistry.getInstrumentation().targetContext)
+    @org.junit.After fun clearPairing() = FixtureTeardown.cleanup(InstrumentationRegistry.getInstrumentation().targetContext)
 
     @Test fun appDisconnectedTapKeepsStateAndSendsNothing() = runBlocking {
         val ctx = InstrumentationRegistry.getInstrumentation().targetContext

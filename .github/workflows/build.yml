@@ -330,6 +330,10 @@ jobs:
           & helper/shot/BingeMote.exe --window-shot
           $env:BINGEMOTE_WINDOW_SHOT = "$PWD\helper\window-pair.png"
           & helper/shot/BingeMote.exe --window-shot-pair
+          $env:BINGEMOTE_WINDOW_SHOT = "$PWD\helper\window-repair.png"
+          $repairRun = Start-Process helper/shot/BingeMote.exe -ArgumentList '--window-shot-repair' -PassThru
+          if (-not $repairRun.WaitForExit(45000)) { $repairRun.Kill(); throw 'Re-pair capture timed out' }
+          if ($repairRun.ExitCode -ne 0 -or -not (Test-Path 'helper/window-repair.png') -or -not (Test-Path 'helper/window-repair.state.txt')) { throw 'Re-pair capture failed' }
           $env:BINGEMOTE_DIALOG_SHOTS = "$PWD\helper"
           $dialogRun = Start-Process helper/shot/BingeMote.exe -ArgumentList '--dialog-shots' -PassThru
           if (-not $dialogRun.WaitForExit(45000)) { Stop-Process -Id $dialogRun.Id -Force; throw 'Native dialog fixture exceeded 45 second bound' }
@@ -342,12 +346,15 @@ jobs:
           & helper/shot/BingeMote.exe --osd-shot
 
       - name: Upload the window shot
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: BingeMote-PC-window
           path: |
             helper/window.png
             helper/window-pair.png
+            helper/window-repair.png
+            helper/window-repair.state.txt
             helper/window-screen.png
             helper/window-diag.txt
             helper/dialog-*.png

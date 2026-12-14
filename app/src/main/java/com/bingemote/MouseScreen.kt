@@ -63,6 +63,8 @@ fun MouseScreen(remote: RemoteState, startKeyboardOpen: Boolean = false, onBack:
     val host = remote.liveHost
     val port = remote.livePort
     val token = remote.liveToken
+    // Rebinding these displayed endpoint fields retires any accepted old press.
+    DisposableEffect(host, port, token) { onDispose { remote.releaseOwnedMouseButtons() } }
 
     // The live mouse connection: frames while it is open, plain HTTP when it is not.
     val live = remember(host, port, token) { LiveWs(host, port, token) }
@@ -85,7 +87,7 @@ fun MouseScreen(remote: RemoteState, startKeyboardOpen: Boolean = false, onBack:
     DisposableEffect(lifecycleOwner, live) {
         val obs = androidx.lifecycle.LifecycleEventObserver { _, ev ->
             when (ev) {
-                androidx.lifecycle.Lifecycle.Event.ON_STOP -> { away = true; live.pause() }
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> { away = true; remote.releaseOwnedMouseButtons(); live.pause() }
                 androidx.lifecycle.Lifecycle.Event.ON_START -> { away = false; live.resume() }
                 else -> {}
             }
@@ -112,18 +114,31 @@ fun MouseScreen(remote: RemoteState, startKeyboardOpen: Boolean = false, onBack:
     }
     DisposableEffect(commands) { onDispose {
         commands.close()
-        // Best-effort release of EVERY button this screen can hold (left and
-        // right) when leaving: releasing only "left" would strand a held right
-        // button pressed on the PC. Not a guarantee: a press already draining
-        // through the command channel can land after these releases, and the
-        // fire-and-forget queue itself can drop them if the line is down.
-        HelperClient.io.execute { try { HelperClient.button(host, port, token, "left", false) } catch (_: Exception) {} }
-        HelperClient.io.execute { try { HelperClient.button(host, port, token, "right", false) } catch (_: Exception) {} }
+        remote.releaseOwnedMouseButtons()
     } }
     fun fire(block: () -> Unit): Boolean {
         val queued = commands.trySend(block).isSuccess
         if (!queued) helperOk = false
         return queued
+    }
+
+    fun sendOwnedButton(epoch: Long, gen: Long, button: String, down: Boolean) =
+        remote.mouseButtonOwners.send(epoch, button, down) {
+            remote.store.folderPickerRecord()?.takeIf { it.second == gen }?.first?.let { record ->
+                { b, d -> HelperClient.buttonHeld(record, b, d) }
+            }
+        }
+    fun fireButton(button: String, down: Boolean) {
+        if (away) return
+        val epoch = remote.mouseButtonOwners.epoch()
+        val gen = remote.store.pairingGeneration
+        fire { sendOwnedButton(epoch, gen, button, down) }
+    }
+    fun fireClick(button: String) {
+        if (away) return
+        val epoch = remote.mouseButtonOwners.epoch()
+        val gen = remote.store.pairingGeneration
+        fire { sendOwnedButton(epoch, gen, button, true); sendOwnedButton(epoch, gen, button, false) }
     }
 
     Box(Modifier.fillMaxSize().background(Bg)) {
@@ -204,7 +219,7 @@ fun MouseScreen(remote: RemoteState, startKeyboardOpen: Boolean = false, onBack:
                                 dragging = true
                                 dragLatched = true
                                 tapHaptic(view, remote.store.haptics)
-                                fire { HelperClient.button(host, port, token, "left", true) }
+                                fireButton("left", true)
                             }
                         }
 
@@ -281,15 +296,15 @@ if (lastX != 0f || lastY != 0f) fire { HelperClient.move(host, port, token, last
                         when {
                             dragging && !longPressFired && !moved && duration < 400 -> {
                                 dragLatched = false
-                                fire { HelperClient.button(host, port, token, "left", false) }
+                                fireButton("left", false)
                             }
                             dragging -> { /* stays held until a later tap */ }
                             !moved && duration < 400 -> {
                                 tapHaptic(view, remote.store.haptics)
                                 if (sawSecond && System.currentTimeMillis() - secondDownAt < 350) {
-                                    fire { HelperClient.button(host, port, token, "right", true); HelperClient.button(host, port, token, "right", false) }
+                                    fireClick("right")
                                 } else if (!sawSecond) {
-                                    fire { HelperClient.button(host, port, token, "left", true); HelperClient.button(host, port, token, "left", false) }
+                                    fireClick("left")
                                 }
                             }
                         }
@@ -458,9 +473,9 @@ if (lastX != 0f || lastY != 0f) fire { HelperClient.move(host, port, token, last
         // Bottom: click buttons (the gestures live on the pad itself now)
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(16.dp)) {
             Row(Modifier.fillMaxWidth()) {
-                MouseButton("Left click", "left", remote.store.haptics, Modifier.weight(1f).height(84.dp)) { b, d -> fire { HelperClient.button(host, port, token, b, d) } }
+                MouseButton("Left click", "left", remote.store.haptics, Modifier.weight(1f).height(84.dp)) { b, d -> fireButton(b, d) }
                 Spacer(Modifier.width(12.dp))
-                MouseButton("Right click", "right", remote.store.haptics, Modifier.weight(1f).height(84.dp)) { b, d -> fire { HelperClient.button(host, port, token, b, d) } }
+                MouseButton("Right click", "right", remote.store.haptics, Modifier.weight(1f).height(84.dp)) { b, d -> fireButton(b, d) }
             }
         }
     }

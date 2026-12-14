@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -21,30 +20,42 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/**
- * Pick the PC's movies folder by browsing instead of typing: walk into folders with a
- * tap, back out with "Up one folder", and confirm with "Select this folder".
- * Browsing asks the BingeMote app on the PC first, so it works with VLC closed
- * (drives > Users > ... > the folder). An older PC app without folder browsing falls
- * back to browsing through VLC, which needs VLC open.
- */
+/** A listing owns its save destination; no later pairing can silently retarget it. */
+internal data class FolderListing(
+    val directories: List<BrowseItem>,
+    val showSyntheticUp: Boolean,
+    val save: ((String) -> FolderSelectionSave)?,
+)
+internal sealed interface FolderSelectionSave {
+    data object Saved : FolderSelectionSave
+    data class Failed(val detail: String? = null) : FolderSelectionSave
+}
+internal sealed interface FolderLoad {
+    data class Loaded(val listing: FolderListing) : FolderLoad
+    data class Failed(val detail: String) : FolderLoad
+}
+internal interface FolderPickerBackend {
+    val haptics: Boolean
+    val initialPath: String
+    val selectionCorner: Int
+    val backNavigatesUp: Boolean
+    fun load(path: String, childPath: (String, String) -> String): FolderLoad
+}
+
+/** Shared folder layout and navigation. Each app binds its own browsing sources. */
 @Composable
 fun FolderPickerScreen(remote: RemoteState, listState: LazyListState, onPick: (String) -> Unit, onCancel: () -> Unit) {
+    val backend = createFolderPickerBackend(remote)
     val scope = rememberCoroutineScope()
-    var path by remember { mutableStateOf(remote.store.moviesPath.trim()) }
-    // The locked snapshot the current listing came from. Saving the folder targets THIS PC
-    // only: a re-pair since the listing can never redirect the save onto the new pairing.
-    var listedSnap by remember { mutableStateOf<HelperVlcSnapshot?>(null) }
-    var dirs by remember { mutableStateOf<List<BrowseItem>>(emptyList()) }
+    var path by remember { mutableStateOf(backend.initialPath) }
+    var listing by remember { mutableStateOf<FolderListing?>(null) }
+    val dirs = listing?.directories.orEmpty()
+    val showSyntheticUp = listing?.showSyntheticUp == true
     var loading by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var saving by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf<String?>(null) }
-    // Helper mode lists folders from the PC app (no VLC needed); VLC mode keeps
-    // VLC's own "Up one folder" rows and paths exactly as they come back.
-    var viaHelper by remember { mutableStateOf(false) }
-    // Where each folder was scrolled to before we walked into a child, so going back
-    // up lands you where you were instead of back at the top.
+    var loadJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val scrollStack = remember { mutableStateListOf<Triple<String, Int, Int>>() }
 
     fun childPath(dir: String, name: String) =
@@ -62,58 +73,36 @@ fun FolderPickerScreen(remote: RemoteState, listState: LazyListState, onPick: (S
     }
 
     fun load(dir: String, restore: Pair<Int, Int>? = null) {
+        loadJob?.cancel()
         loading = true
         error = null
-        scope.launch {
-            // ONE locked snapshot on IO: the helper decision and its credentials come from the
-            // same coherent read - no Main pairingLock wait for the token check, and a re-pair
-            // mid-browse can never mix one pairing's host with another's token. A blank host or
-            // a broken store skips straight to the VLC path (a helper call would have failed).
-            val snap = withContext(Dispatchers.IO) { remote.store.helperVlcSnapshot() }
-            // The PC app first: it answers with VLC closed. Too old or unreachable: VLC.
-            if (snap != null && snap.helperToken.isNotBlank()) {
-                try {
-                    val names = withContext(Dispatchers.IO) {
-                        HelperClient.browse(snap.host, snap.helperPort, snap.helperToken, dir)
-                    }
-                    listedSnap = snap
-                    dirs = names.map { BrowseItem(name = it, isDir = true, path = childPath(dir, it), uri = "", sizeBytes = 0L) }
-                    viaHelper = true
+        loadJob = scope.launch {
+            when (val result = withContext(Dispatchers.IO) { backend.load(dir, ::childPath) }) {
+                is FolderLoad.Loaded -> {
+                    listing = result.listing
                     path = dir
                     loading = false
                     if (restore != null) listState.scrollToItem(restore.first, restore.second)
                     else listState.scrollToItem(0)
-                    return@launch
-                } catch (e: Exception) { /* old PC app or unreachable - try VLC below */ }
-            }
-            try {
-                val raw = withContext(Dispatchers.IO) {
-                    val vt = remote.store.vlcTarget() ?: throw Vlc.Unreachable("Could not reach VLC.")
-                    Vlc.browse(vt.host, vt.port, vt.password, dir)
                 }
-                listedSnap = snap
-                dirs = raw.filter { it.isDir }
-                viaHelper = false
-                path = dir
-                loading = false
-                if (restore != null) listState.scrollToItem(restore.first, restore.second)
-                else listState.scrollToItem(0)
-            } catch (e: Exception) {
-                loading = false
-                error = "Couldn't open that folder. Check the PC is on and VLC is running."
+                is FolderLoad.Failed -> {
+                    listing = null
+                    loading = false
+                    error = result.detail
+                }
             }
         }
     }
 
     LaunchedEffect(Unit) { load(path) }
-    BackHandler { onCancel() }
+    BackHandler { if (backend.backNavigatesUp && path.isNotEmpty()) load(parentPath(path)) else onCancel() }
 
     Column(Modifier.fillMaxSize().background(Bg)) {
         Row(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            HeaderIconButton(onCancel, remote.store.haptics) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextC) }
+            HeaderIconButton(onCancel, backend.haptics) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = TextC) }
             Spacer(Modifier.width(12.dp))
             Text("Pick your movies folder", color = TextC, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         }
@@ -135,7 +124,7 @@ fun FolderPickerScreen(remote: RemoteState, listState: LazyListState, onPick: (S
                 error != null -> item { ListMessage(error!!, isError = true, actionLabel = "Try again", onAction = { load(path) }) }
                 dirs.isEmpty() && path.isEmpty() -> item { ListMessage("No folders here.") }
                 else -> {
-                    val rows = if (viaHelper && path.isNotEmpty())
+                    val rows = if (showSyntheticUp && path.isNotEmpty())
                         listOf(BrowseItem(name = "..", isDir = true, path = parentPath(path), uri = "", sizeBytes = 0L)) + dirs
                         else dirs
                     items(rows.size, key = { it }) { i ->
@@ -176,30 +165,25 @@ fun FolderPickerScreen(remote: RemoteState, listState: LazyListState, onPick: (S
         ) {
             PressTile(
                 onTap = {
-                    if (saving || path.isEmpty()) return@PressTile
+                    if (saving || loading || error != null || path.isEmpty()) return@PressTile
                     saving = true
                     saveError = null
                     scope.launch {
-                        // Save on the PC so Movies works with VLC closed; only then close.
-                        val saved = withContext(Dispatchers.IO) {
-                            // Save on the PC the folder was listed from, never a pairing
-                            // swapped in since: the captured snapshot owns the save.
-                            val snap = listedSnap ?: return@withContext false
-                            try {
-                                HelperClient.setMoviesFolder(snap.host, snap.helperPort, snap.helperToken, path)
-                                true
-                            } catch (e: Exception) { false }
-                        }
+                        val listed = listing
+                        val pathToSave = path
+                        val saved = withContext(Dispatchers.IO) { listed?.save?.invoke(pathToSave) ?: FolderSelectionSave.Failed() }
                         saving = false
-                        if (saved) onPick(path)
-                        else saveError = "Couldn't save that on the PC. Check the connection and tap Select this folder again."
+                        when (saved) {
+                            FolderSelectionSave.Saved -> onPick(pathToSave)
+                            is FolderSelectionSave.Failed -> saveError = saved.detail ?: "Couldn't save that on the PC. Check the connection and tap Select this folder again."
+                        }
                     }
                 },
                 background = OrangeGradient,
                 modifier = Modifier.fillMaxWidth().height(48.dp),
-                corner = 14.dp,
+                corner = backend.selectionCorner.dp,
                 // Dimmed at "All drives", where there is nothing to select yet.
-                enabled = path.isNotEmpty() && !saving,
+                enabled = path.isNotEmpty() && !loading && error == null && !saving,
             ) {
                 Text(
                     if (saving) "Saving\u2026" else "Select this folder",

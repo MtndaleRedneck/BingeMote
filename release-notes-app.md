@@ -1,3 +1,18 @@
+## v1.27.0 - (date stamped at publish)
+
+This update makes pairing and reconnecting clearer.
+
+**Added**
+- A phone that can no longer connect shows "Needs re-pairing" with a Pair again button that keeps your settings until the new pairing is saved.
+
+**Improved**
+- The phone waits for the PC to answer before showing Connected.
+- Settings puts Accent color first in Look & feel. Buttons still flash when tapped, but there's no separate switch for it.
+
+**Fixed**
+- Movie and subtitle choices from an old pairing no longer carry over to a new one.
+- Reconnecting after a PC change is more reliable.
+
 ## v1.26.0 - (date stamped at publish)
 
 - The playback controls card no longer shows twice in the notification shade when you leave and come back while a movie is playing.

@@ -98,6 +98,8 @@ internal static class Program
         /// The password value itself is never stored here.</summary>
         public string? AdoptRequestId { get; set; }
         public DateTime? AdoptServedAtUtc { get; set; }
+        /// <summary>In memory only, never saved: when this phone last authenticated in this run. Null = has not connected since the app started.</summary>
+        public DateTime? LastSeenUtc { get; set; }
         /// <summary>This entry's pairing predates encrypted pairing (or a later breaking
         /// change): the phone's own app refuses the record, so the token is dead. Kept on the
         /// list, marked "needs re-pairing", never authorized; a same-name re-pair replaces it.
@@ -119,6 +121,8 @@ internal static class Program
     internal static int PhonesCount { get { lock (PhonesLock) { return Phones.Count; } } }
     /// <summary>The name typed for the phone that is about to pair; consumed by a successful pairing.</summary>
     internal static string? PendingPhoneName;
+    // Owned by the same lock as the code; null for a normal Pair action.
+    internal static string? PendingReplaceToken;
     /// <summary>The window re-reads the phone list on the UI thread when this fires (any thread).</summary>
     internal static Action? PhonesChanged;
     /// <summary>More phones than this on one PC is a mistake, not a household.</summary>
@@ -202,7 +206,7 @@ internal static class Program
             try
             {
                 foreach (var kv in FirewallSetup.ReadAll()) sb.AppendLine("rule|" + kv.Key + "|" + kv.Value);
-                // false means absent OR unreadable (UrlAclExists does not distinguish); it is not proof of a denied read.
+                // false can also mean the reservation is absent, unreadable, or has the wrong grant.
                 sb.AppendLine("urlacl|" + FirewallSetup.UrlAclExists());
                 var tlsReady = HelperTls.RuntimeReady(HttpPort, out var tlsWhy);
                 var why = new string((tlsWhy ?? "").Where(c => c >= ' ' && c != '|').Take(200).ToArray());
@@ -237,6 +241,22 @@ internal static class Program
             var shotPath = Environment.GetEnvironmentVariable("BINGEMOTE_WINDOW_SHOT")
                 ?? Path.Combine(DataDir, "window.png");
             shot.ShowOffscreenAndCapture(shotPath);
+            return 0;
+        }
+
+        if (args.Contains("--window-shot-repair"))
+        {
+            lock (PhonesLock)
+            {
+                Phones.Clear();
+                Phones.Add(new PairedPhone { Token = "shot-old", Name = "My phone", NeedsRepair = true });
+                Phones.Add(new PairedPhone { Token = "shot-new", Name = "Second phone", SecurePairing = true });
+            }
+            ApplicationConfiguration.Initialize();
+            using var shot = new HelperWindow(windowShot: true);
+            shot.CaptureRePairFixture(Environment.GetEnvironmentVariable("BINGEMOTE_WINDOW_SHOT")
+                ?? throw new InvalidOperationException("Set a screenshot output path."),
+                ("My phone", "An update reset this pairing."), ("Second phone", "Not connected yet."));
             return 0;
         }
 

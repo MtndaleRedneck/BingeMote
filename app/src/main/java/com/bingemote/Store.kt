@@ -26,6 +26,7 @@ class Store internal constructor(
         // 1.9 removals: the seek bar is always on top and reconnect is always on.
         // Drop the retired keys so no stale setting lingers on existing installs.
         prefs.edit().remove("seekOnTop").remove("autoReconnect").remove("cancelStyle").apply()
+        if (prefs.contains("buttonFlash")) prefs.edit().remove("buttonFlash").apply()
     }
 
     /** True when the Keystore-backed store could not open this launch (teardown C11).
@@ -139,10 +140,10 @@ class Store internal constructor(
         get() = prefs.getBoolean("demoControls", false)
         set(v) = prefs.edit().putBoolean("demoControls", v).apply()
 
-    /** Press flash on the home screen: 0 = skip rings only, 1 = every button. */
-    var buttonFlash: Int
-        get() = prefs.getInt("buttonFlash", 1).coerceIn(0, 1)
-        set(v) = prefs.edit().putInt("buttonFlash", v).apply()
+    /** Avoid repeating successful automatic update checks on activity recreation. */
+    var lastUpdateCheckAt: Long
+        get() = prefs.getLong("lastUpdateCheckAt", 0L)
+        set(v) = prefs.edit().putLong("lastUpdateCheckAt", v).apply()
 
     var setupDone: Boolean
         get() = prefs.getBoolean("setupDone", false)
@@ -320,6 +321,40 @@ class Store internal constructor(
      *  generation is still [gen], inside the SAME lock every pairing mutation takes, so a
      *  repair or forget can never slip between the check and the publish. [block] must be
      *  pure in-memory state assignment - no IO and no suspension under the lock. */
+    internal val folderPickerSelectionCorner get() = 14
+    internal val folderPickerSynthesizesFallbackUp get() = false
+    internal val folderPickerBackNavigatesUp get() = false
+
+    internal fun productFolderLoader(): ((String, (String, String) -> String) -> FolderLoad)? =
+        null
+
+    internal fun moviePlayTarget(generation: Long): VlcMovieRequest.Target? = synchronized(pairingLock) {
+        if (pairingGeneration != generation) null else {
+            val tuple = helperVlcSnapshot() ?: return@synchronized null
+            val record = (helperPairing() as? PairedCredential.State.Secure)?.credential
+            if (record == null || secureStoreBroken) null
+            else VlcMovieRequest.Target(record, tuple.vlcPort, tuple.vlcPassword)
+        }
+    }
+
+    internal fun folderPickerRecord(): Pair<PairedCredential, Long>? = synchronized(pairingLock) {
+        (helperPairing() as? PairedCredential.State.Secure)?.credential?.let { it to pairingGeneration }
+    }
+
+    internal fun captureAutoSetupRecord(): PairedCredential? = synchronized(pairingLock) {
+        val seq = pairingSequence() ?: return@synchronized null
+        val record = (helperPairing() as? PairedCredential.State.Secure)?.credential
+        record?.takeIf { seq.snapshot.helperToken == it.token }
+    }
+
+    internal fun autoSetupRecordCurrent(record: PairedCredential): Boolean = synchronized(pairingLock) {
+        (helperPairing() as? PairedCredential.State.Secure)?.credential?.encode() == record.encode()
+    }
+
+    internal fun autoSetupHasPassword(record: PairedCredential): Boolean = synchronized(pairingLock) {
+        autoSetupRecordCurrent(record) && vlcPassword.isNotBlank()
+    }
+
     internal fun <T> runIfPairingCurrent(gen: Long, block: () -> T): T? =
         synchronized(pairingLock) { if (pairingMutationGeneration == gen) block() else null }
 
@@ -418,8 +453,3 @@ class PairingSequence internal constructor(
 
 /** One locked read of everything RemoteState's poll needs from the pairing store (see [Store.pollSnapshot]). */
 internal data class PollSnapshot(val host: String, val helperPort: Int, val helperToken: String, val vlcPort: Int, val vlcPassword: String, val pcId: String?, val secure: Boolean, val broken: Boolean, val encode: String?, val pairAgain: Boolean = false, val needsPcUpdate: Boolean = false)
-
-/** VLC sometimes hands back mixed separators ("Desktop\/Movies"); store and show one clean form. Keeps a leading "\\" (network share) intact. */
-private fun normalizeWinPath(p: String): String =
-    // Lambda replacement on purpose: a "\" string replacement is an invalid escape and throws on a match.
-    p.trim().replace('/', '\\').replace(Regex("(?<=.)\\\\{2,}")) { "\\" }

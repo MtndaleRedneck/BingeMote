@@ -93,6 +93,7 @@ object Updater {
     /** The manual "Check for updates" button gets to know which way a null went. */
     sealed interface CheckOutcome {
         data class Newer(val info: UpdateInfo) : CheckOutcome
+        object NoRelease : CheckOutcome
         object UpToDate : CheckOutcome
         object Unavailable : CheckOutcome
     }
@@ -103,14 +104,24 @@ object Updater {
         c.setRequestProperty("Accept", "application/vnd.github+json"); c.setRequestProperty("User-Agent", "BingeMote")
         if (c.responseCode != 200) CheckOutcome.Unavailable else {
             val body = c.inputStream.use { it.readBytes(1024 * 1024) }
-            val arr = org.json.JSONArray(String(body, Charsets.UTF_8))
-            var found: UpdateInfo? = null
-            for (i in 0 until arr.length()) {
-                found = parseRelease(arr.getJSONObject(i).toString(), current)
-                if (found != null) break
-            }
-            if (found != null) CheckOutcome.Newer(found) else CheckOutcome.UpToDate
+            classifyFeed(String(body, Charsets.UTF_8), current)
         }
+    } catch (e: Exception) { CheckOutcome.Unavailable }
+
+    /** No compatible published APK is different from a verified current version. */
+    fun classifyFeed(body: String, current: String): CheckOutcome = try {
+        require(parseVersion(current) != null)
+        val arr = org.json.JSONArray(body)
+        var newest: UpdateInfo? = null
+        for (i in 0 until arr.length()) {
+            val candidate = parseRelease(arr.getJSONObject(i).toString(), "0.0.0") ?: continue
+            if (newest == null || isNewer(candidate.versionName, newest.versionName)) newest = candidate
+        }
+        val published = newest
+        if (published == null) CheckOutcome.NoRelease
+        else if (isNewer(published.versionName, current) && published.sha256 == null) CheckOutcome.Unavailable
+        else if (isNewer(published.versionName, current)) CheckOutcome.Newer(published)
+        else CheckOutcome.UpToDate
     } catch (e: Exception) { CheckOutcome.Unavailable }
 
     private fun java.io.InputStream.readBytes(max: Int): ByteArray {
@@ -122,13 +133,15 @@ object Updater {
     class Failure(val msg: String) : Exception(msg)
 
     fun updateDir(ctx: Context) = File(ctx.cacheDir, "updates")
+    internal fun cachedUpdate(ctx: Context) = File(updateDir(ctx), "BingeMote-update.apk")
     fun clean(ctx: Context) { updateDir(ctx).listFiles()?.forEach { it.delete() } }
 
     /** Downloads the APK, following only HTTPS redirects inside github.com and githubusercontent.com. Throws [Failure]. */
     fun download(ctx: Context, info: UpdateInfo, progress: (Float) -> Unit, cancelled: () -> Boolean): File {
+        if (info.sha256 == null || !Regex("[0-9a-fA-F]{64}").matches(info.sha256)) throw Failure("The release has no valid checksum, so it was not downloaded.")
         clean(ctx)
         val dir = updateDir(ctx); dir.mkdirs()
-        val out = File(dir, "BingeMote-update.apk")
+        val out = cachedUpdate(ctx)
         try {
             var url = info.apkUrl
             var conn: HttpURLConnection? = null
@@ -155,7 +168,7 @@ object Updater {
                 }
             } }
             if (total != info.size) throw Failure("The download was incomplete.")
-            if (info.sha256 != null && toHex(md.digest()) != info.sha256) throw Failure("The file did not match the published checksum, so it was deleted.")
+            if (toHex(md.digest()) != info.sha256) throw Failure("The file did not match the published checksum, so it was deleted.")
             return out
         } catch (e: Failure) { out.delete(); throw e }
         catch (e: Exception) { out.delete(); throw Failure("The download failed. Check your connection and try again.") }
@@ -172,6 +185,19 @@ object Updater {
     }
 
     fun toHex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
+
+    /** SHA-256 of a file on disk - the cached-APK identity check (teardown 9a). */
+    fun sha256(f: File): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        f.inputStream().use { ins -> val buf = ByteArray(32 * 1024); var n = ins.read(buf); while (n >= 0) { md.update(buf, 0, n); n = ins.read(buf) } }
+        return toHex(md.digest())
+    }
+
+    /** A cached APK is only reusable for the offer it was downloaded FOR: same size and the same digest. */
+    fun cachedMatchesOffer(f: File, info: UpdateInfo): Boolean {
+        if (!f.exists() || f.length() != info.size) return false
+        return info.sha256 != null && try { sha256(f) == info.sha256 } catch (e: Exception) { false }
+    }
 
     /** Confirms the file is this app, newer, and signed with the same key as the installed copy. Throws [Failure]. */
     fun verify(ctx: Context, f: File) {

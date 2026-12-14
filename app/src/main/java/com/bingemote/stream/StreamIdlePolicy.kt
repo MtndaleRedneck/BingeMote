@@ -23,7 +23,8 @@ class StreamIdlePolicy {
     private var neverServedStreak = 0
 
     /** One watchdog tick (~60s). True exactly when the service should stop. */
-    fun tick(servedAny: Boolean, openStreams: Int, playerState: PlayerState): Boolean {
+    fun tick(servedAny: Boolean, openStreams: Int, playerState: PlayerState, awaitingFirstFetch: Boolean = false): Boolean {
+        if (awaitingFirstFetch) return false
         if (!servedAny) {
             // L2: nothing was ever served. An open connection is still life;
             // with none, release the locks after 5 ticks.

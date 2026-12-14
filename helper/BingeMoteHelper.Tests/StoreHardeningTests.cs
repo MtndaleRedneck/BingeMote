@@ -734,6 +734,37 @@ public class PairTransactionTests : IDisposable
     private void FixSaves() { if (Directory.Exists(Program.ConfigPath)) Directory.Delete(Program.ConfigPath, true); }
 
     [Fact]
+    public void SelectedRepairReplacesOnlyItsOwnEntryAndKeepsItsSlot()
+    {
+        var other = new Program.PairedPhone { Token = "tok-other", Name = "Same name", SecurePairing = true };
+        var target = new Program.PairedPhone { Token = "tok-target", Name = "Same name", SecurePairing = true };
+        lock (Program.PhonesLock) Program.Phones.AddRange(new[] { other, target });
+        Program.SaveConfig();
+        string? name = target.Name;
+        Assert.True(HttpServer.TrySavePair("tok-new", ref name, null, out _, target.Token));
+        Assert.Equal(new[] { "tok-other", "tok-new" }, Program.PhonesSnapshot().Select(p => p.Token));
+        using var persisted = JsonDocument.Parse(File.ReadAllText(Program.ConfigPath));
+        Assert.Equal(new[] { "tok-other", "tok-new" }, persisted.RootElement.GetProperty("phones").EnumerateArray().Select(p => p.GetProperty("token").GetString()));
+    }
+
+    [Fact]
+    public void FailedSelectedRepairPreservesTheOriginalPhoneAndDisk()
+    {
+        var target = new Program.PairedPhone { Token = "tok-target", Name = "Phone 1", SecurePairing = true };
+        lock (Program.PhonesLock) Program.Phones.Add(target);
+        Program.SaveConfig();
+        var before = File.ReadAllBytes(Program.ConfigPath);
+        var file = new FileInfo(Program.ConfigPath) { IsReadOnly = true };
+        string? name = target.Name;
+        try { Assert.False(HttpServer.TrySavePair("tok-new", ref name, null, out _, target.Token)); }
+        finally { file.IsReadOnly = false; }
+        Assert.Same(target, Assert.Single(Program.PhonesSnapshot()));
+        Assert.Equal(before, File.ReadAllBytes(Program.ConfigPath));
+        Assert.True(HttpServer.TrySavePair("tok-new", ref name, null, out _, target.Token));
+        Assert.Equal("tok-new", Assert.Single(Program.PhonesSnapshot()).Token);
+    }
+
+    [Fact]
     public void FailedSaveAtStageRollsBackPhoneAndPending()
     {
         string? name = "Pixel";

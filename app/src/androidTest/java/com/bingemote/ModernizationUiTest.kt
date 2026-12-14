@@ -12,6 +12,7 @@ import org.junit.Test
 import java.io.File
 
 class ModernizationUiTest {
+    @org.junit.After fun cleanPairing() { FixtureTeardown.cleanup(ctx) }
     @get:Rule val failureDump = FailureDumpRule()
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val ctx get() = inst.targetContext
@@ -41,8 +42,7 @@ class ModernizationUiTest {
             val port = HapticTickTest.deadPort()
             HapticTickTest.seedPrefs(ctx, false, port)
             val store = Store(ctx)
-            store.helperToken = "modernization-fixture"
-            store.helperPort = port
+            FixtureTeardown.seedDeadHelper(store, port)
             val remote = RemoteState(ctx, store, scope)
             remote.pollOnce()
             remote.vlcClosed = true
@@ -70,20 +70,23 @@ class ModernizationUiTest {
     }
 
     @Test fun settingsReentersAtTopAfterScrolling() {
+        val settingsTopText = FixtureTeardown.settingsTopText
         launch("main", "cur-ok")
         device.wait(Until.findObject(By.desc("Settings")), 30000).click()
-        assertTrue(device.wait(Until.hasObject(By.text("Your PC")), 10000))
+        assertTrue(device.wait(Until.hasObject(By.text(settingsTopText)), 10000))
         // Swipe until the top section is really gone: a fixed swipe count raced slow
         // emulator frames (run 45349472226), which is a test gap, not a product signal.
         val scrollDeadline = System.currentTimeMillis() + 15000
-        while (device.hasObject(By.text("Your PC")) && System.currentTimeMillis() < scrollDeadline) {
+        while (FreshUi.has(settingsTopText) && System.currentTimeMillis() < scrollDeadline) {
             device.swipe(device.displayWidth/2, device.displayHeight*4/5, device.displayWidth/2, device.displayHeight/4, 25)
             Thread.sleep(300)
         }
-        assertFalse("test must really scroll away from the top", device.hasObject(By.text("Your PC")))
+        val scrolledAway = FreshUi.waitGone(settingsTopText, 1_500)
+        if (!scrolledAway) FixtureTeardown.settingsScrollDiagnostics(settingsTopText)
+        assertTrue("test must really scroll away from the top", scrolledAway)
         device.pressBack()
         device.wait(Until.findObject(By.desc("Settings")), 10000).click()
-        assertTrue("Settings must reopen at the top", device.wait(Until.hasObject(By.text("Your PC")), 10000))
+        assertTrue("Settings must reopen at the top", device.wait(Until.hasObject(By.text(settingsTopText)), 10000))
         assertTrue(device.takeScreenshot(File(ctx.getExternalFilesDir(null), "bm-modern-settings-reentry.png")))
     }
 }

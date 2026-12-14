@@ -23,6 +23,8 @@ class VlcTargetTest {
     private open class FakePrefs : android.content.SharedPreferences {
         val m = HashMap<String, Any?>()
         val writeCount = java.util.concurrent.atomic.AtomicInteger(0)
+        var commitOk = true
+        var commitCount = 0
         open fun onGetString(key: String?): String? = m[key] as? String
         override fun getString(key: String?, defValue: String?): String? = onGetString(key) ?: defValue
         override fun getInt(key: String?, defValue: Int): Int = m[key] as? Int ?: defValue
@@ -45,7 +47,7 @@ class VlcTargetTest {
             override fun putBoolean(key: String?, value: Boolean) = apply { key?.let { w[it] = value } }
             override fun remove(key: String?) = apply { key?.let { rm.add(it); w.remove(it) } }
             override fun clear() = apply { }
-            override fun commit(): Boolean { go(); return true }
+            override fun commit(): Boolean { commitCount++; go(); return commitOk }
             override fun apply() { go() }
             private fun go() { writeCount.addAndGet(rm.size + w.size); for (r in rm) m.remove(r); for ((k, v) in w) m[k] = v }
         }
@@ -343,7 +345,7 @@ class VlcTargetTest {
         }
         val ack: (String, Int, String, String) -> Boolean = { _, _, _, _ -> ackCalled.set(true); true }
         val healResult = AtomicReference<String?>()
-        val healer = Thread { healResult.set(VlcAuthRepair.tryHealOnce(s, adopt, ack)) }
+        val healer = Thread { healResult.set(VlcAuthRepair.tryHealWithEvidence(s, adopt, ack).ownWrite) }
         healer.start()
         assertTrue("heal should be inside the fetch", fetched.await(30, TimeUnit.SECONDS))
         val tok2 = "b2".repeat(32); val pc2 = "1".repeat(32)
@@ -373,7 +375,7 @@ class VlcTargetTest {
             true
         }
         val healResult = AtomicReference<String?>()
-        val healer = Thread { healResult.set(VlcAuthRepair.tryHealOnce(s, adopt, ack)) }
+        val healer = Thread { healResult.set(VlcAuthRepair.tryHealWithEvidence(s, adopt, ack).ownWrite) }
         healer.start()
         assertTrue("heal should be inside the ack", acking.await(30, TimeUnit.SECONDS))
         val tok2 = "b2".repeat(32); val pc2 = "1".repeat(32)
@@ -393,7 +395,7 @@ class VlcTargetTest {
         val s = pairedStore("old-host", "old-pw")
         val adopt: (String, Int, String, String) -> String? = { _, _, _, _ -> "fresh-pw" }
         val ack: (String, Int, String, String) -> Boolean = { _, _, _, _ -> true }
-        assertEquals("fresh-pw", VlcAuthRepair.tryHealOnce(s, adopt, ack))
+        assertEquals("fresh-pw", VlcAuthRepair.tryHealWithEvidence(s, adopt, ack).ownWrite)
         assertEquals("fresh-pw", s.vlcPassword)
         assertNull(s.vlcAdoptRequestId)
 
@@ -402,7 +404,7 @@ class VlcTargetTest {
         val legacy = Store(prefs, secrets)
         val seen = AtomicReference<String?>()
         val adoptL: (String, Int, String, String) -> String? = { h, _, t, _ -> seen.set("$h|$t"); "fresh-pw" }
-        assertEquals("fresh-pw", VlcAuthRepair.tryHealOnce(legacy, adoptL, ack))
+        assertEquals("fresh-pw", VlcAuthRepair.tryHealWithEvidence(legacy, adoptL, ack).ownWrite)
         assertEquals("192.168.1.9|legacytok", seen.get())
         assertEquals("fresh-pw", legacy.vlcPassword)
         assertNull(legacy.vlcAdoptRequestId)
@@ -425,7 +427,7 @@ class VlcTargetTest {
         }
         val ack: (String, Int, String, String) -> Boolean = { _, _, _, _ -> ackCalled.set(true); true }
         val healResult = AtomicReference<String?>()
-        val healer = Thread { healResult.set(VlcAuthRepair.tryHealOnce(s, adopt, ack)) }
+        val healer = Thread { healResult.set(VlcAuthRepair.tryHealWithEvidence(s, adopt, ack).ownWrite) }
         healer.start()
         assertTrue("heal should be inside the fetch", fetched.await(30, TimeUnit.SECONDS))
         // IDENTICAL credential (same pin/token/pcId/host/port via the real writer), NEWER password.
@@ -474,7 +476,7 @@ class VlcTargetTest {
         val s = pairedStore("old-host", "old-pw")
         val adopt: (String, Int, String, String) -> String? = { _, _, _, _ -> "adopted-pw" }
         val ack: (String, Int, String, String) -> Boolean = { _, _, _, _ -> throw RuntimeException("ack lost") }
-        val evidence = VlcAuthRepair.tryHealOnce(s, adopt, ack)
+        val evidence = VlcAuthRepair.tryHealWithEvidence(s, adopt, ack).ownWrite
         assertEquals("the landed write must surface as evidence", "adopted-pw", evidence)
         assertEquals("adopted-pw", s.vlcPassword)
         assertNotNull("slot preserved for replay after a lost ack", s.vlcAdoptRequestId)
@@ -606,4 +608,80 @@ class VlcTargetTest {
         assertEquals(Triple(true, true, after.third), after)
         assertTrue("the save bumps the generation", after.third > genBefore)
     }
+    @Test fun aSetupHealCannotWriteOrAckForAStaleRecord() {
+        val s = pairedStore("10.0.0.5", "kept")
+        val record = (s.helperPairing() as PairedCredential.State.Secure).credential
+        val stale = PairedCredential.of(PairedCredential.newPcId(), record.pinHex, record.host, record.port, record.token)!!
+        var calls = 0
+        val result = VlcAuthRepair.tryHealWithEvidence(s,
+            adopt = { _, _, _, _ -> calls++; "wrong" },
+            ack = { _, _, _, _ -> calls++; true }, expectedRecord = stale.encode()).ownWrite
+        assertNull(result)
+        assertEquals(0, calls)
+        assertEquals("kept", s.vlcPassword)
+        assertNull(s.vlcAdoptRequestId)
+    }
+    @Test fun commitFailureRestoresThePriorPasswordAndCannotSpendTheGrant() {
+        val prefs = FakePrefs(); val secrets = FakePrefs(); val s = Store(prefs, secrets)
+        assertEquals(SecurePairSave.Outcome.SAVED,
+            SecurePairSave.save(s.securePairStore, "10.0.0.5", 8492, "PC", "old", SecureHttp.BoundPin(pin, tok), pc))
+        val ids = mutableListOf<String>()
+        var ackCount = 0
+        val commitsAfterPairing = secrets.commitCount
+        val adopt: (String, Int, String, String) -> String? = { _, _, _, id ->
+            ids.add(id)
+            assertTrue("the minted replay id is committed before the one-shot grant is consumed", secrets.commitCount > commitsAfterPairing)
+            if (ids.size == 1) secrets.commitOk = false   // only the first persist-time commit, after the grant, fails
+            "adopted"
+        }
+        val ack: (String, Int, String, String) -> Boolean = { _, _, _, _ -> ackCount++; true }
+        val failed = VlcAuthRepair.tryHealWithEvidence(s, adopt, ack)
+        assertNull(failed.ownWrite)
+        assertEquals("old", s.vlcPassword)
+        assertFalse(failed.committed)
+        assertEquals(0, ackCount)
+        assertEquals(ids.single(), s.vlcAdoptRequestId)
+        secrets.commitOk = true
+        val retry = VlcAuthRepair.tryHealWithEvidence(s, adopt, ack)
+        assertTrue(retry.committed)
+        assertEquals(1, ackCount)
+        assertEquals(2, ids.size)
+        assertEquals(ids[0], ids[1])
+        assertNull(s.vlcAdoptRequestId)
+    }
+    @Test fun aBrokenCommitRefusesBeforeConsumingTheGrant() {
+        val prefs = FakePrefs(); val secrets = FakePrefs(); val s = Store(prefs, secrets)
+        assertEquals(SecurePairSave.Outcome.SAVED,
+            SecurePairSave.save(s.securePairStore, "10.0.0.5", 8492, "PC", "old", SecureHttp.BoundPin(pin, tok), pc))
+        secrets.commitOk = false
+        var adoptCalls = 0
+        val failed = VlcAuthRepair.tryHealWithEvidence(s,
+            adopt = { _, _, _, _ -> adoptCalls++; "adopted" },
+            ack = { _, _, _, _ -> true })
+        assertNull(failed.ownWrite)
+        assertFalse(failed.committed)
+        assertEquals("the one-shot grant was not consumed", 0, adoptCalls)
+        assertNull("the undurable mint is rolled back", s.vlcAdoptRequestId)
+        secrets.commitOk = true
+        val retry = VlcAuthRepair.tryHealWithEvidence(s,
+            adopt = { _, _, _, _ -> adoptCalls++; "adopted" },
+            ack = { _, _, _, _ -> true })
+        assertTrue(retry.committed)
+        assertEquals(1, adoptCalls)
+        assertNull(s.vlcAdoptRequestId)
+    }
+
+    @Test fun aLateHealCannotOverwriteAReplacedReplaySlot() {
+        val store = pairedStore("10.0.0.5", "prior")
+        var acknowledgements = 0
+        val newerSlot = "different-request"
+        val result = VlcAuthRepair.tryHealWithEvidence(store,
+            adopt = { _, _, _, _ -> store.vlcAdoptRequestId = newerSlot; "adopted" },
+            ack = { _, _, _, _ -> acknowledgements++; true })
+        assertFalse(result.committed)
+        assertEquals(0, acknowledgements)
+        assertEquals("prior", store.vlcPassword)
+        assertEquals(newerSlot, store.vlcAdoptRequestId)
+    }
+
 }

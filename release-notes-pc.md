@@ -1,3 +1,8 @@
+## v1.21.0 - (date stamped at publish)
+
+**Added**
+- A phone entry that can't connect now shows a Re-pair button: tap it for a fresh code, enter it in the app on that phone, and the new pairing replaces the old entry. Nothing changes until the phone pairs with the new code.
+
 ## v1.20.1 - (date stamped at publish)
 
 - The Remove confirmation explains what happens to the phone and makes Cancel the default.

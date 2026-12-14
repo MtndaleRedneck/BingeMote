@@ -161,14 +161,21 @@ fun DialogDismiss(text: String, onClick: () -> Unit) {
  * font scale), the name shortens with an ellipsis first, then the pill caps and
  * ellipsizes - Settings is always fully on screen. */
 @Composable
-fun TopBar(pill: @Composable () -> Unit, settings: @Composable () -> Unit) {
+fun TopBar(
+    source: @Composable () -> Unit = {
+        Text(
+            androidx.compose.ui.res.stringResource(R.string.app_name),
+            color = TextC, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+            maxLines = 1, overflow = TextOverflow.Ellipsis,
+        )
+    },
+    pill: @Composable () -> Unit,
+    settings: @Composable () -> Unit,
+) {
     Box(Modifier.fillMaxWidth().headerContainer().padding(horizontal = 16.dp, vertical = 12.dp)) {
         androidx.compose.ui.layout.Layout(content = {
             AppIcon(34.dp)
-            Text(
-                "BingeMote", color = TextC, fontSize = 20.sp, fontWeight = FontWeight.Bold,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+            source()
             pill()
             settings()
         }) { measurables, constraints ->
@@ -215,7 +222,7 @@ fun ScreenHeader(title: String, fontSize: androidx.compose.ui.unit.TextUnit = 20
         // Settings only: Home's row is max(44dp, the status pill) and the pill grows with font scale. A zero-width,
         // unplaced, semantics-free copy of the REAL pill gives this row the same height rule, measured not estimated.
         if (matchHomeRow) androidx.compose.ui.layout.Layout(
-            content = { StatusPill(paired = true, connected = true) },
+            content = { StatusPill(HomePcStatus.CHECKING) },
             modifier = Modifier.clearAndSetSemantics {},
         ) { ms, _ -> val p = ms[0].measure(androidx.compose.ui.unit.Constraints()); layout(0, p.height) {} }
     }

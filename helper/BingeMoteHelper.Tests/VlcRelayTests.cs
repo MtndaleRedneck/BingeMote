@@ -27,84 +27,6 @@ public class VlcRelayTests
     }
 
     [Fact]
-    public void PlaylistPassesWithoutParametersOnly()
-    {
-        var c = VlcRelay.Validate("playlist.json", "", out _);
-        Assert.NotNull(c);
-        Assert.Equal("playlist.json", c!.Page);
-        Assert.Equal("", c.Query);
-        Assert.Null(VlcRelay.Validate("playlist.json", "x=1", out var why));
-        Assert.False(string.IsNullOrEmpty(why));
-    }
-
-    // Real VLC 3.0.16 lua http capture shape: the playing item sits in the
-    // "Playlist" node's children, flagged current, next to a "Media Library" subtree.
-    private const string RealPlaylist = "{\"type\":\"node\",\"ro\":\"rw\",\"id\":\"0\",\"name\":\"\",\"children\":["
-        + "{\"type\":\"node\",\"ro\":\"ro\",\"id\":\"1\",\"name\":\"Playlist\",\"children\":["
-        + "{\"current\":\"current\",\"ro\":\"rw\",\"id\":\"3\",\"name\":\"e53571cf7f9010937ac2dfdaf2c006a7-notag\",\"uri\":\"http://127.0.0.1:8901/m/e53571cf7f9010937ac2dfdaf2c006a7\",\"duration\":30,\"type\":\"leaf\"}]},"
-        + "{\"type\":\"node\",\"ro\":\"ro\",\"id\":\"2\",\"name\":\"Media Library\",\"children\":[{\"id\":\"4\",\"name\":\"Private Home Videos\",\"uri\":\"file:///D:/library/Private%20Home%20Videos.mkv\",\"type\":\"leaf\"}]}]}";
-
-    private const string FilterKey = "vlc-test-password";
-
-    [Fact]
-    public void PlaylistFilterKeepsOnlyThePlayingItemsUri()
-    {
-        var filtered = VlcRelay.FilterCurrentUri(RealPlaylist, FilterKey);
-        Assert.Equal("{\"uri\":\"http://127.0.0.1:8901/m/e53571cf7f9010937ac2dfdaf2c006a7\"}", filtered);
-        // The rest of the library never crosses to the phone: no names, no other uris.
-        Assert.DoesNotContain("Media Library", filtered);
-        Assert.DoesNotContain("Private Home Videos", filtered);
-        Assert.DoesNotContain("D:/library", filtered);
-    }
-
-    [Fact]
-    public void PlaylistFilterHashesAnythingThatIsNotTheRelayShape()
-    {
-        // A local file path: the phone gets a stable opaque key, never the path.
-        var file = RealPlaylist.Replace("http://127.0.0.1:8901/m/e53571cf7f9010937ac2dfdaf2c006a7", "file:///D:/movies/My%20Movie.mkv");
-        var a = VlcRelay.FilterCurrentUri(file, FilterKey);
-        var b = VlcRelay.FilterCurrentUri(file, FilterKey);
-        Assert.Equal(a, b);   // stable across polls, so per-video phone state keys on it
-        Assert.StartsWith("{\"uri\":\"hmac256:", a);
-        Assert.DoesNotContain("D:/movies", a);
-        Assert.DoesNotContain("My%20Movie", a);
-        // A network stream URL carrying credentials: no scheme, user, token or host crosses.
-        var stream = RealPlaylist.Replace("http://127.0.0.1:8901/m/e53571cf7f9010937ac2dfdaf2c006a7", "https://user:secret-token-9@example.com:8443/live/stream.m3u8?session=abc123");
-        var s = VlcRelay.FilterCurrentUri(stream, FilterKey);
-        Assert.StartsWith("{\"uri\":\"hmac256:", s);
-        Assert.DoesNotContain("secret-token-9", s);
-        Assert.DoesNotContain("example.com", s);
-        Assert.DoesNotContain("abc123", s);
-        Assert.NotEqual(a, s);   // distinct items keep distinct keys
-        // A different HMAC key gives a different opaque id (key rollover re-keys, never leaks).
-        Assert.NotEqual(a, VlcRelay.FilterCurrentUri(file, "other-password"));
-        // The relay shape itself passes through untouched.
-        Assert.Equal("{\"uri\":\"http://127.0.0.1:8901/m/e53571cf7f9010937ac2dfdaf2c006a7\"}",
-            VlcRelay.FilterCurrentUri(RealPlaylist, FilterKey));
-    }
-
-    [Fact]
-    public void PlaylistFilterAnswersEmptyWhenNothingIsCurrent()
-    {
-        Assert.Equal("{}", VlcRelay.FilterCurrentUri(RealPlaylist.Replace("\"current\":\"current\",", ""), FilterKey));
-    }
-
-    [Fact]
-    public void PlaylistFilterFirstCurrentInDocumentOrderWins()
-    {
-        var two = RealPlaylist.Replace("\"name\":\"Private Home Videos\"", "\"current\":\"current\",\"name\":\"Private Home Videos\"");
-        Assert.Equal("{\"uri\":\"http://127.0.0.1:8901/m/e53571cf7f9010937ac2dfdaf2c006a7\"}", VlcRelay.FilterCurrentUri(two, FilterKey));
-    }
-
-    [Fact]
-    public void PlaylistFilterRefusesGarbageAndUnboundedNesting()
-    {
-        Assert.Null(VlcRelay.FilterCurrentUri("not json", FilterKey));
-        var deep = string.Concat(Enumerable.Repeat("{\"children\":", 500)) + "[]" + string.Concat(Enumerable.Repeat("}", 500));
-        Assert.Null(VlcRelay.FilterCurrentUri(deep, FilterKey));
-    }
-
-    [Fact]
     public void LocalFilePlayPassesAndIsRebuilt()
     {
         var uri = "file:///C:/Movies/My%20Film.mkv";
@@ -277,6 +199,84 @@ public class VlcRelayTests
         var bad = new Uri(new Uri(local), "/m/" + new string('0', 32)).ToString();
         var r = await LocalGet(bad, null);
         Assert.StartsWith("HTTP/1.1 404", r.head);
+    }
+
+    [Fact]
+    public void PlaylistPassesWithoutParametersOnly()
+    {
+        var c = VlcRelay.Validate("playlist.json", "", out _);
+        Assert.NotNull(c);
+        Assert.Equal("playlist.json", c!.Page);
+        Assert.Equal("", c.Query);
+        Assert.Null(VlcRelay.Validate("playlist.json", "x=1", out var why));
+        Assert.False(string.IsNullOrEmpty(why));
+    }
+
+    // Real VLC 3.0.16 lua http capture shape (2026-12-03): the playing item sits in the
+    // "Playlist" node's children, flagged current, next to a "Media Library" subtree.
+    private const string RealPlaylist = "{\"type\":\"node\",\"ro\":\"rw\",\"id\":\"0\",\"name\":\"\",\"children\":["
+        + "{\"type\":\"node\",\"ro\":\"ro\",\"id\":\"1\",\"name\":\"Playlist\",\"children\":["
+        + "{\"current\":\"current\",\"ro\":\"rw\",\"id\":\"3\",\"name\":\"e53571cf7f9010937ac2dfdaf2c006a7-notag\",\"uri\":\"http://127.0.0.1:8901/m/e53571cf7f9010937ac2dfdaf2c006a7\",\"duration\":30,\"type\":\"leaf\"}]},"
+        + "{\"type\":\"node\",\"ro\":\"ro\",\"id\":\"2\",\"name\":\"Media Library\",\"children\":[{\"id\":\"4\",\"name\":\"Private Home Videos\",\"uri\":\"file:///D:/library/Private%20Home%20Videos.mkv\",\"type\":\"leaf\"}]}]}";
+
+    private const string FilterKey = "vlc-test-password";
+
+    [Fact]
+    public void PlaylistFilterKeepsOnlyThePlayingItemsUri()
+    {
+        var filtered = VlcRelay.FilterCurrentUri(RealPlaylist, FilterKey);
+        Assert.Equal("{\"uri\":\"http://127.0.0.1:8901/m/e53571cf7f9010937ac2dfdaf2c006a7\"}", filtered);
+        // The rest of the library never crosses to the phone: no names, no other uris.
+        Assert.DoesNotContain("Media Library", filtered);
+        Assert.DoesNotContain("Private Home Videos", filtered);
+        Assert.DoesNotContain("D:/library", filtered);
+    }
+
+    [Fact]
+    public void PlaylistFilterAnswersEmptyWhenNothingIsCurrent()
+    {
+        Assert.Equal("{}", VlcRelay.FilterCurrentUri(RealPlaylist.Replace("\"current\":\"current\",", ""), FilterKey));
+    }
+
+    [Fact]
+    public void PlaylistFilterFirstCurrentInDocumentOrderWins()
+    {
+        var two = RealPlaylist.Replace("\"name\":\"Private Home Videos\"", "\"current\":\"current\",\"name\":\"Private Home Videos\"");
+        Assert.Equal("{\"uri\":\"http://127.0.0.1:8901/m/e53571cf7f9010937ac2dfdaf2c006a7\"}", VlcRelay.FilterCurrentUri(two, FilterKey));
+    }
+
+    [Fact]
+    public void PlaylistFilterRefusesGarbageAndUnboundedNesting()
+    {
+        Assert.Null(VlcRelay.FilterCurrentUri("not json", FilterKey));
+        var deep = string.Concat(Enumerable.Repeat("{\"children\":", 500)) + "[]" + string.Concat(Enumerable.Repeat("}", 500));
+        Assert.Null(VlcRelay.FilterCurrentUri(deep, FilterKey));
+    }
+
+    [Fact]
+    public void PlaylistFilterHashesAnythingThatIsNotTheRelayShape()
+    {
+        // A local file path: the phone gets a stable opaque key, never the path.
+        var file = RealPlaylist.Replace("http://127.0.0.1:8901/m/e53571cf7f9010937ac2dfdaf2c006a7", "file:///D:/movies/My%20Movie.mkv");
+        var a = VlcRelay.FilterCurrentUri(file, FilterKey);
+        var b = VlcRelay.FilterCurrentUri(file, FilterKey);
+        Assert.Equal(a, b);   // stable across polls, so per-video phone state keys on it
+        Assert.StartsWith("{\"uri\":\"hmac256:", a);
+        Assert.DoesNotContain("D:/movies", a);
+        Assert.DoesNotContain("My%20Movie", a);
+        // A network stream URL carrying credentials: no scheme, user, token or host crosses.
+        var stream = RealPlaylist.Replace("http://127.0.0.1:8901/m/e53571cf7f9010937ac2dfdaf2c006a7", "https://user:secret-token-9@example.com:8443/live/stream.m3u8?session=abc123");
+        var s = VlcRelay.FilterCurrentUri(stream, FilterKey);
+        Assert.StartsWith("{\"uri\":\"hmac256:", s);
+        Assert.DoesNotContain("secret-token-9", s);
+        Assert.DoesNotContain("example.com", s);
+        Assert.DoesNotContain("abc123", s);
+        Assert.NotEqual(a, s);   // distinct items keep distinct keys
+        // A different HMAC key gives a different opaque id (key rollover re-keys, never leaks).
+        Assert.NotEqual(a, VlcRelay.FilterCurrentUri(file, "other-password"));
+        // The relay shape itself passes through untouched.
+        Assert.Equal("{\"uri\":\"http://127.0.0.1:8901/m/e53571cf7f9010937ac2dfdaf2c006a7\"}",
+            VlcRelay.FilterCurrentUri(RealPlaylist, FilterKey));
     }
 }
 

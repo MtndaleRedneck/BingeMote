@@ -220,6 +220,7 @@ class HapticTickTest {
         @Volatile var configMoviesFolder: String? = null
         private val isTls = tls != null
         @Volatile var beforeStatusResponse: (() -> Unit)? = null
+        @Volatile var beforePingResponse: (() -> Unit)? = null
         @Volatile var beforeCommandResponse: (() -> Unit)? = null
         private val running = AtomicBoolean(true)
         private val server = tls?.serverSocketFactory?.createServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
@@ -280,6 +281,7 @@ class HapticTickTest {
                                     // The PC helper stays alive while VLC is down: ping answers 200
                                     // even under failStatus/failAuth, which break only VLC itself.
                                     if (line.contains("/ping")) {
+                                        beforePingResponse?.invoke()
                                         val pb = "{}"
                                         val out = sock.getOutputStream()
                                         out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${pb.toByteArray().size}\r\nConnection: close\r\n\r\n$pb".toByteArray())
