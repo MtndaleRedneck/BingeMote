@@ -556,8 +556,7 @@ internal sealed partial class HelperWindow : Form
             StartPosition = FormStartPosition.Manual;
             Location = new Point(0, 0);
             ShowInTaskbar = false;
-            Show();
-            Activate();
+            ShowFromTray(); // Paired windows open through the tray path, not plain Show().
             RefreshPhones();
             _phoneList.PerformLayout();
             Application.DoEvents();
