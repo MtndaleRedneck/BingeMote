@@ -1150,6 +1150,53 @@ public static class WinScan {
         if (!GetGUIThreadInfo(tid, ref g)) throw new Exception("GetGUIThreadInfo failed");
         return Text(g.focus);
     }
+    [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, uint command);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool IsChild(IntPtr parent, IntPtr child);
+    [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr h);
+    [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr h, ref POINT p);
+    [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT p);
+    [DllImport("user32.dll")] static extern void mouse_event(uint flags, uint dx, uint dy, uint data, UIntPtr extra);
+    [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
+    public static IntPtr VisibleWindow(uint process, IntPtr owner, string title) {
+        IntPtr found = IntPtr.Zero;
+        EnumWindows((h,l) => {
+            uint pid; GetWindowThreadProcessId(h, out pid);
+            if (pid != process || !IsWindowVisible(h) || GetWindow(h, 4) != owner || Text(h) != title) return true;
+            found = h; return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+    public static IntPtr VisibleChild(IntPtr window, string wanted) {
+        IntPtr found = IntPtr.Zero;
+        if (window != IntPtr.Zero) EnumChildWindows(window, (h,l) => {
+            if (!IsWindowVisible(h) || !IsWindowEnabled(h) || Text(h) != wanted) return true;
+            found = h; return false;
+        }, IntPtr.Zero);
+        return found;
+    }
+    public static bool Foreground(IntPtr h) => GetForegroundWindow() == h;
+    public static List<string> WindowOwners(uint process) {
+        var details = new List<string>();
+        EnumWindows((h,l) => {
+            uint pid; GetWindowThreadProcessId(h, out pid);
+            if (pid == process && IsWindowVisible(h)) details.Add("hwnd " + h + " owner " + GetWindow(h, 4));
+            return true;
+        }, IntPtr.Zero);
+        return details;
+    }
+    public static bool ClickVisible(IntPtr h) {
+        RECT r;
+        if (!GetClientRect(h, out r) || !IsWindowVisible(h) || !IsWindowEnabled(h)) return false;
+        var pt = new POINT { X = (r.Left + r.Right) / 2, Y = (r.Top + r.Bottom) / 2 };
+        if (!ClientToScreen(h, ref pt)) return false;
+        IntPtr hit = WindowFromPoint(pt);
+        if ((hit != h && !IsChild(h, hit)) || !SetCursorPos(pt.X, pt.Y)) return false;
+        mouse_event(0x0002, 0, 0, 0, UIntPtr.Zero);
+        mouse_event(0x0004, 0, 0, 0, UIntPtr.Zero);
+        return true;
+    }
     public static IntPtr FindChildByClass(string title, string fragment) {
         IntPtr found = IntPtr.Zero;
         EnumWindows((h, l) => {
@@ -1301,6 +1348,71 @@ Assert ($r.code -eq 403) "shipping upgrade: no live pair code after install-over
 Add-Type -AssemblyName System.Windows.Forms
 # The runner's network is Public, and the (fixed) Wi-Fi probe now correctly raises the Public-network popup over the window.
 # That popup is modal and would block the Remove button. Dismiss it with "Not now" exactly as a user would, and say so in the log.
+if ($requireSameRunShipping) {
+    $installed = @(Get-Process BingeMote | Where-Object { $_.Path -eq $payload })
+    Assert ($installed.Count -eq 1) 'exactly one installed helper process is running for the shipping dialog'
+    $candidateVersion = $ship.BaseName -replace '^BingeMote-PC-', ''
+    Assert (($payloadVersion -replace '\.0$', '') -eq $candidateVersion -or $payloadVersion -eq $candidateVersion) 'installed candidate version matches the exact shipping filename'
+    $installedId = $installed[0].Id
+    Write-Host "shipping dialog candidate process id: $installedId"
+    try {
+        foreach ($key in @('{ENTER}', '{ESC}')) {
+            & $payload
+            $owner = [IntPtr]::Zero
+            $remove = [IntPtr]::Zero
+            foreach ($i in 1..40) {
+                $owner = [WinScan]::VisibleWindow($installedId, [IntPtr]::Zero, 'BingeMote')
+                $popup = [WinScan]::VisibleWindow($installedId, $owner, 'BingeMote')
+                if ($owner -ne [IntPtr]::Zero -and $popup -ne [IntPtr]::Zero) {
+                    $notNow = [WinScan]::VisibleChild($popup, 'Not now')
+                    if ($notNow -ne [IntPtr]::Zero) {
+                        [WinScan]::SetForegroundWindow($popup) | Out-Null
+                        Assert ([WinScan]::Foreground($popup) -and [WinScan]::ClickVisible($notNow)) 'visible Public-network popup Not now was clicked'
+                        foreach ($wait in 1..20) {
+                            if (-not [WinScan]::IsWindowVisible($popup)) { break }
+                            Start-Sleep -Milliseconds 250
+                        }
+                        Assert (-not [WinScan]::IsWindowVisible($popup)) 'Public-network popup closed'
+                        continue
+                    }
+                }
+                $remove = [WinScan]::VisibleChild($owner, 'Remove')
+                if ($remove -ne [IntPtr]::Zero) { break }
+                Start-Sleep -Milliseconds 250
+            }
+            Assert ($remove -ne [IntPtr]::Zero) 'visible installed helper Remove button was found'
+            [WinScan]::SetForegroundWindow($owner) | Out-Null
+            Assert ([WinScan]::Foreground($owner)) 'installed helper main window is foreground before clicking Remove'
+            Assert ([WinScan]::ClickVisible($remove)) 'visible installed helper Remove button was clicked'
+            $dialog = [IntPtr]::Zero
+            $cancel = [IntPtr]::Zero
+            foreach ($i in 1..40) {
+                $dialog = [WinScan]::VisibleWindow($installedId, $owner, 'BingeMote')
+                $cancel = [WinScan]::VisibleChild($dialog, 'Cancel')
+                if ($cancel -ne [IntPtr]::Zero -and [WinScan]::FocusText($dialog) -eq 'Cancel') { break }
+                Start-Sleep -Milliseconds 250
+            }
+            Assert ($cancel -ne [IntPtr]::Zero) 'installed helper opened its owned confirmation with Cancel'
+            Assert ([WinScan]::Foreground($dialog)) 'owned shipping confirmation is foreground before sending keys'
+            $focusText = [WinScan]::FocusText($dialog)
+            Write-Host "exact shipping dialog initial focus: $focusText; key=$key"
+            Assert ($focusText -eq 'Cancel') 'exact shipping confirmation initial focus is Cancel'
+            [System.Windows.Forms.SendKeys]::SendWait($key)
+            foreach ($i in 1..40) {
+                if (-not [WinScan]::IsWindowVisible($dialog)) { break }
+                Start-Sleep -Milliseconds 250
+            }
+            Assert (-not [WinScan]::IsWindowVisible($dialog)) 'key closed the owned shipping confirmation'
+            $r = Invoke-Helper '/ping' '{}' $shipToken2
+            Assert ($r.code -eq 200) 'shipping key left the exact disposable pairing valid'
+            Write-Host "exact shipping $key returned Cancel; disposable paired phone retained"
+        }
+    } catch {
+        Write-Host "shipping confirmation diagnostic: candidate PID $installedId, owner $owner, Remove $remove, dialog $dialog, Cancel $cancel"
+        [WinScan]::WindowOwners($installedId) | ForEach-Object { Write-Host $_ }
+        throw
+    }
+} else {
 $notNow = [WinScan]::FindChild('BingeMote', 'Not now')
 if ($notNow -ne [IntPtr]::Zero) { Write-Host 'Public-network popup present on the runner (probe works); dismissing it with Not now'; [WinScan]::Click($notNow); Start-Sleep -Milliseconds 800 } else { Write-Host 'No Public-network popup present' }
 foreach ($key in @('{ENTER}', '{ESC}')) {
@@ -1323,6 +1435,8 @@ foreach ($key in @('{ENTER}', '{ESC}')) {
     $r = Invoke-Helper '/ping' '{}' $shipToken2
     Assert ($r.code -eq 200) "shipping initial Enter/Esc removed harmless CI fixture phone"
     Write-Host "exact shipping $key returned Cancel; disposable paired phone retained"
+}
+
 }
 
 Get-Process BingeMote -ErrorAction SilentlyContinue | Stop-Process -Force
