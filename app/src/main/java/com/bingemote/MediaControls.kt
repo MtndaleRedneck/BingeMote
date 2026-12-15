@@ -93,6 +93,8 @@ class MediaControlsService : Service() {
     @Volatile private var destroyed = false
     private val pollMutex = Mutex()
     private var foregroundStarted = false
+    // Main-thread lifecycle flag: a Recents-removed task has only borrowed these controls for its live stream.
+    private var keptForStreamAfterTaskRemoval = false
     private var lastRender: List<Any?>? = null
     /** The notification id THIS instance currently holds foreground on: the solo id alone,
      *  the stream's shared id while a stream serves. Never changes without an immediate
@@ -351,6 +353,12 @@ class MediaControlsService : Service() {
          *  meant for a destroyed instance can never reach it (cleared first in onDestroy). */
         @Volatile private var activeCtl: MediaControlsService? = null
 
+        /** MainActivity.onStart is the only production caller. Actionless service syncs,
+         * pending handoffs, and notification actions cannot mark a task as reopened. */
+        internal fun activityTaskOpened() {
+            activeCtl?.clearTaskRemovalRetention()
+        }
+
         /** The stream just started serving: if this card runs on its solo id, it migrates onto
          *  the stream's shared id so exactly one card shows. No-op when no controls run. */
         internal fun peerStreamStarted() {
@@ -362,7 +370,7 @@ class MediaControlsService : Service() {
          *  and the leftover shared card is cancelled. No-op when no controls run. */
         internal fun peerStreamStopped() {
             val ctl = activeCtl ?: return
-            ctl.migrateToSoloId()
+            ctl.onStreamStopped()
         }
 
         /** True while this service runs foreground (on its solo id, or on the stream's shared
@@ -424,7 +432,8 @@ class MediaControlsService : Service() {
             // give-up rule stands unchanged.
             if (System.currentTimeMillis() - Store(this).lastStreamPlayAt < HANDBOFF_QUIET_MS) return
             // While the phone is serving a movie to the PC, VLC's slow answers are not a dead PC.
-            if (MediaControlsPlayback.suppressStrikesWhileServing && MediaControlsStream.active) return
+            if (MediaControlsStream.active &&
+                (MediaControlsPlayback.suppressStrikesWhileServing || keptForStreamAfterTaskRemoval)) return
             failures++
             if (failures >= 5) stopSelf()
         }
@@ -658,10 +667,23 @@ class MediaControlsService : Service() {
         getSystemService(NotificationManager::class.java).cancel(MediaControlsStream.notificationId)
     }
 
-    override fun onTaskRemoved(rootIntent: Intent?) {
-        // A Recents swipe removes stale remote buttons without stopping the media-serving service.
-        // A live stream still needs Android's separate foreground-service notification.
-        stopSelf()
+    @Synchronized private fun clearTaskRemovalRetention() {
+        if (!destroyed) keptForStreamAfterTaskRemoval = false
+    }
+
+    @Synchronized private fun onStreamStopped() {
+        if (destroyed) return
+        if (keptForStreamAfterTaskRemoval) stopSelf() else migrateToSoloId()
+    }
+
+    @Synchronized override fun onTaskRemoved(rootIntent: Intent?) {
+        val store = Store(this)
+        keptForStreamAfterTaskRemoval = MediaControlsStream.active && foregroundStarted &&
+            fgId == MediaControlsStream.notificationId && store.lockScreenControls &&
+            MediaControls.allowed(this) && MediaControlsPlayback.configured(store)
+        // Never start a new service from Recents. Keep the already-running shared card and
+        // let the existing poll and item guards continue to decide which actions are allowed.
+        if (keptForStreamAfterTaskRemoval) refreshNow() else stopSelf()
         super.onTaskRemoved(rootIntent)
     }
 

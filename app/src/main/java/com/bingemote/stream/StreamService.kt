@@ -89,7 +89,7 @@ class StreamService : Service() {
         )
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL)
             .setContentTitle("BingeMote")
-            .setContentText("Serving a movie to your PC") // honest only while a handoff is in flight or a fetch is live; a failed handoff stops the service (MoviesScreen)
+            .setContentText("Playback remote") // No remote actions until the controls service verifies a current item.
             .setSmallIcon(com.bingemote.R.drawable.ic_stat_bingemote) // the branded status glyph, same as MediaControls
             .addAction(0, "Stop", stopIntent)
             .setOngoing(true)
