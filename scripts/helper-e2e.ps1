@@ -11,12 +11,12 @@ if (-not (Test-Path $exe)) { throw "helper exe missing at $exe" }
 # not certificate trust (the Android side pins the key; that is what the app tests prove).
 $script:Scheme = 'http'
 $script:Port = 8488   # the 1.9.x baseline (plain http); switched to 8490 once the candidate under test is installed
-function Invoke-Helper($path, $body, $token) {
+function Invoke-Helper($path, $body, $token, [int]$timeoutSec = 10) {
     $headers = @{}
     if ($token) { $headers['X-BingeMote-Token'] = $token }
     $tls = @{}
     if ($script:Scheme -eq 'https') { $tls['SkipCertificateCheck'] = $true }
-    $r = Invoke-WebRequest -Uri "${script:Scheme}://127.0.0.1:${script:Port}$path" -Method Post -Body $body -Headers $headers -UseBasicParsing -TimeoutSec 10 -SkipHttpErrorCheck @tls
+    $r = Invoke-WebRequest -Uri "${script:Scheme}://127.0.0.1:${script:Port}$path" -Method Post -Body $body -Headers $headers -UseBasicParsing -TimeoutSec $timeoutSec -SkipHttpErrorCheck @tls
     return @{ code = [int]$r.StatusCode; body = $r.Content }
 }
 # --- Firewall object readback (effective objects, not netsh text) ---------------------------
@@ -975,14 +975,42 @@ try {
     Assert ($r.code -eq 404) "list outside the folder is refused (got $($r.code))"
     $r = Invoke-Helper '/movies/play' '{"path":"../Windows/win.ini"}' $token
     Assert ($r.code -eq 400) "play outside the folder is refused (got $($r.code))"
-    $r = Invoke-Helper '/movies/play' '{"path":"clip.mkv"}' $token
+    # The play route only answers 200 after VLC itself reports the item playing (verified
+    # playback, never a bare dispatch), so the launch test needs a REAL playable file; the
+    # 5-byte 'fake' clip.mkv stays for the list/jail cases, which never need playback.
+    & ffmpeg -hide_banner -loglevel error -f lavfi -i testsrc=duration=30:size=320x240:rate=5 -c:v mpeg4 -y (Join-Path $movies 'real.mkv')
+    if ($LASTEXITCODE -ne 0) { throw "ffmpeg could not make the real clip" }
+    # Cold-start proof: no VLC process AND no listener on VLC's web port immediately before the
+    # POST, so a 200 can only come from a launch this request caused.
+    Assert (-not (Get-Process vlc -ErrorAction SilentlyContinue)) "first play starts cold: no VLC process"
+    $vlcListening = $false
+    try { $probe = New-Object Net.Sockets.TcpClient; $probe.Connect('127.0.0.1', 8080); $vlcListening = $true; $probe.Close() } catch { }
+    Assert (-not $vlcListening) "first play starts cold: nothing answers on VLC's web port"
+    # 20 s request budget: room for a cold launch inside the helper's bounded lane plus the
+    # launch/write exclusion a background password rotation can hold; the answer stays the helper's verdict.
+    $r = Invoke-Helper '/movies/play' '{"path":"real.mkv"}' $token 20
     Assert ($r.code -eq 200) "play starts VLC: $($r.body)"
+    Assert ($r.body -match '"ok"\s*:\s*true' -and $r.body -notmatch '"ask"') "the first play's 200 is a playback answer, not a resume prompt"
     $vlcUp = $false
     foreach ($i in 1..20) {
         if (Get-Process vlc -ErrorAction SilentlyContinue) { $vlcUp = $true; break }
         Start-Sleep -Milliseconds 500
     }
     Assert $vlcUp "VLC is running after play"
+    # The playing item is exactly the clip this test made: VLC's own web interface says so.
+    # The password comes from vlcrc - what the RUNNING VLC actually read at launch.
+    $vlcrcPlay = Join-Path $env:APPDATA 'vlc\vlcrc'
+    $vlcPwPlay = (Select-String -Path $vlcrcPlay -Pattern '^http-password=(.+)$').Matches[0].Groups[1].Value.Trim()
+    $vlcAuthPlay = [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes(':' + $vlcPwPlay))
+    $nowPlaying = $false
+    foreach ($i in 1..30) {
+        try {
+            $st = Invoke-RestMethod -Uri 'http://127.0.0.1:8080/requests/status.json' -Headers @{ Authorization = "Basic $vlcAuthPlay" }
+            if ($st.state -eq 'playing' -and $st.information.category.meta.filename -like '*real.mkv') { $nowPlaying = $true; break }
+        } catch { }
+        Start-Sleep -Seconds 1
+    }
+    Assert $nowPlaying "VLC is playing the test clip (real.mkv) after the cold-start play"
     Get-Process vlc -ErrorAction SilentlyContinue | Stop-Process -Force
 
     # UDP discovery answers the app's broadcast.
