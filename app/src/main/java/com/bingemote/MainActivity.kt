@@ -202,6 +202,7 @@ class MainActivity : ComponentActivity() {
         MediaControls.permissionRequest = { notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
         super.onStart()
         if (::remote.isInitialized && store.setupDone) remote.start()
+        MediaControlsService.activityTaskOpened()
         MediaControls.sync(this, store)
     }
 

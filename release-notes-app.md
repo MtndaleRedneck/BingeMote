@@ -1,3 +1,7 @@
+## v1.28.1 - (date stamped at publish)
+
+- Playback controls stay available after you swipe the app away while a movie from your phone keeps playing on your PC. The serving-only message no longer replaces them.
+
 ## v1.28.0 - (date stamped at publish)
 
 Playback controls now stay with the app that started the movie, and BingeMote gets its new icon.
