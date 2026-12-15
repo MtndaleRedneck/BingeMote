@@ -76,6 +76,15 @@ fun SettingsScreen(
     var haptics by remember { mutableStateOf(store.haptics) }
     var lockControls by remember { mutableStateOf(store.lockScreenControls) }
     var permissionPopup by remember { mutableStateOf(false) }
+    var notificationPermission by remember { mutableStateOf(MediaControls.allowed(context)) }
+    val permissionLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(permissionLifecycle, context) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) notificationPermission = MediaControls.allowed(context)
+        }
+        permissionLifecycle.addObserver(observer)
+        onDispose { permissionLifecycle.removeObserver(observer) }
+    }
     var showVolumeOnPc by remember { mutableStateOf(store.showVolumeOnPc) }
     var pickingMovies by remember { mutableStateOf(false) }
     var keepAwake by remember { mutableStateOf(store.keepAwake) }
@@ -211,6 +220,8 @@ fun SettingsScreen(
         Spacer(Modifier.height(14.dp))
 
         LookAndFeelSection(haptics, lockControls, showVolumeOnPc,
+            notificationPermission = notificationPermission,
+            onRequestNotificationPermission = { permissionPopup = true },
             onHaptics = { haptics = it; store.haptics = it },
             onLockControls = {
                 lockControls = it; store.lockScreenControls = it

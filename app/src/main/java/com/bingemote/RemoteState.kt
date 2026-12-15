@@ -36,6 +36,12 @@ class RemoteState(
 ) {
     var status by mutableStateOf<VlcStatus?>(null)
         private set
+    /** True while VLC's current item is proven to be another app's phone stream
+     *  (VlcStatus.suppressPlayback). Transport commands are dropped while set (volume rides the
+     *  PC mixer and stays); any non-foreign status answer clears it. Never set from a guess:
+     *  only the helper's explicit "own":false puts it here. */
+    @Volatile internal var foreignPlayback = false
+        private set
     // The pairing generation that PRODUCED the displayed status (its subtitle track
     // list): a displayed track choice belongs to the listing's pairing, not the tap's.
     // -1L = screenshot-rig demo seed sentinel; null = no provenance (fail closed on use).
@@ -312,9 +318,13 @@ class RemoteState(
             // embedded tag seconds into playback, and treating that flip as a new video
             // wiped the subtitle pick and folder mid-startup. The title shown is the
             // remembered hand-off name for phone serves (Vlc.displayTitle).
-            status = s.copy(title = Vlc.displayTitle(s, store.lastStreamPlayName))
+            // Another app's helper provably serves the current item: this app shows no active
+            // playback for it and claims no title. VLC itself is never stopped from here - the
+            // owning app (or the PC) decides when its movie ends.
+            foreignPlayback = s.suppressPlayback
+            status = if (s.suppressPlayback) null else s.copy(title = Vlc.displayTitle(s))
             statusGen = gen0
-            lastConnectedAt = android.os.SystemClock.elapsedRealtime()
+            lastConnectedAt = if (s.suppressPlayback) 0L else android.os.SystemClock.elapsedRealtime()
             // A new video clears the remembered subtitle pick; the sheet then shows the
             // file's own selected track instead of a checkmark from the previous video.
             val mediaKey = Vlc.mediaKey(s)
@@ -477,6 +487,10 @@ class RemoteState(
     }
 
     private fun fire(kind: String, block: (PairingSequence) -> Unit) {
+        // Another app owns what VLC is playing right now: transport taps must not reach it.
+        // Volume is the PC's mixer as much as the movie's (deliberately broad) and stays. A
+        // deliberate new play is not a fire() command, so takeover stays possible.
+        if (foreignPlayback && kind != "volume") { Diag.cmdsForeignDropped.incrementAndGet(); return }
         // First press while the PC's screen is dark only wakes it - the tap itself does
         // nothing. VLC-direct commands are gated here; helper-routed
         // ones are also swallowed PC-side, so one tap never half-lands. When the screen
@@ -486,6 +500,7 @@ class RemoteState(
         // tap instead of redirecting it onto the new pairing. A null sequence (poisoned
         // store, no host) maps to the same honest unreachable a dead VLC produces.
         val gated: () -> Unit = gated@ {
+            if (foreignPlayback && kind != "volume") return@gated
             val seq = store.pairingSequence() ?: throw Vlc.Unreachable("Could not reach VLC.")
             val s = seq.snapshot
             if (HelperClient.screenIsDark(s.host, s.helperPort, s.helperToken)) {
@@ -496,6 +511,15 @@ class RemoteState(
             }
         }
         cmds.trySend(Cmd(kind, System.currentTimeMillis(), block = gated))
+    }
+
+    private fun queueVlcItem(kind: String, tap: VlcStatus?, command: String, pauseIntent: String? = null) {
+        if (tap?.tapStamp == null || tap.suppressPlayback) return
+        val record = (store.helperPairing() as? PairedCredential.State.Secure)?.credential ?: return
+        val generation = store.pairingGeneration
+        fire(kind) { _ ->
+            if (store.pairingGeneration == generation) Vlc.sendItemCommand(record, tap, command, pauseIntent)
+        }
     }
 
     fun togglePause() {
@@ -512,13 +536,13 @@ class RemoteState(
                 else -> s
             }
         }
-        fire("playpause") { seq -> val s = seq.snapshot; Vlc.togglePause(s.host, s.vlcPort, s.vlcPassword) }
+        queueVlcItem("playpause", s, "command=pl_pause", if (s?.playing == true) "pause" else "resume")
     }
-    fun toggleFullscreen() = fire("fullscreen") { seq -> val s = seq.snapshot; Vlc.toggleFullscreen(s.host, s.vlcPort, s.vlcPassword) }
-    fun skip(seconds: Int) = fire("skip") { seq -> val s = seq.snapshot; Vlc.skip(s.host, s.vlcPort, s.vlcPassword, seconds) }
+    fun toggleFullscreen() = queueVlcItem("fullscreen", status, "command=fullscreen")
+    fun skip(seconds: Int) = queueVlcItem("skip", status, Vlc.relativeSeekCommand(seconds))
     fun seekTo(seconds: Long) {
         if (BuildConfig.DEBUG) Log.i("BMSeek", "seekTo seconds=$seconds")
-        fire("seek") { seq -> val s = seq.snapshot; Vlc.seekTo(s.host, s.vlcPort, s.vlcPassword, seconds) }
+        queueVlcItem("seek", status, "command=seek&val=${seconds.coerceAtLeast(0)}")
     }
 
     fun volumeStep(up: Boolean) {
@@ -546,6 +570,7 @@ class RemoteState(
             }
             return
         }
+        val mixer = store.folderPickerRecord() ?: return
         val s = status
         if (muted) {
             // Restore-then-step: unmute to where we were, then one step from there.
@@ -553,14 +578,14 @@ class RemoteState(
             muted = false
             val next = (base + if (up) Vlc.VOLUME_STEP else -Vlc.VOLUME_STEP).coerceIn(0, Vlc.VOLUME_100)
             status?.let { status = it.copy(volumeRaw = next) }
-            fire("volume") { seq -> val s = seq.snapshot; if (!seq.isCurrent()) { Diag.cmdsPairingDropped.incrementAndGet(); return@fire }; Vlc.setVolume(s.host, s.vlcPort, s.vlcPassword, next) }
+            fire("volume") { if (store.pairingGeneration == mixer.second) Vlc.setVolumeHeld(mixer.first, next) }
         } else {
             val cur = s?.volumeRaw ?: return
             val next = (cur + if (up) Vlc.VOLUME_STEP else -Vlc.VOLUME_STEP).coerceIn(0, Vlc.VOLUME_100)
             // Echo the tap on the row right away - with the PC unreachable the poll can't
             // do it, and a tap that changes nothing feels dead. The next good poll overwrites.
             status = s.copy(volumeRaw = next)
-            fire("volume") { seq -> val s = seq.snapshot; if (!seq.isCurrent()) { Diag.cmdsPairingDropped.incrementAndGet(); return@fire }; Vlc.setVolume(s.host, s.vlcPort, s.vlcPassword, next) }
+            fire("volume") { if (store.pairingGeneration == mixer.second) Vlc.setVolumeHeld(mixer.first, next) }
         }
     }
 
@@ -573,14 +598,15 @@ class RemoteState(
             fire("volume") { seq -> val s = seq.snapshot; if (!seq.isCurrent()) { Diag.cmdsPairingDropped.incrementAndGet(); return@fire }; HelperClient.volumeMute(s.host, s.helperPort, s.helperToken, next) }
             return
         }
+        val mixer = store.folderPickerRecord() ?: return
         if (muted) {
             muted = false
             val back = preMuteRaw.coerceIn(1, Vlc.VOLUME_100)
-            fire("volume") { seq -> val s = seq.snapshot; if (!seq.isCurrent()) { Diag.cmdsPairingDropped.incrementAndGet(); return@fire }; Vlc.setVolume(s.host, s.vlcPort, s.vlcPassword, back) }
+            fire("volume") { if (store.pairingGeneration == mixer.second) Vlc.setVolumeHeld(mixer.first, back) }
         } else {
             preMuteRaw = (status?.volumeRaw ?: Vlc.VOLUME_100 / 2).coerceIn(1, Vlc.VOLUME_100 * 2)
             muted = true
-            fire("volume") { seq -> val s = seq.snapshot; if (!seq.isCurrent()) { Diag.cmdsPairingDropped.incrementAndGet(); return@fire }; Vlc.setVolume(s.host, s.vlcPort, s.vlcPassword, 0) }
+            fire("volume") { if (store.pairingGeneration == mixer.second) Vlc.setVolumeHeld(mixer.first, 0) }
         }
     }
 
@@ -706,7 +732,10 @@ class RemoteState(
         }
     }
     fun loadSubtitleFile(file: HelperClient.SubtitleFile) {
+        if (foreignPlayback) return   // another app owns the playing item: not ours to subtitle
         reconcileSubtitleWarnings()
+        val tappedItem = status?.takeUnless { it.suppressPlayback } ?: return
+        val tapStamp = tappedItem.tapStamp ?: return
         val folder = subtitleFolder ?: return
         // The file names an entry in the DISPLAYED listing, so the binding generation is
         // the listing's ORIGIN, never a fresh tap capture: an off-Main writer landing
@@ -739,7 +768,7 @@ class RemoteState(
                 val warningKey = subtitleWarningKeyFor(token)
                 journalId = beginSubtitleMutation(folder.mediaId,warningKey,true)
                 if (!isCurrent()) throw HelperClient.SubtitleRejected("pairing or source changed")
-                val loaded = HelperClient.loadSubtitle(host, port, token, folder.mediaId, file.id, record)
+                val loaded = HelperClient.loadSubtitle(host, port, token, folder.mediaId, file.id, record, tapStamp)
                 finishSubtitleMutation(journalId,false)
                 val refreshed = if (loaded && isCurrent()) try { HelperClient.subtitleFiles(host, port, token, record) } catch (_: Exception) { null } else null
                 scope.launch {
@@ -758,10 +787,15 @@ class RemoteState(
                         subtitleMutationLoading = false
                     }
                 }
-            } catch (_: HelperClient.SubtitleRejected) {
+            } catch (rejection: HelperClient.SubtitleRejected) {
                 finishSubtitleMutation(journalId,false)
                 scope.launch { if (isCurrent() && request == subtitleRequest) {
-                    subtitleMutationError = "That subtitle selection changed. Refresh the list and try again."
+                    subtitleMutationError = when {
+                        rejection.partial -> "VLC added the subtitle, but the track was not selected. Refresh the list before trying again."
+                        rejection.status == 422 -> "VLC rejected its password. Refresh the connection before trying again."
+                        rejection.status == 503 -> "VLC is temporarily unavailable. No subtitle change was sent."
+                        else -> "That subtitle selection changed. Refresh the list and try again."
+                    }
                     subtitleMutationLoading = false
                 } }
             } catch (_: Exception) {
@@ -782,6 +816,9 @@ class RemoteState(
     }
 
     fun pickSubtitle(trackId: Int) {
+        if (foreignPlayback) return   // another app owns the playing item: not ours to subtitle
+        val tappedItem = status?.takeUnless { it.suppressPlayback } ?: return
+        val tapStamp = tappedItem.tapStamp ?: return
         reconcileSubtitleWarnings()
         subtitleRequest++
         subtitleMutationLoading = false
@@ -814,7 +851,8 @@ class RemoteState(
                 val warningKey = subtitleWarningKeyFor(token)
                 val currentMedia = try { HelperClient.subtitleMedia(host, port, token, record) } catch (_: HelperClient.MissingRoute) { null }
                 if (trackId != -1 && mediaId != null && currentMedia != null && mediaId != currentMedia) throw HelperClient.SubtitleRejected("movie changed")
-                dispatchedMedia = currentMedia ?: mediaId
+                if (currentMedia.isNullOrBlank()) throw HelperClient.SubtitleRejected("update the PC helper and refresh the movie")
+                dispatchedMedia = currentMedia
                 try { journalId = beginSubtitleMutation(dispatchedMedia,warningKey) }
                 catch (_: HelperClient.SubtitleRejected) {
                     // Existing track controls remain usable when history storage is
@@ -827,15 +865,8 @@ class RemoteState(
                 }
                 if (!isCurrent()) throw HelperClient.SubtitleRejected("pairing or source changed")
                 dispatched = true
-                if (currentMedia == null || !HelperClient.selectSubtitle(host, port, token, trackId, currentMedia, record)) {
-                    if (!isCurrent()) throw HelperClient.SubtitleRejected("pairing or source changed")
-                    if (HelperClient.screenIsDark(host, port, token, record)) {
-                        if (isCurrent()) HelperClient.wakeDisplay(host, port, token, record)
-                        throw HelperClient.SubtitleRejected("wake only")
-                    }
-                    if (!isCurrent()) throw HelperClient.SubtitleRejected("pairing or source changed")
-                    Vlc.setSubtitleTrackHeld(record, trackId)
-                }
+                if (!HelperClient.selectSubtitle(host, port, token, trackId, currentMedia, record, tapStamp))
+                    throw HelperClient.SubtitleRejected("update the PC helper and try again")
                 finishSubtitleMutation(journalId,false)
                 scope.launch {
                     if (isCurrent() && request == subtitleRequest) {
@@ -847,10 +878,15 @@ class RemoteState(
                         subtitleMutationLoading=false
                     }
                 }
-            } catch (_: HelperClient.SubtitleRejected) {
+            } catch (rejection: HelperClient.SubtitleRejected) {
                 finishSubtitleMutation(journalId,false)
                 scope.launch { if (isCurrent() && request == subtitleRequest) {
-                    subtitleMutationError = "The movie or subtitle selection changed. Try again."
+                    subtitleMutationError = when {
+                        rejection.partial -> "VLC added the subtitle, but the track was not selected. Refresh the list before trying again."
+                        rejection.status == 422 -> "VLC rejected its password. Refresh the connection before trying again."
+                        rejection.status == 503 -> "VLC is temporarily unavailable. No subtitle change was sent."
+                        else -> "The movie or subtitle selection changed. Try again."
+                    }
                     subtitleMutationLoading = false
                 } }
             } catch (_: Exception) {

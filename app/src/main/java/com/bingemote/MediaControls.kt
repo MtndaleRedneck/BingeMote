@@ -84,7 +84,8 @@ class MediaControlsService : Service() {
     private var pollJob: Job? = null
     @Volatile private var lastConnectedAt = 0L
     private fun playbackConnected(): Boolean = lastConnectedAt != 0L &&
-        android.os.SystemClock.elapsedRealtime() - lastConnectedAt <= 5000
+        android.os.SystemClock.elapsedRealtime() - lastConnectedAt <= 5000 &&
+        lastStatus?.suppressPlayback != true
     private var failures = 0
     private val commandEpoch = java.util.concurrent.atomic.AtomicLong()
     private val pollVersion = java.util.concurrent.atomic.AtomicLong()
@@ -114,6 +115,7 @@ class MediaControlsService : Service() {
      * (RemoteState.volumeStep): when the helper answers, drive WINDOWS volume (and
      * unmute only if it was muted); otherwise drive VLC volume, capped at 100%. */
     @Volatile private var lastStatus: VlcStatus? = null
+    private var idleAfterRelay = false
     private fun volumeBy(store: Store, delta: Int) {
         scope.launch {
             try {
@@ -122,10 +124,59 @@ class MediaControlsService : Service() {
         }
     }
 
-    private fun jump(store: Store, deltaSec: Int) {
+    private data class RenderedCard(
+        val generation: Long,
+        val status: VlcStatus,
+        val playing: Boolean,
+        val skipSec: Int,
+        val record: PairedCredential?,
+    )
+    private val renderedCard = RenderedCardActions<RenderedCard>()
+    private val mixerCard = RenderedCardActions<Pair<PairedCredential, Long>>()
+    private var observedAt = 0L
+
+    private fun mixerStillCurrent(entry: Pair<PairedCredential, Long>): Boolean = synchronized(this) {
+        val store = Store(this)
+        !destroyed && store.pairingGeneration == entry.second &&
+            android.os.SystemClock.elapsedRealtime() - observedAt <= 5000 &&
+            lastStatus?.suppressPlayback == true
+    }
+
+    private fun mixerStep(entry: Pair<PairedCredential, Long>, delta: Int) {
         scope.launch {
             try {
-                MediaControlsPlayback.skip(store, deltaSec)
+                if (!mixerStillCurrent(entry)) return@launch
+                val pairing = entry.first
+                val volume = HelperClient.volumeGet(pairing.host, pairing.port, pairing.token, pairing)
+                if (!mixerStillCurrent(entry)) return@launch
+                HelperClient.volumeSet(pairing.host, pairing.port, pairing.token, (volume.volume + delta).coerceIn(0, 100), pairing)
+                if (volume.mute && mixerStillCurrent(entry))
+                    HelperClient.volumeMute(pairing.host, pairing.port, pairing.token, false, pairing)
+            } catch (e: Exception) { if (e is CancellationException) throw e }
+        }
+    }
+    @Volatile private var observedGeneration = -1L
+
+    private fun isCurrentCard(card: RenderedCard): Boolean = synchronized(this) {
+        val store = Store(this)
+        if (destroyed || !playbackConnected() || store.pairingGeneration != card.generation) return false
+        card.status.tapStamp != null && lastStatus?.tapStamp == card.status.tapStamp
+    }
+
+    private fun captureCardAction(card: RenderedCard, deltaSec: Int?): (() -> Unit)? {
+        val record = card.record ?: return null
+        val command = if (deltaSec == null) "command=pl_pause" else Vlc.relativeSeekCommand(deltaSec)
+        return action@ {
+            if (!isCurrentCard(card)) return@action
+            Vlc.sendItemCommand(record, card.status, command, if (deltaSec != null) null else if (card.playing) "pause" else "resume")
+        }
+    }
+
+    private fun jump(card: RenderedCard, deltaSec: Int) {
+        val action = captureCardAction(card, deltaSec) ?: return
+        scope.launch {
+            try {
+                action()
                 refreshNow()
             } catch (e: Exception) { if (e is CancellationException) throw e }
         }
@@ -141,7 +192,9 @@ class MediaControlsService : Service() {
         // again even if the text is unchanged, so a swiped-away or lost bar comes back.
         if (MediaControlsPlayback.repostOnSync && intent?.action == null && foregroundStarted) {
             lastRender = null
-            postMediaNotification(lastPlaying, 0, 0, lastStatus?.let { Vlc.displayTitle(it, Store(this).lastStreamPlayName) })
+            val current = lastStatus?.takeIf { playbackConnected() }
+            if (current == null) lastConnectedAt = 0L
+            postMediaNotification(current != null && lastPlaying, 0, 0, current?.let { Vlc.displayTitle(it) })
         }
         // Enter foreground immediately, before the first network poll.
         if (!foregroundStarted) {
@@ -161,28 +214,45 @@ class MediaControlsService : Service() {
         val recognized = intent?.action in setOf(ACTION_MEDIA_REWIND, ACTION_MEDIA_FAST_FORWARD,
             ACTION_MEDIA_PLAY_PAUSE, ACTION_MEDIA_VOL_DOWN, ACTION_MEDIA_VOL_UP)
         if (recognized) tick()
+        // A suppressed item has no transport or VLC-volume fallback. Its optional mixer-only
+        // action is resolved from the rendered token, and drives the independent Windows endpoint.
+        if (intent?.action == ACTION_MEDIA_VOL_DOWN || intent?.action == ACTION_MEDIA_VOL_UP) {
+            val token = intent.data?.schemeSpecificPart
+            if (token != null) {
+                val entry = mixerCard.resolve(token)
+                if (entry != null && mixerStillCurrent(entry)) mixerStep(entry, if (intent.action == ACTION_MEDIA_VOL_UP) 5 else -5)
+                return START_STICKY
+            }
+        }
         // Disconnected Play still cannot send a command or change playback state.
-        if (intent?.action == ACTION_MEDIA_PLAY_PAUSE && !playbackConnected()) return START_STICKY
+        if (recognized && (!playbackConnected() || lastStatus?.suppressPlayback == true)) return START_STICKY
+        val card = when (intent?.action) {
+            ACTION_MEDIA_REWIND, ACTION_MEDIA_FAST_FORWARD, ACTION_MEDIA_PLAY_PAUSE ->
+                renderedCard.resolve(intent.data?.schemeSpecificPart)?.takeIf(::isCurrentCard) ?: return START_STICKY
+            else -> null
+        }
         if (recognized) { commandEpoch.incrementAndGet(); pollVersion.incrementAndGet() }
         when (intent?.action) {
             // Both skips use the primary interval, matching the in-app controls.
             // One Store per tap (was two constructions per expression); lifetime and
             // initialization are unchanged - built here on Main per command, as before.
-            ACTION_MEDIA_REWIND -> { val st = Store(this); jump(st, -st.skipMainSec); return START_STICKY }
-            ACTION_MEDIA_FAST_FORWARD -> { val st = Store(this); jump(st, st.skipMainSec); return START_STICKY }
+            ACTION_MEDIA_REWIND -> { jump(checkNotNull(card), -card.skipSec); return START_STICKY }
+            ACTION_MEDIA_FAST_FORWARD -> { jump(checkNotNull(card), card.skipSec); return START_STICKY }
             ACTION_MEDIA_PLAY_PAUSE -> {
                 //  the glyph used to wait for VLC's answer (1-2 s on a
                 // busy player). Flip on receipt for instant feedback. If the command
                 // never lands, revert - but only when no newer bar action superseded
                 // this press (a late failure must not stomp a later flip). The 2 s
                 // poll reconciles any remaining divergence with the PC's real state.
+                val captured = checkNotNull(card)
+                val prev = captured.playing
+                val delivery = captureCardAction(captured, null) ?: return START_STICKY
                 pendingPlayback++
-                val prev = lastPlaying
                 val epochAtPress = commandEpoch.get()
                 lastPlaying = !prev
                 try {
                     if (BuildConfig.DEBUG && throwPlaybackPost) throw IllegalStateException("Forced notification post failure")
-                    postMediaNotification(lastPlaying, 0, 0, lastStatus?.let { Vlc.displayTitle(it, Store(this@MediaControlsService).lastStreamPlayName) })
+                    postMediaNotification(lastPlaying, 0, 0, lastStatus?.takeIf { playbackConnected() }?.let { Vlc.displayTitle(it) })
                 } catch (t: Throwable) {
                     pendingPlayback--
                     pollVersion.incrementAndGet()
@@ -197,16 +267,15 @@ class MediaControlsService : Service() {
                 val deliveryObserver = if (BuildConfig.DEBUG) beforePlaybackDelivery else null
                 val playbackJob = try { scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                     try {
-                        val store = Store(this@MediaControlsService)
                         deliveryObserver?.invoke()
-                        MediaControlsPlayback.togglePause(store)
+                        delivery()
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
                         synchronized(this@MediaControlsService) {
                             if (!destroyed && epochAtPress == commandEpoch.get()) {
                                 lastConnectedAt = 0L
                                 lastPlaying = prev
-                                postMediaNotification(prev, 0, 0, lastStatus?.let { Vlc.displayTitle(it, Store(this@MediaControlsService).lastStreamPlayName) })
+                                postMediaNotification(prev, 0, 0, lastStatus?.takeIf { playbackConnected() }?.let { Vlc.displayTitle(it) })
                             }
                         }
                     }
@@ -275,6 +344,7 @@ class MediaControlsService : Service() {
         }
 
         /** Test seam: instrumented tests watch every real bar post (true = play glyph). */
+        internal var observeRenderedPlay: ((android.app.PendingIntent?) -> Unit)? = null
         internal var postProbe: ((Boolean) -> Unit)? = null
 
         /** The live instance, if any: stream-side peer calls resolve through this so a callback
@@ -344,6 +414,11 @@ class MediaControlsService : Service() {
         synchronized(this@MediaControlsService) {
             if (destroyed || epoch != pollVersion.get() || pendingPlayback > 0) return
             lastConnectedAt = 0L
+            if (lastStatus != null || lastPlaying) {
+                lastStatus = null
+                lastPlaying = false
+                postMediaNotification(false, 0, 0, null)
+            }
             // The stretch right after a phone-served hand-off: VLC is busy opening the stream
             // and slow or silent answers are expected, so they cost no strikes. Outside it the
             // give-up rule stands unchanged.
@@ -375,6 +450,7 @@ class MediaControlsService : Service() {
             val failureObserver = if (BuildConfig.DEBUG) beforePollFailure else null
             val commitObserver = if (BuildConfig.DEBUG) beforePollCommit else null
             val committedObserver = if (BuildConfig.DEBUG) pollCommitted else null
+            val queryGeneration = store.pairingGeneration
             val playback = MediaControlsPlayback.statusQuery(store)
             val st = try {
                 if (playback.retry) twiceIO(playback.status) else playback.status()
@@ -393,14 +469,29 @@ class MediaControlsService : Service() {
             // onStartCommand takes the same monitor before its epoch bump/flip.
             synchronized(this@MediaControlsService) {
                 if (destroyed || epoch != pollVersion.get() || pendingPlayback > 0) return
+                if (store.pairingGeneration != queryGeneration) return
+                observedGeneration = queryGeneration
                 failures = 0
                 lastConnectedAt = android.os.SystemClock.elapsedRealtime()
+                observedAt = lastConnectedAt
+                if (st.state.equals("stopped", true)) {
+                    idleAfterRelay = idleAfterRelay || lastStatus?.relayOwned != null
+                } else {
+                    idleAfterRelay = false
+                }
+                if (st.suppressPlayback || idleAfterRelay) {
+                    lastConnectedAt = 0L
+                    lastStatus = st
+                    lastPlaying = false
+                    postMediaNotification(false, 0, 0, null)
+                    return
+                }
                 val playing = st.playing
                 lastStatus = st
                 lastPlaying = playing
                 // Phone-served playbacks show the remembered hand-off name, not VLC's
                 // relay id or the file's embedded tag.
-                postMediaNotification(playing, st.timeSec, st.lengthSec, Vlc.displayTitle(st, Store(this@MediaControlsService).lastStreamPlayName))
+                postMediaNotification(playing, st.timeSec, st.lengthSec, Vlc.displayTitle(st))
                 committedObserver?.invoke()
             }
         } catch (t: Throwable) {
@@ -416,7 +507,19 @@ class MediaControlsService : Service() {
     @Synchronized private fun postMediaNotification(playing: Boolean, timeSec: Long, lengthSec: Long, title: String?) {
         if (destroyed) return
         val config = resources.configuration
-        val key = listOf(playing, title, Store(this).skipMainSec, config.uiMode, resources.displayMetrics.densityDpi)
+        val inactive = !playing && title.isNullOrBlank() && lastConnectedAt == 0L
+        val store = Store(this)
+        val status = lastStatus?.takeIf { !inactive && playbackConnected() && !it.suppressPlayback && !it.state.equals("stopped", true) }
+        val record = if (status?.tapStamp != null && store.pairingGeneration == observedGeneration)
+            store.folderPickerRecord()?.takeIf { it.second == observedGeneration }?.first else null
+        val mixer = if (inactive && lastStatus?.suppressPlayback == true && observedAt != 0L &&
+            android.os.SystemClock.elapsedRealtime() - observedAt <= 5000)
+            store.folderPickerRecord()?.takeIf { it.second == observedGeneration } else null
+        val card = status?.takeIf { record != null }?.let {
+            RenderedCard(observedGeneration, it, playing, store.skipMainSec, record)
+        }
+        val key = listOf(playing, title, inactive, store.skipMainSec, config.uiMode, resources.displayMetrics.densityDpi,
+            card?.status?.tapStamp, card?.generation, card?.status?.inputUrl, mixer?.second)
         if (foregroundStarted && key == lastRender) return
         val nm = getSystemService(NotificationManager::class.java)
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
@@ -428,14 +531,16 @@ class MediaControlsService : Service() {
                 },
             )
         }
-        val store = Store(this)
+        val cardToken = renderedCard.prepare(card)
+        val mixerToken = mixerCard.prepare(mixer)
         val openApp = android.app.PendingIntent.getActivity(
             this, 1, Intent(this, MainActivity::class.java),
             android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
         )
-        fun serviceIntent(action: String) = android.app.PendingIntent.getService(
-            this, action.hashCode(), Intent(this, MediaControlsService::class.java).setAction(action),
-            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+        fun serviceIntent(action: String, token: String?) = android.app.PendingIntent.getService(
+            this, action.hashCode(), Intent(this, MediaControlsService::class.java).setAction(action).apply {
+                if (token != null) data = android.net.Uri.fromParts("playback-card", token, null)
+            }, android.app.PendingIntent.FLAG_IMMUTABLE,
         )
         val dm = resources.displayMetrics.density
         fun px(dp: Int) = (dp * dm + 0.5f).toInt()
@@ -461,21 +566,27 @@ class MediaControlsService : Service() {
             android.graphics.Canvas(bitmap).drawBitmap(icons[i], 0f, 0f, paint)
             row.setImageViewBitmap(ids[i], bitmap)
             row.setContentDescription(ids[i], labels[i])
-            row.setOnClickPendingIntent(ids[i], serviceIntent(actions[i]))
+            val independentVolume = actions[i] == ACTION_MEDIA_VOL_DOWN || actions[i] == ACTION_MEDIA_VOL_UP
+            if (mixerToken != null && !independentVolume)
+                row.setViewVisibility(ids[i], android.view.View.INVISIBLE)
+            if (independentVolume && (!inactive || mixerToken != null))
+                row.setOnClickPendingIntent(ids[i], serviceIntent(actions[i], mixerToken))
+            else if (cardToken != null)
+                row.setOnClickPendingIntent(ids[i], serviceIntent(actions[i], cardToken))
         }
         val n = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_bingemote)
-            .setContentTitle(title?.ifBlank { null } ?: "Playing")
-            .setContentText("Playback remote")
+            .setContentTitle(title?.ifBlank { null } ?: if (inactive) "Playback remote" else "Playing")
+            .setContentText(if (mixerToken != null) "PC volume" else "Playback remote")
             .setContentIntent(openApp)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)
             .setOngoing(false)
-            .setCustomContentView(row)
+            .apply { if (!inactive || mixerToken != null) setCustomContentView(row) }
             //  no expanded form - the big view repeated the same row,
             // so the shade offered a pointless expand arrow. Collapsed-only: one fixed
             // row. (OEM shades may still decorate; validated on the CI profile.)
-            .setStyle(Notification.DecoratedCustomViewStyle())
+            .apply { if (!inactive || mixerToken != null) setStyle(Notification.DecoratedCustomViewStyle()) }
             .apply {
                 if (android.os.Build.VERSION.SDK_INT >= 36) {
                     // Android 16's promoted-ongoing ("Live Update") surface has an
@@ -510,6 +621,9 @@ class MediaControlsService : Service() {
             // Pure observability on the stream side; the shared card is already posted above.
             MediaControlsStream.attached()
         }
+        renderedCard.commit(cardToken, card)
+        mixerCard.commit(mixerToken, mixer)
+        if (BuildConfig.DEBUG) observeRenderedPlay?.invoke(cardToken?.let { serviceIntent(ACTION_MEDIA_PLAY_PAUSE, it) })
         lastRender = key
     }
 
@@ -545,8 +659,9 @@ class MediaControlsService : Service() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // The started service keeps running when the app card is swiped away; the line
-        // exists so a bar death can be told apart from a recents swipe in the log.
+        // A Recents swipe removes stale remote buttons without stopping the media-serving service.
+        // A live stream still needs Android's separate foreground-service notification.
+        stopSelf()
         super.onTaskRemoved(rootIntent)
     }
 

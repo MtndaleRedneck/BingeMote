@@ -19,6 +19,22 @@ class VlcTargetTest {
     private val tok = "a1".repeat(32)
     private val pc = "0".repeat(32)
 
+    @Test fun shadeIsOnByDefaultButSavedChoicesAreNeverReset() {
+        val prefs = FakePrefs()
+        val secrets = FakePrefs()
+        val clean = Store(prefs, secrets)
+        assertTrue(clean.lockScreenControls)
+        assertEquals(10, clean.skipMainSec)
+        assertFalse(prefs.contains("lockScreenControls"))
+        clean.lockScreenControls = false
+        clean.skipMainSec = 5
+        val reopened = Store(prefs, secrets)
+        assertFalse(reopened.lockScreenControls)
+        assertEquals(5, reopened.skipMainSec)
+        reopened.lockScreenControls = true
+        assertTrue(Store(prefs, secrets).lockScreenControls)
+    }
+
     /** Minimal JVM SharedPreferences over a map, with test hooks on reads. */
     private open class FakePrefs : android.content.SharedPreferences {
         val m = HashMap<String, Any?>()

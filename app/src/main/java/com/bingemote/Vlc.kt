@@ -19,8 +19,19 @@ data class VlcStatus(
     val subtitleTracks: List<SubTrack>,
     /** The input URL VLC reports for the current item (meta "url"). "" when VLC omits it. */
     val inputUrl: String = "",
+    /** The helper's ownership word for a phone-relay item: true = this app's helper registered
+     *  it, false = another authenticated pairing did (proven foreign). Null is unknown.
+     *  Unmarked PC-local media still works; an unproven phone relay cannot claim active UI. */
+    val relayOwned: Boolean? = null,
+    val ownedRelayTitle: String? = null,
+    val playbackTransition: Boolean = false,
+    val tapStamp: String? = null,
 ) {
     val playing: Boolean get() = state.equals("playing", ignoreCase = true)
+    /** Proven to be another app's phone stream: only ever true on the helper's explicit
+     *  say-so, never guessed from the URL shape alone. */
+    val foreignRelay: Boolean get() = relayOwned == false
+    val suppressPlayback: Boolean get() = foreignRelay || playbackTransition || (relayOwned == null && Vlc.isPhoneRelay(inputUrl))
     val volumePct: Int get() = Math.round(volumeRaw * 100f / 256f)
     val remainingSec: Long get() = (lengthSec - timeSec).coerceAtLeast(0)
 }
@@ -82,79 +93,130 @@ object Vlc {
         { page, query, connectMs, readMs -> HelperClient.vlcRelay(page, query, connectMs, readMs) }
 
     // host, port and password are kept in the signatures so callers do not change; they are not used any more.
-    fun status(host: String, port: Int, password: String): VlcStatus =
-        readStatus(try { HelperClient.pairingSource()?.pcId } catch (_: Exception) { null }) { page ->
-            relayGet(page, "", connectMs = 1500)
+    fun status(host: String, port: Int, password: String): VlcStatus {
+        fun pairingKey() = HelperClient.pairingSource()?.encode()
+        val key = pairingKey()
+        fun checkPairing() {
+            if (key != pairingKey()) throw Unreachable("The PC pairing changed.")
         }
+        return readStatus(key) { page ->
+            checkPairing()
+            relayGet(page, "", connectMs = 1500).also { checkPairing() }
+        }.also { checkPairing() }
+    }
 
     internal fun statusHeld(record: PairedCredential): VlcStatus = readStatus(record.encode()) { page ->
         viaHelper { HelperClient.vlcRelayHeld(record, page, "", connectMs = 1500) }
     }
 
     private fun readStatus(identity: String?, readPage: (String) -> String): VlcStatus {
+        val (epoch, readOrder) = synchronized(this) {
+            if (identity != cachePairing) resetPlaylistCache(identity)
+            cacheEpoch to ++playlistReadOrder
+        }
         val obj = JSONObject(readPage("status.json"))
         val st = parseStatus(obj)
-        // Real VLC does not put the input MRL in status meta.url: that field is item metadata and
-        // is usually absent (verified against live VLC 3.0.16 and 3.0.20 status.json captures).
-        // The playlist endpoint reports the playing item's true uri, constant for the whole
-        // playback, so video identity and phone-relay detection key on it. The helper filters
-        // playlist.json down to the playing item's uri before the answer leaves the PC; an older
-        // helper refuses the page, which is remembered so the poll degrades to meta.url without
-        // paying a 400 every time. The extra call fires only when the current item changes
-        // (status currentplid), never when stopped, and a failed read keeps the meta.url value.
-        val uri = currentInputUriCached(obj, identity, readPage)
-        return if (uri.isBlank()) st else st.copy(inputUrl = uri)
+        // VLC's status metadata can omit the MRL or change its title while the movie plays.
+        // Only the current playlist item can identify a phone relay and its owner.
+        val cur = currentInputUriCached(obj, epoch, readOrder, readPage) ?: return st.copy(playbackTransition = true)
+        val plid = obj.optLong("currentplid", Long.MIN_VALUE)
+        if (cur.itemId != null && plid != Long.MIN_VALUE && cur.itemId != plid)
+            return st.copy(playbackTransition = true)
+        if (cur.uri.isBlank()) return if (st.state.equals("playing", true) || st.state.equals("paused", true))
+            st.copy(playbackTransition = true) else st
+        return st.copy(inputUrl = cur.uri, relayOwned = cur.own, ownedRelayTitle = cur.title, tapStamp = cur.tapStamp)
     }
 
-    /** False once an older helper refused playlist.json with a 400: the poll stays on meta.url
-     *  after that. Only a 400 disables - a 405/413/429/500 or a timeout is transient and re-tried.
-     *  All state is keyed on the paired PC's id, so a re-pair or a helper change starts fresh. */
-    @Volatile private var playlistUsable = true
-    @Volatile private var cachePcId: String? = null
-    @Volatile private var lastPlid: Long = Long.MIN_VALUE
-    @Volatile private var lastUri: String = ""
+    // These fields share this monitor. Scope the cache by the full paired credential, not
+    // just PC ID: re-pairing to the same PC can change which token owns the same VLC item.
+    private var playlistUsable = true
+    private var cachePairing: String? = null
+    private var cacheEpoch = 0L
+    private var playlistReadOrder = 0L
+    private var lastAppliedRead = 0L
+    private var lastPlid = Long.MIN_VALUE
+    private var lastInput = CurrentInput("", null)
 
-    /** Test hook: status() caches cross-call, so tests reset the cache to stay independent. */
-    internal fun resetPlaylistStateForTests() {
-        playlistUsable = true; cachePcId = null; lastPlid = Long.MIN_VALUE; lastUri = ""
+    internal fun resetPlaylistStateForTests() = synchronized(this) {
+        resetPlaylistCache(null)
     }
 
-    private fun currentInputUriCached(statusObj: JSONObject, pc: String?, readPage: (String) -> String): String {
+    private fun resetPlaylistCache(pairing: String?) {
+        playlistUsable = true
+        cachePairing = pairing
+        cacheEpoch++
+        lastPlid = Long.MIN_VALUE
+        lastInput = CurrentInput("", null)
+    }
+
+    /** No ownership word means the helper could not classify the item or is older. */
+    internal data class CurrentInput(val uri: String, val own: Boolean?, val title: String? = null, val itemId: Long? = null, val tapStamp: String? = null)
+
+    private fun currentInputUriCached(statusObj: JSONObject, epoch: Long, readOrder: Long, readPage: (String) -> String): CurrentInput? {
+        val noInput = CurrentInput("", null)
         val plid = statusObj.optLong("currentplid", Long.MIN_VALUE)
         synchronized(this) {
-            if (pc != cachePcId) { playlistUsable = true; lastPlid = Long.MIN_VALUE; lastUri = ""; cachePcId = pc }
-            if (!playlistUsable) return ""
+            if (epoch != cacheEpoch || readOrder < lastAppliedRead) return null
             if (statusObj.optString("state", "").equals("stopped", ignoreCase = true)) {
-                lastPlid = Long.MIN_VALUE; lastUri = ""
-                return ""
+                lastAppliedRead = readOrder
+                lastPlid = Long.MIN_VALUE
+                lastInput = noInput
+                return noInput
             }
-            if (plid != Long.MIN_VALUE && plid == lastPlid) return lastUri
+            // Ownership can change without a VLC playlist ID change. Re-read every relay
+            // poll, even when the last successful response established a foreign item.
+            if (plid != Long.MIN_VALUE && plid == lastPlid && lastInput.uri.isNotBlank() &&
+                !PHONE_RELAY_URL.matches(lastInput.uri) && lastInput.tapStamp == null) {
+                lastAppliedRead = readOrder
+                return lastInput
+            }
+            if (!playlistUsable) return noInput
         }
-        val uri = try {
+        var refused = false
+        val cur = try {
             currentInputUri(readPage)
         } catch (e: VlcError) {
-            // Only a confirmed allow-list refusal disables it for this identity.
-            if (e.code == 400) synchronized(this) { if (cachePcId == pc) playlistUsable = false }
-            return ""
-        } catch (e: Exception) { return "" }
-        synchronized(this) {
-            if (cachePcId == pc) { lastPlid = plid; lastUri = uri }
+            refused = e.code == 400
+            noInput
+        } catch (e: Exception) { noInput }
+        return synchronized(this) {
+            // A slower screen or notification poll must not displace newer evidence or
+            // turn its old response into a playable UI after another poll changed the item.
+            if (epoch != cacheEpoch || readOrder < lastAppliedRead) return@synchronized null
+            lastAppliedRead = readOrder
+            if (cur.itemId != null && cur.itemId != plid && plid != Long.MIN_VALUE) return@synchronized cur
+            val sameForeign = plid != Long.MIN_VALUE && plid == lastPlid && lastInput.own == false
+            if (sameForeign && (cur.uri.isBlank() || (cur.uri == lastInput.uri && cur.own == null))) {
+                // Failure or missing ownership evidence is not proof that it became ours.
+                return@synchronized lastInput
+            }
+            if (refused) playlistUsable = false
+            lastPlid = plid
+            lastInput = cur
+            cur
         }
-        return uri
     }
 
     /** The playing item's real input URL: the playlist tree's current node carries the MRL VLC
      *  was told to play, which never flips to an embedded tag the way status meta does. */
-    private fun currentInputUri(readPage: (String) -> String): String {
+    private fun currentInputUri(readPage: (String) -> String): CurrentInput {
         val root = JSONObject(readPage("playlist.json"))
         // Helper-filtered shape: the relay URL itself for a phone-served stream, or an opaque
         // "hmac256:..." key for anything else (a file path or a credentialed stream URL never
-        // leaves the PC). Either way it is one stable key per playing item.
+        // leaves the PC). Either way it is one stable key per playing item. "own" is present
+        // only on relay items the helper could classify: true = this helper serves it, false =
+        // proven another helper's stream. An ambiguous item (its own evicted route) carries no
+        // "own" at all, and neither does an old helper: null keeps the legacy behavior.
         val filtered = root.optString("uri", "")
-        if (filtered.isNotBlank()) return filtered
+        if (filtered.isNotBlank()) {
+            val own = if (PHONE_RELAY_URL.matches(filtered)) root.opt("own") as? Boolean else null
+            val itemId = (root.opt("itemId") as? Number)?.toLong()
+            val stamp = (root.opt("tapStamp") as? String)?.takeIf { it.matches(Regex("^[0-9a-f]{64}$")) }
+            return CurrentInput(filtered, own, if (own == true) (root.opt("title") as? String)?.takeIf { it.isNotBlank() } else null, itemId, stamp)
+        }
         // Raw VLC playlist tree: the first node flagged current in document order. Depth-capped:
         // a hostile or corrupt body cannot recurse without bound (the relay caps bodies at 2 MB).
-        return walkCurrent(root, 0)
+        return CurrentInput(walkCurrent(root, 0), null)
     }
 
     private fun walkCurrent(n: Any?, depth: Int): String {
@@ -188,6 +250,17 @@ object Vlc {
         }
     }
 
+    internal fun relativeSeekCommand(seconds: Int): String = "command=seek&val=${encode(if (seconds >= 0) "+${seconds}s" else "${seconds}s")}"
+
+    internal fun sendItemCommand(record: PairedCredential, status: VlcStatus, command: String, pauseIntent: String? = null) {
+        val stamp = status.tapStamp ?: throw Unreachable("The playback item could not be verified.")
+        if (status.suppressPlayback) throw Unreachable("Playback is changing.")
+        viaHelper {
+            try { HelperClient.vlcItemCommand(record, command, stamp, pauseIntent) }
+            catch (_: HelperClient.MissingRoute) { throw Unreachable("Update the PC helper to use playback controls.") }
+        }
+    }
+
     /** Fire a playback command, e.g. command=pl_pause. */
     fun command(host: String, port: Int, password: String, command: String) {
         relayGet("status.json", command)
@@ -207,6 +280,12 @@ object Vlc {
     /** Set VLC's volume in raw units (256 = 100%). */
     fun setVolume(host: String, port: Int, pw: String, raw: Int) =
         command(host, port, pw, "command=volume&val=${raw.coerceIn(0, VOLUME_100 * 2)}")
+
+    internal fun setVolumeHeld(record: PairedCredential, raw: Int) {
+        viaHelper { HelperClient.vlcRelayHeld(record, "status.json", "command=volume&val=${raw.coerceIn(0, VOLUME_100 * 2)}") }
+    }
+
+    internal fun mixerVolumeHeld(record: PairedCredential): Int = HelperClient.vlcStatusHeld(record).getInt("volume")
 
     fun setSubtitleTrack(host: String, port: Int, pw: String, trackId: Int) =
         command(host, port, pw, "command=subtitle_track&val=$trackId")
@@ -327,6 +406,7 @@ object Vlc {
      *  helper's LocalPath, /m/<32 lowercase hex>). Constant for the whole playback, unlike the
      *  title, which flips from the relay id to the file's embedded tag once VLC parses it. */
     private val PHONE_RELAY_URL = Regex("^https?://127\\.0\\.0\\.1:\\d+/m/[0-9a-f]{32}$")
+    internal fun isPhoneRelay(uri: String): Boolean = PHONE_RELAY_URL.matches(uri)
 
     /** Stable identity for \"what's playing\": the input URL when VLC reports it. The title is
      *  display text - for phone-served media it changes seconds into playback, and keying video
@@ -337,9 +417,14 @@ object Vlc {
 
     /** Title to show: for a phone-served playback VLC reports the helper's relay id and then the
      *  file's embedded tag - never the name the user gave the file. The remembered hand-off name
-     *  reads truer. PC-local playbacks keep VLC's title. */
-    fun displayTitle(s: VlcStatus, streamPlayName: String): String =
-        if (PHONE_RELAY_URL.matches(s.inputUrl) && streamPlayName.isNotBlank()) streamPlayName else s.title
+     *  reads truer. PC-local playbacks keep VLC's title, and so does a stream proven to belong
+     *  to another app: this app's remembered name must never label someone else's movie. */
+    fun displayTitle(s: VlcStatus): String =
+        when {
+            s.relayOwned == true -> s.ownedRelayTitle ?: s.title
+            // Legacy helpers provide no owner or item-scoped name. Do not reuse an unrelated saved name.
+            else -> s.title
+        }
 }
 
 /** "1:14:02" or "14:02". */

@@ -73,14 +73,12 @@ internal fun YourPCContent(
                 pairDetail,
                 color = Muted, fontSize = 12.sp, lineHeight = 16.sp,
             )
-            Spacer(Modifier.height(10.dp))
-            Text(
-                "Phone can't connect?",
-                color = Muted, fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold,
-            )
+        }
+        Spacer(Modifier.height(14.dp))
+        SettingsSection("Phone can't connect?") {
             Text(
                 "Check that your phone and PC are on the same Wi-Fi and that the app is open on the PC.",
-                color = Muted, fontSize = 12.sp, lineHeight = 16.sp,
+                color = TextC, fontSize = 14.sp, lineHeight = 24.sp,
             )
         }
     }

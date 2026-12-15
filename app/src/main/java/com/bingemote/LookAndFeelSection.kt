@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.sp
 
 @Composable
 internal fun LookAndFeelSection(haptics: Boolean, lockControls: Boolean, showVolumeOnPc: Boolean,
+    notificationPermission: Boolean, onRequestNotificationPermission: () -> Unit,
     onHaptics: (Boolean) -> Unit, onLockControls: (Boolean) -> Unit, onVolumeOsd: (Boolean) -> Unit) {
     SettingsSection("Look & feel") {
         Text("Accent color", color = TextC, fontSize = 15.sp)
@@ -50,6 +51,11 @@ internal fun LookAndFeelSection(haptics: Boolean, lockControls: Boolean, showVol
         ToggleRow("Vibrate on press", haptics, haptics, buzzWhenEnabling = true, onChange = onHaptics)
         Spacer(Modifier.height(9.dp))
         ToggleRow("Notification shade controls", lockControls, haptics, onChange = onLockControls)
+        if (lockControls && !notificationPermission) {
+            androidx.compose.material3.TextButton(onClick = onRequestNotificationPermission) {
+                Text("Allow notifications to show playback controls", color = TextC)
+            }
+        }
         Spacer(Modifier.height(9.dp))
         ToggleRow("Show volume on PC screen", showVolumeOnPc, haptics, onChange = onVolumeOsd)
     }

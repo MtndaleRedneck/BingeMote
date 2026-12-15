@@ -227,6 +227,7 @@ internal sealed partial class HttpServer
                 // VLC control through the pinned TLS helper channel: the phone no longer talks to VLC's own
                 // plain-HTTP port. Only allow-listed requests are forwarded to VLC on 127.0.0.1.
                 case "/vlc/relay":
+                case "/vlc/item-control":
                     if (!Authorized(req)) { Reply(res, 401, "{\"error\":\"bad token\"}"); return; }
                     if (req.HttpMethod != "POST") { Reply(res, 405, "{}"); return; }
                     {
@@ -236,7 +237,11 @@ internal sealed partial class HttpServer
                         var chk = VlcRelay.Validate(Str("page"), Str("query"), out var why);
                         if (chk == null) { Reply(res, 400, JsonSerializer.Serialize(new { error = "not allowed", detail = why })); return; }
                         var (vport, vpw) = VlcLoopbackTarget();
-                        var answer = await VlcRelay.Forward(vport, vpw, chk);
+                        var token = req.Headers["X-BingeMote-Token"]!;
+                        if (!VlcRelay.IsRelayRouteAllowed(path, chk))
+                        { Reply(res, 409, "{\"error\":\"playback protocol update required\"}"); return; }
+                        var answer = await VlcRelay.HandleAuthenticatedRelay(vport, vpw, token, chk,
+                            expectedTapStamp: Str("tapStamp"), pauseIntent: Str("pauseIntent"));
                         Reply(res, answer.status, answer.body);
                     }
                     return;
@@ -277,7 +282,9 @@ internal sealed partial class HttpServer
                             title = clean.ToString().Trim();
                             if (title.Length > 200) title = title.Substring(0, 200);
                         }
-                        var query = "command=in_play&input=" + Uri.EscapeDataString(MediaRelay.Register(movie, pin));
+                        var (vport, vpw) = VlcLoopbackTarget();
+                        var item = MediaRelay.Register(movie, pin, vport, req.Headers["X-BingeMote-Token"]!, title);
+                        var query = "command=in_play&input=" + Uri.EscapeDataString(item);
                         foreach (var su in subUris) query += "&option=" + Uri.EscapeDataString(":input-slave=" + MediaRelay.Register(su, pin));
                         if (!string.IsNullOrEmpty(title))
                         {
@@ -287,15 +294,14 @@ internal sealed partial class HttpServer
                             // phone file shows its phone name in VLC even when the original torrent title is tagged.
                             query += "&option=" + Uri.EscapeDataString(":video-title=" + title);
                         }
-                        var (vport, vpw) = VlcLoopbackTarget();
                         var playGen = await BumpPlayGen();
                         var vlcUp = await Movies.EnsureVlcRunning(vport, vpw, req.LocalEndPoint.Address);
                         if (vlcUp != null) { Reply(res, 500, vlcUp); return; }
-                        var answer = await VlcRelay.Forward(vport, vpw, new VlcRelay.Checked("status.json", query));
-                        // VLC switches an input-slave subtitle on by itself. A phone stream starts with subtitles OFF:
-                        // once the stream is playing and has a subtitle track, turn it off. The phone can still pick one.
-                        if (answer.status == 200) _ = SubtitlesOffOnceStarted(vport, vpw, playGen);
-                        Reply(res, answer.status, answer.body);
+                        var answer = await CoordinatedVlc.Run(vport, vpw, (scope, ct) =>
+                            VlcRelay.DispatchStart(scope, vport, vpw, new("status.json", query), item, isRelay: true, ct));
+                        // Once the exact stream is playing, preserve the original subtitles-off default.
+                        if (answer.Status == 200) _ = SubtitlesOffOnceStarted(vport, vpw, playGen, item);
+                        Reply(res, answer.Status, answer.Body);
                     }
                     return;
 
@@ -310,37 +316,98 @@ internal sealed partial class HttpServer
                     Reply(res, 200, await Subtitles.List(Program.MoviesFolder ?? "", int.TryParse(VlcSetup.ReadVlcrcValue("http-port"), out var listPort) && listPort is > 0 and <= 65535 ? listPort : 8080, VlcSetup.EffectivePassword() ?? ""));
                     return;
                 case "/subtitles/select":
+                case "/subtitles/select-item":
                     if (!Authorized(req)) { Reply(res, 401, "{\"error\":\"bad token\"}"); return; }
                     if (req.HttpMethod != "POST") { Reply(res, 405, "{}"); return; }
                     {
+                        if (path != "/subtitles/select-item") { Reply(res, 409, "{\"error\":\"playback protocol update required\",\"unknown\":false}"); return; }
                         if (PowerWake.ShouldSwallowDiscrete()) { Reply(res, 200, "{\"woke\":true}"); return; }
                         using var doc = JsonDocument.Parse(ReadBody(req));
+                        var stamp = doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("tapStamp", out var st) && st.ValueKind == JsonValueKind.String ? st.GetString() : null;
+                        if (!VlcRelay.IsTapStamp(stamp)) { Reply(res, 409, "{\"error\":\"playback item required\",\"unknown\":false}"); return; }
                         (int status, string body) answer;
                         await _subGate.WaitAsync();
                         try
                         {
-                        Interlocked.Increment(ref _playGen); // an explicit pick always beats the automatic default
-                        answer = await Subtitles.Select(int.TryParse(VlcSetup.ReadVlcrcValue("http-port"), out var selectPort) && selectPort is > 0 and <= 65535 ? selectPort : 8080,
-                            VlcSetup.EffectivePassword() ?? "", doc.RootElement.GetProperty("trackId").GetInt32(), Program.MoviesFolder ?? "", doc.RootElement.GetProperty("mediaId").GetString());
+                        var (activePort, activePassword) = VlcLoopbackTarget();
+                        var coordinated = await CoordinatedVlc.Run(activePort, activePassword, async (scope, ct) =>
+                        {
+                            var incarnation = CoordinatedVlc.Incarnation(activePort);
+                            if (incarnation == null) return CoordinatedVlc.NotSent(503, "{\"error\":\"VLC unavailable\",\"unknown\":false}");
+                            var failure = await VlcRelay.CheckCurrentMutation(activePort, activePassword, req.Headers["X-BingeMote-Token"]!, cancellation: ct, expectedTapStamp: stamp, observedIncarnation: incarnation);
+                            if (failure is { } refused)
+                                return CoordinatedVlc.NotSent(refused.status, JsonSerializer.Serialize(new { error = refused.status == 422 ? "VLC rejected the password" : refused.status == 409 ? "playback item changed" : "VLC temporarily unavailable", unknown = false }));
+                            Interlocked.Increment(ref _playGen); // an explicit pick always beats the automatic default
+                            return await scope.Dispatch(incarnation, null, async deadline =>
+                            {
+                                if (CoordinatedVlc.Incarnation(activePort) != incarnation)
+                                    return CoordinatedVlc.NotSent(503, "{\"error\":\"VLC process changed\",\"unknown\":false}");
+                                var reply = await Subtitles.Select(activePort, activePassword, doc.RootElement.GetProperty("trackId").GetInt32(), Program.MoviesFolder ?? "", doc.RootElement.GetProperty("mediaId").GetString(), cancellation: deadline,
+                                    checkWrite: async perWrite =>
+                                    {
+                                        if (perWrite.IsCancellationRequested || CoordinatedVlc.Incarnation(activePort) != incarnation)
+                                            return (503, "{\"error\":\"VLC changed or deadline expired\",\"unknown\":false}");
+                                        var guard = await VlcRelay.CheckCurrentMutation(activePort, activePassword, req.Headers["X-BingeMote-Token"]!,
+                                            cancellation: perWrite, expectedTapStamp: stamp, observedIncarnation: incarnation);
+                                        if (guard is { } refusal)
+                                            return (refusal.status, JsonSerializer.Serialize(new { error = refusal.status == 422 ? "VLC rejected the password" : refusal.status == 409 ? "playback item changed" : "VLC temporarily unavailable", unknown = false }));
+                                        return !perWrite.IsCancellationRequested && CoordinatedVlc.Incarnation(activePort) == incarnation
+                                            ? null : (503, "{\"error\":\"VLC changed or deadline expired\",\"unknown\":false}");
+                                    });
+                                return CoordinatedVlc.FromSubtitle(reply);
+                            });
+                        });
+                        answer = (coordinated.Status, coordinated.Body);
                         }
                         finally { _subGate.Release(); }
                         Reply(res, answer.status, answer.body);
                     }
                     return;
                 case "/subtitles/load":
+                case "/subtitles/load-item":
                     if (!Authorized(req)) { Reply(res, 401, "{\"error\":\"bad token\"}"); return; }
                     if (req.HttpMethod != "POST") { Reply(res, 405, "{}"); return; }
                     {
+                        if (path != "/subtitles/load-item") { Reply(res, 409, "{\"error\":\"playback protocol update required\",\"unknown\":false}"); return; }
                         if (PowerWake.ShouldSwallowDiscrete()) { Reply(res, 200, "{\"woke\":true}"); return; }
                         using var doc = JsonDocument.Parse(ReadBody(req));
                         var data = doc.RootElement;
+                        var stamp = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("tapStamp", out var st) && st.ValueKind == JsonValueKind.String ? st.GetString() : null;
+                        if (!VlcRelay.IsTapStamp(stamp)) { Reply(res, 409, "{\"error\":\"playback item required\",\"unknown\":false}"); return; }
                         (int status, string body) answer;
                         await _subGate.WaitAsync();
                         try
                         {
-                        Interlocked.Increment(ref _playGen); // a loaded subtitle also beats the automatic default
-                        answer = await Subtitles.Load(Program.MoviesFolder ?? "", int.TryParse(VlcSetup.ReadVlcrcValue("http-port"), out var loadPort) && loadPort is > 0 and <= 65535 ? loadPort : 8080, VlcSetup.EffectivePassword() ?? "",
-                            data.GetProperty("mediaId").GetString() ?? "", data.GetProperty("id").GetString() ?? "");
+                        var (activePort, activePassword) = VlcLoopbackTarget();
+                        var coordinated = await CoordinatedVlc.Run(activePort, activePassword, async (scope, ct) =>
+                        {
+                            var incarnation = CoordinatedVlc.Incarnation(activePort);
+                            if (incarnation == null) return CoordinatedVlc.NotSent(503, "{\"error\":\"VLC unavailable\",\"unknown\":false}");
+                            var failure = await VlcRelay.CheckCurrentMutation(activePort, activePassword, req.Headers["X-BingeMote-Token"]!, cancellation: ct, expectedTapStamp: stamp, observedIncarnation: incarnation);
+                            if (failure is { } refused)
+                                return CoordinatedVlc.NotSent(refused.status, JsonSerializer.Serialize(new { error = refused.status == 422 ? "VLC rejected the password" : refused.status == 409 ? "playback item changed" : "VLC temporarily unavailable", unknown = false }));
+                            Interlocked.Increment(ref _playGen); // a loaded subtitle also beats the automatic default
+                            return await scope.Dispatch(incarnation, null, async deadline =>
+                            {
+                                if (CoordinatedVlc.Incarnation(activePort) != incarnation)
+                                    return CoordinatedVlc.NotSent(503, "{\"error\":\"VLC process changed\",\"unknown\":false}");
+                                var reply = await Subtitles.Load(Program.MoviesFolder ?? "", activePort, activePassword,
+                            data.GetProperty("mediaId").GetString() ?? "", data.GetProperty("id").GetString() ?? "", cancellation: deadline,
+                                    checkWrite: async perWrite =>
+                                    {
+                                        if (perWrite.IsCancellationRequested || CoordinatedVlc.Incarnation(activePort) != incarnation)
+                                            return (503, "{\"error\":\"VLC changed or deadline expired\",\"unknown\":false}");
+                                        var guard = await VlcRelay.CheckCurrentMutation(activePort, activePassword, req.Headers["X-BingeMote-Token"]!,
+                                            cancellation: perWrite, expectedTapStamp: stamp, observedIncarnation: incarnation);
+                                        if (guard is { } refusal)
+                                            return (refusal.status, JsonSerializer.Serialize(new { error = refusal.status == 422 ? "VLC rejected the password" : refusal.status == 409 ? "playback item changed" : "VLC temporarily unavailable", unknown = false }));
+                                        return !perWrite.IsCancellationRequested && CoordinatedVlc.Incarnation(activePort) == incarnation
+                                            ? null : (503, "{\"error\":\"VLC changed or deadline expired\",\"unknown\":false}");
+                                    });
+                                return CoordinatedVlc.FromSubtitle(reply);
+                            });
+                        });
+                        answer = (coordinated.Status, coordinated.Body);
                         }
                         finally { _subGate.Release(); }
                         Reply(res, answer.status, answer.body);
@@ -373,16 +440,16 @@ internal sealed partial class HttpServer
                         if (PowerWake.ShouldSwallowDiscrete()) { Reply(res, 200, "{\"ok\":true,\"woke\":true}"); return; }
                         using var doc = JsonDocument.Parse(ReadBody(req));
                         var rr = doc.RootElement;
-                        var answer = Movies.Play(
-                            Program.MoviesFolder ?? "",
-                            rr.GetProperty("path").GetString() ?? "",
-                            rr.TryGetProperty("httpPort", out var hp) ? hp.GetInt32() : 8080,
-                            VlcSetup.EffectivePassword()
-                                ?? (rr.TryGetProperty("httpPassword", out var pw) ? pw.GetString() ?? "" : ""),
-                            rr.TryGetProperty("fullscreen", out var fs) && fs.GetBoolean(),
-                            req.LocalEndPoint.Address,
+                        var (activePort, activePassword) = VlcLoopbackTarget();
+                        var suppliedPort = rr.TryGetProperty("httpPort", out var hp) ? hp.GetInt32() : activePort;
+                        if (activePort != suppliedPort) { Reply(res, 409, "{\"error\":\"VLC endpoint changed\"}"); return; }
+                        await BumpPlayGen();
+                        var answer = await Movies.Play(
+                            Program.MoviesFolder ?? "", rr.GetProperty("path").GetString() ?? "",
+                            activePort, activePassword,
+                            rr.TryGetProperty("fullscreen", out var fs) && fs.GetBoolean(), req.LocalEndPoint.Address,
                             rr.TryGetProperty("resume", out var rs) ? rs.GetBoolean() : (bool?)null);
-                        Reply(res, answer.Contains("\"error\"") ? 400 : 200, answer);
+                        Reply(res, answer.Status, answer.Body);
                     }
                     return;
 

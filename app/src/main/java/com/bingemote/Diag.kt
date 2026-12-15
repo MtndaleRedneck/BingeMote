@@ -19,7 +19,9 @@ object Diag {
     val volumeCoalesced = AtomicLong()
     /** Commands (or the rest of a sequence) dropped because the pairing changed mid-flight. */
     val cmdsPairingDropped = AtomicLong()
+    /** Transport taps dropped because another app owns what VLC is playing. */
+    val cmdsForeignDropped = AtomicLong()
 
     fun snapshot(): String =
-        "ws=${wsSends.get()} wsDrops=${wsDrops.get()} httpFallback=${httpFallbacks.get()} expired=${cmdsExpired.get()} volCoalesced=${volumeCoalesced.get()} pairingDropped=${cmdsPairingDropped.get()}"
+        "ws=${wsSends.get()} wsDrops=${wsDrops.get()} httpFallback=${httpFallbacks.get()} expired=${cmdsExpired.get()} volCoalesced=${volumeCoalesced.get()} pairingDropped=${cmdsPairingDropped.get()} foreignDropped=${cmdsForeignDropped.get()}"
 }

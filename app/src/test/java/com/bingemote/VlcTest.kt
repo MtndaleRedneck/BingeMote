@@ -9,10 +9,11 @@ import org.junit.Before
 import org.junit.Test
 
 class VlcTest {
+    private val savedPairingSource = HelperClient.pairingSource
     private var savedTransport: ((String, String, Int, Int) -> String)? = null
 
     @Before fun saveTransport() { savedTransport = Vlc.transport; Vlc.resetPlaylistStateForTests() }
-    @After fun restoreTransport() { Vlc.transport = savedTransport!!; Vlc.resetPlaylistStateForTests() }
+    @After fun restoreTransport() { Vlc.transport = savedTransport!!; HelperClient.pairingSource = savedPairingSource; Vlc.resetPlaylistStateForTests() }
 
     @Test
     fun status_parses_playing_with_subtitles() {
@@ -87,12 +88,12 @@ class VlcTest {
     fun display_title_prefers_handed_off_name_for_phone_serves() {
         val relay = VlcStatus("playing", "e53571cf7f9010937ac2dfdaf2c006a7", 0, 0, 0, false, emptyList(),
             "http://127.0.0.1:5309/m/e53571cf7f9010937ac2dfdaf2c006a7")
-        assertEquals("My Movie", Vlc.displayTitle(relay, "My Movie"))
+        assertEquals("My Movie", Vlc.displayTitle(relay.copy(relayOwned = true, ownedRelayTitle = "My Movie")))
         // No remembered name (process restart with nothing persisted): VLC's title stands.
-        assertEquals("e53571cf7f9010937ac2dfdaf2c006a7", Vlc.displayTitle(relay, ""))
+        assertEquals("e53571cf7f9010937ac2dfdaf2c006a7", Vlc.displayTitle(relay))
         // PC-local playback keeps VLC's title.
         val local = VlcStatus("playing", "Embedded Tag", 0, 100, 0, false, emptyList(), "file:///D:/movies/My%20Movie.mkv")
-        assertEquals("Embedded Tag", Vlc.displayTitle(local, "My Movie"))
+        assertEquals("Embedded Tag", Vlc.displayTitle(local))
     }
 
 
@@ -115,8 +116,8 @@ class VlcTest {
 
     @Test
     fun status_keys_identity_on_the_playlist_uri_helper_filtered_shape() {
-        // The helper answers playlist.json with ONLY the playing item's uri. Same plid across the
-        // title flip: one playlist call total, then the cache serves it.
+        // The legacy helper answers with only the playing item's URI. Relay ownership is
+        // refreshed even when VLC keeps the same playlist id.
         val relayMrl = "http://127.0.0.1:8901/m/e53571cf7f9010937ac2dfdaf2c006a7"
         var statusJson = realRelayStatusEarly
         var playlistCalls = 0
@@ -133,9 +134,9 @@ class VlcTest {
         assertEquals(relayMrl, late.inputUrl)
         assertEquals("Release Name 2024", late.title)
         assertEquals(Vlc.mediaKey(early), Vlc.mediaKey(late))
-        // The relay shape engages the remembered hand-off name over the embedded tag.
-        assertEquals("My Movie", Vlc.displayTitle(late, "My Movie"))
-        assertEquals(1, playlistCalls)
+        // The relay shape alone does not authorize a remembered name.
+        assertEquals("Release Name 2024", Vlc.displayTitle(late))
+        assertEquals(2, playlistCalls)
     }
 
     @Test
@@ -200,7 +201,7 @@ class VlcTest {
         }
         val s = Vlc.status("h", 1, "pw")
         assertEquals("hmac256:9f86d081884c7d659a2feaa0c55ad015", s.inputUrl)
-        assertEquals("Embedded Tag", Vlc.displayTitle(s, "My Movie"))
+        assertEquals("Embedded Tag", Vlc.displayTitle(s))
         val s2 = Vlc.status("h", 1, "pw")
         assertEquals(Vlc.mediaKey(s), Vlc.mediaKey(s2))
     }
@@ -293,6 +294,127 @@ class VlcTest {
         assertEquals("1 MB", formatSize(1_500_000))
         assertEquals("1.9 GB", formatSize(2_000_000_000))
     }
+    @Test fun ownership_and_title_follow_the_exact_playlist_item() {
+        var playlist = ""
+        var status = """{"state":"playing","currentplid":3,"information":{"category":{"meta":{"title":"Release Name 2024"}}}}"""
+        val uri = "http://127.0.0.1:8901/m/012345678901234567890123456789ab"
+        Vlc.transport = { page, _, _, _ -> if (page == "playlist.json") playlist else status }
+        playlist = """{"uri":"$uri","own":true,"title":"Saved name"}"""
+        val own = Vlc.status("h", 1, "pw")
+        assertEquals(true, own.relayOwned)
+        assertEquals("Saved name", Vlc.displayTitle(own))
+        playlist = """{"uri":"$uri","itemId":4,"own":true,"title":"Next item"}"""
+        val racing = Vlc.status("h", 1, "pw")
+        assertTrue(racing.suppressPlayback)
+        assertEquals(null, racing.ownedRelayTitle)
+        playlist = """{"uri":"$uri","itemId":3,"own":false,"title":"Do not use"}"""
+        val foreignMarked = Vlc.status("h", 1, "pw")
+        assertTrue(foreignMarked.foreignRelay)
+        playlist = """{}"""   // no current URI for the same status item: proven foreign survives the missed read
+        val missed = Vlc.status("h", 1, "pw")
+        assertTrue("a missing current URI must not revive the same proven foreign item", missed.foreignRelay)
+        status = """{"state":"playing","currentplid":4,"information":{"category":{"meta":{"title":"Another Video"}}}}"""
+        playlist = """{"uri":"http://127.0.0.1:8901/m/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"""   // a different item is only unknown on an old helper
+        val next = Vlc.status("h", 1, "pw")
+        assertEquals(null, next.relayOwned)
+        assertFalse(next.foreignRelay)
+        assertTrue("a cold unmarked phone relay is not a playable claim", next.suppressPlayback)
+        assertEquals("Another Video", Vlc.displayTitle(next))
+        status = """{"state":"stopped","currentplid":3}"""
+        val stopped = Vlc.status("h", 1, "pw")
+        assertFalse(stopped.playing)
+        assertEquals(null, stopped.relayOwned)
+    }
+
+    @Test fun first_active_sample_without_current_identity_never_restores_controls() {
+        var body = "{}"
+        Vlc.transport = { page, _, _, _ -> if (page == "playlist.json") body else """{"state":"playing","currentplid":48}""" }
+        val missing = Vlc.status("h", 1, "pw")
+        assertTrue(missing.suppressPlayback)
+        assertFalse(missing.foreignRelay)
+        body = """{"uri":"hmac256:ab4f59e0e07065b381422d9fa5550000","itemId":48}"""
+        assertFalse(Vlc.status("h", 1, "pw").suppressPlayback)
+    }
+
+    @Test fun foreign_item_rereads_playlist_and_same_item_can_recover() {
+        val uri = "http://127.0.0.1:8901/m/012345678901234567890123456789ab"
+        var reads = 0
+        var playlist = """{"uri":"$uri","itemId":3,"own":false}"""
+        Vlc.transport = { page, _, _, _ ->
+            if (page == "playlist.json") { reads++; playlist }
+            else """{"state":"playing","currentplid":3}"""
+        }
+        assertTrue(Vlc.status("h", 1, "pw").foreignRelay)
+        playlist = "{}"
+        repeat(2) { assertTrue(Vlc.status("h", 1, "pw").foreignRelay) }
+        assertEquals("the failed playlist replies must actually be read", 3, reads)
+        playlist = """{"uri":"$uri","itemId":3}"""
+        assertTrue("missing ownership for the same known input cannot revive controls", Vlc.status("h", 1, "pw").foreignRelay)
+        playlist = """{"uri":"$uri","itemId":3,"own":true,"title":"Owned movie"}"""
+        val recovered = Vlc.status("h", 1, "pw")
+        assertEquals(5, reads)
+        assertEquals(true, recovered.relayOwned)
+        assertEquals("Owned movie", Vlc.displayTitle(recovered))
+    }
+
+    @Test fun foreign_ownership_does_not_cross_a_pairing_token_change() {
+        val uri = "http://127.0.0.1:8901/m/012345678901234567890123456789ab"
+        val pcId = "a".repeat(32)
+        val pin = "b".repeat(64)
+        var token = "c".repeat(64)
+        HelperClient.pairingSource = { PairedCredential.of(pcId, pin, "127.0.0.1", 8901, token) }
+        var playlist = """{"uri":"$uri","itemId":3,"own":false}"""
+        var reads = 0
+        Vlc.transport = { page, _, _, _ ->
+            if (page == "playlist.json") { reads++; playlist }
+            else """{"state":"playing","currentplid":3}"""
+        }
+        assertTrue(Vlc.status("h", 1, "pw").foreignRelay)
+        token = "d".repeat(64)
+        playlist = "{}"
+        assertEquals(null, Vlc.status("h", 1, "pw").relayOwned)
+        assertEquals(2, reads)
+    }
+
+    @Test fun delayed_older_poll_cannot_discard_newer_proven_foreign_item() {
+        val olderInPlaylist = java.util.concurrent.CountDownLatch(1)
+        val releaseOlder = java.util.concurrent.CountDownLatch(1)
+        val olderError = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+        val olderStatus = java.util.concurrent.atomic.AtomicReference<VlcStatus?>()
+        val olderUri = "http://127.0.0.1:8901/m/012345678901234567890123456789ab"
+        val foreignUri = "http://127.0.0.1:8901/m/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        var newerPlaylist = """{"uri":"$foreignUri","itemId":4,"own":false}"""
+        var newerReads = 0
+        Vlc.transport = { page, _, _, _ ->
+            if (Thread.currentThread().name == "held-old-status-fixture") {
+                if (page != "playlist.json") """{"state":"playing","currentplid":3}"""
+                else {
+                    olderInPlaylist.countDown()
+                    assertTrue("fixture never released old poll", releaseOlder.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    """{"uri":"$olderUri","itemId":3,"own":true}"""
+                }
+            } else if (page == "playlist.json") { newerReads++; newerPlaylist }
+            else """{"state":"playing","currentplid":4}"""
+        }
+        val older = kotlin.concurrent.thread(name = "held-old-status-fixture", isDaemon = true) {
+            try { olderStatus.set(Vlc.status("h", 1, "pw")) } catch (t: Throwable) { olderError.set(t) }
+        }
+        try {
+            assertTrue("old poll never reached playlist", olderInPlaylist.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(Vlc.status("h", 1, "pw").foreignRelay)
+        } finally {
+            releaseOlder.countDown()
+            older.join(5_000)
+        }
+        assertFalse("old poll did not finish", older.isAlive)
+        assertEquals(null, olderError.get())
+        assertTrue("delayed old response must suppress playback", olderStatus.get()?.suppressPlayback == true)
+        newerPlaylist = "{}"
+        val missed = Vlc.status("h", 1, "pw")
+        assertEquals(2, newerReads)
+        assertTrue("an older item must not displace newer foreign evidence", missed.foreignRelay)
+    }
+
 }
 
 class UpdaterTest {
@@ -374,4 +496,5 @@ class UpdaterTest {
         assertFalse(Updater.isNewer("1.0.0", "1.0.1"))
         assertFalse(Updater.isNewer("junk", "1.0.0"))
     }
+
 }
