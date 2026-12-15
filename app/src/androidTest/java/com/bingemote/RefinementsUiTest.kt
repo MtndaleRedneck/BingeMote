@@ -16,6 +16,11 @@ class RefinementsUiTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val ctx get() = inst.targetContext
     private val device = UiDevice.getInstance(inst)
+    private fun capture(name: String) {
+        // Logs-only diagnostic runs pass -e allowCaptures false: no on-device captures at all.
+        if (androidx.test.platform.app.InstrumentationRegistry.getArguments().getString("allowCaptures") == "false") return
+        device.takeScreenshot(File(ctx.getExternalFilesDir(null), name))
+    }
     private fun launch(screen: String, paired: Boolean = false) {
         val i = Intent(ctx, MainActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
@@ -47,10 +52,10 @@ class RefinementsUiTest {
         assertNotNull("missing connection reminder", reminder)
         assertTrue("connection reminder belongs below the action", reminder.visibleBounds.top > button.visibleBounds.bottom)
         assertNotNull(device.findObject(By.text("Check that your phone and PC are on the same Wi-Fi and that the app is open on the PC.")))
-        device.takeScreenshot(File(ctx.getExternalFilesDir(null), "bm-refinements-yourpc.png"))
+        capture("bm-refinements-yourpc.png")
         button.click()
         assertTrue("Pair again lost action", device.wait(Until.hasObject(By.text("Find your PC")), 30000))
-        device.takeScreenshot(File(ctx.getExternalFilesDir(null), "bm-refinements-after-pair-tap.png"))
+        capture("bm-refinements-after-pair-tap.png")
     }
     @Test fun lookAndFeelCombinesAccentAndSwitchesWithoutFlashSelector() {
         val prefs = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
@@ -74,7 +79,18 @@ class RefinementsUiTest {
                 device.displayWidth / 2, device.displayHeight * 3 / 5, 20)
             Thread.sleep(300)
         }
-        assertEquals("Accent controls should precede the three switches", expected, seen)
-        device.takeScreenshot(File(ctx.getExternalFilesDir(null), "bm-refinements-settings.png"))
+        if (seen != expected) {
+            // Allowlisted evidence only: the fixed synthetic labels and their real bounds (or
+            // "absent"). No hierarchy, no extra captures; a diagnostics failure degrades to a
+            // fixed marker and never masks the assertion itself.
+            val bounds = try {
+                expected.mapIndexed { index, label ->
+                    val rect = device.findObject(By.text(label))?.visibleBounds
+                    "$index=" + (rect?.let { "${it.left},${it.top},${it.right},${it.bottom}" } ?: "absent") + ";"
+                }.joinToString("")
+            } catch (_: Exception) { "unavailable" }
+            fail("Accent controls should precede the three switches; expected $expected but was $seen; LF_BOUNDS: $bounds")
+        }
+        capture("bm-refinements-settings.png")
     }
 }
