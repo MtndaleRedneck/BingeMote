@@ -9,6 +9,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
+import org.json.JSONObject
 import org.junit.Test
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -192,6 +193,14 @@ class HapticTickTest {
              *  Vlc side no longer contacts VLC's own port). Tests run sequentially in one
              *  process and each starts its own plaintext stub before driving the app. */
             @Volatile internal var relayTargetPort: Int = -1
+
+            /** The one item the stub has loaded: the helper-filtered identity (stable key + itemId)
+             *  and the tap stamp the real helper would compute for it. Stable across polls, like the
+             *  real helper's (SHA-256 of incarnation+itemId+item key); the app re-reads it every
+             *  relay poll and binds each transport command to it via /vlc/item-control. */
+            internal const val STUB_ITEM_URI = "hmac256:0123456789abcdef0123456789abcdef"
+            internal const val STUB_ITEM_ID = 1L
+            internal const val STUB_TAP_STAMP = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
         }
 
         val polls = AtomicInteger(0)
@@ -254,6 +263,47 @@ class HapticTickTest {
                                     reqLog += "${System.currentTimeMillis()} RELAY (streamed)"
                                     sock.close(); return@thread
                                 }
+                                if (line.contains("/vlc/item-control")) {
+                                    // The fake PC helper's verified-mutation route, mirroring the real helper:
+                                    // the stamp must name the item the stub currently has loaded before anything
+                                    // is applied; a valid command is then forwarded to the VLC stub (delay,
+                                    // failure injection, state change and command log all live there, unchanged).
+                                    val chars = CharArray(contentLength)
+                                    var off = 0
+                                    while (off < contentLength) {
+                                        val nread = r.read(chars, off, contentLength - off)
+                                        if (nread <= 0) break
+                                        off += nread
+                                    }
+                                    val j = try { JSONObject(String(chars, 0, off)) } catch (_: Exception) { null }
+                                    val query = j?.optString("query") ?: ""
+                                    val stamp = j?.optString("tapStamp") ?: ""
+                                    val intent = if (j != null && j.has("pauseIntent")) j.optString("pauseIntent") else null
+                                    val out = sock.getOutputStream()
+                                    fun icReply(code: Int, body: String) {
+                                        out.write("HTTP/1.1 $code X\r\nContent-Type: application/json\r\nContent-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body".toByteArray())
+                                        out.flush(); sock.close()
+                                    }
+                                    when {
+                                        j == null -> icReply(400, "{\"error\":\"bad relay request\"}")
+                                        stamp.length != 64 || stamp.any { it !in '0'..'9' && it !in 'a'..'f' } ->
+                                            icReply(409, "{\"error\":\"playback item required\"}")
+                                        stamp != STUB_TAP_STAMP ->
+                                            icReply(409, "{\"error\":\"playback item required\"}")
+                                        query == "command=pl_pause" && intent != "pause" && intent != "resume" ->
+                                            icReply(400, "{\"error\":\"invalid playback intent\"}")
+                                        query != "command=pl_pause" && intent != null ->
+                                            icReply(400, "{\"error\":\"invalid playback intent\"}")
+                                        else -> {
+                                            reqLog += "${System.currentTimeMillis()} ITEM-CONTROL $query"
+                                            VlcRelayForward.forwardStreaming(relayTargetPort, null,
+                                                JSONObject().put("page", "status.json").put("query", query).toString(),
+                                                sock.getOutputStream())
+                                            sock.close()
+                                        }
+                                    }
+                                    return@thread
+                                }
                                 reqLog += "${System.currentTimeMillis()} ARRIVE ${line.take(70)} failStatus=$failStatus failAuth=$failAuth state=$state"
                                 val snap: String
                                 if (line.contains("command=")) {
@@ -315,13 +365,27 @@ class HapticTickTest {
                                         out.write("HTTP/1.1 500 Internal Server Error\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
                                         out.flush(); sock.close(); return@thread
                                     }
+                                    if (line.contains("playlist.json")) {
+                                        // The helper-filtered current-item answer the phone parses: one stable
+                                        // key + itemId + tapStamp while an item is loaded, {} when stopped.
+                                        // failAuth/failStatus above already break this page too, and it answers
+                                        // with the same delay as a status page so poll timing stays faithful.
+                                        if (statusDelayMs > 0) Thread.sleep(statusDelayMs)
+                                        val pb = if (state == "stopped") "{}" else
+                                            """{"uri":"$STUB_ITEM_URI","itemId":$STUB_ITEM_ID,"tapStamp":"$STUB_TAP_STAMP"}"""
+                                        reqLog += "${System.currentTimeMillis()} RESP 200 playlist"
+                                        val out = sock.getOutputStream()
+                                        out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${pb.toByteArray().size}\r\nConnection: close\r\n\r\n$pb".toByteArray())
+                                        out.flush(); sock.close(); return@thread
+                                    }
                                     snap = state // snapshot at arrival: the response may be stale by send time
                                     polls.incrementAndGet()
                                     if (statusDelayMs > 0) Thread.sleep(statusDelayMs)
                                 }
                                 if (!line.contains("command=")) beforeStatusResponse?.invoke()
                                 reqLog += "${System.currentTimeMillis()} RESP 200 snap=$snap"
-                                val body = """{"time":30,"length":3600,"volume":128,"state":"$snap","information":{"category":{"meta":{"filename":"demo.mkv"}}}}"""
+                                val plid = if (snap == "stopped") "" else ",\"currentplid\":$STUB_ITEM_ID"
+                                val body = """{"time":30,"length":3600,"volume":128,"state":"$snap"$plid,"information":{"category":{"meta":{"filename":"demo.mkv"}}}}"""
                                 val out = sock.getOutputStream()
                                 out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body".toByteArray())
                                 out.flush(); sock.close()
