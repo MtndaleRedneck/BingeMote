@@ -244,11 +244,11 @@ class SubtitleClientTest {
             val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main)
             try {
                 val remote=RemoteState(ctx,store,scope)
+                // Establish the verified item and its tap stamp before the first listing;
+                // the first real identity can clear a listing fetched before it.
+                withContext(Dispatchers.Main){remote.pollOnce()}
                 withContext(Dispatchers.Main){remote.refreshSubtitleFiles()}
                 awaitCondition(){remote.subtitleFolder!=null}
-                // Picks bind to a verified status carrying a tapStamp (redesign fail-closed):
-                // seed the debug status (with its stamp) before any pick.
-                withContext(Dispatchers.Main){remote.debugSeedStatus()}
                 stub.delayMs=2800
                 withContext(Dispatchers.Main){remote.pickSubtitle(1)}
                 awaitCondition(){stub.requests.any{it.startsWith("POST /subtitles/select")}}
@@ -291,7 +291,8 @@ class SubtitleClientTest {
                 // first establishes the media identity ("a new video clears the remembered
                 // subtitle pick", RemoteState.kt:330-341), so refresh after the poll.
                 withContext(Dispatchers.Main){remote.pollOnce()}
-                withContext(Dispatchers.Main){remote.refreshSubtitleFiles()};delay(300)
+                withContext(Dispatchers.Main){remote.refreshSubtitleFiles()}
+                awaitCondition(){remote.subtitleFolder!=null}
                 stub.delayMs=700;stub.failLoadOnly=true
                 withContext(Dispatchers.Main){remote.loadSubtitleFile(remote.subtitleFolder!!.files.single())}
                 delay(200)
@@ -329,7 +330,8 @@ class SubtitleClientTest {
                 // Poll first (verified status + media identity), then refresh - a refresh
                 // before the first poll loses the listing to the poll (RemoteState.kt:330-341).
                 withContext(Dispatchers.Main){remote.pollOnce()}
-                withContext(Dispatchers.Main){remote.refreshSubtitleFiles()};delay(300)
+                withContext(Dispatchers.Main){remote.refreshSubtitleFiles()}
+                awaitCondition(){remote.subtitleFolder!=null}
                 stub.delayMs=2500
                 withContext(Dispatchers.Main){remote.loadSubtitleFile(remote.subtitleFolder!!.files.single())}
                 delay(300)
