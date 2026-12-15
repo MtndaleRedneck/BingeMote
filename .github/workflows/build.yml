@@ -157,7 +157,7 @@ jobs:
         # publicly downloadable, and withheld builds must never publish (run
         # 45029656665's helper job exposed the installer until deleted).
         # only == 'all' too: hidden builds stage privately below, never here.
-        if: github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all'
+        if: github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper'
         with:
           name: BingeMote-PC-raw
           path: helper/out/BingeMote.exe
@@ -172,7 +172,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         # Publish-path only (see BingeMote-PC-raw gate above).
-        if: github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all'
+        if: github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper'
         with:
           name: BingeMote-PC
           path: BingeMote-PC-*.exe
