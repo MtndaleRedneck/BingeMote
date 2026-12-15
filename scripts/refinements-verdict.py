@@ -9,21 +9,66 @@ TESTS = {
     "yourPcCaptionAndPairButtonFit": "your_pc_caption",
     "lookAndFeelCombinesAccentAndSwitchesWithoutFlashSelector": "look_and_feel",
 }
+PREFIX_TESTS = {
+    "com.bingemote.NotificationTapMatrixTest": (
+        "startupBareUntilFirstConnectedPoll",
+        "connectedAllFiveAcknowledgeOnce",
+        "lostConnectionWithdrawsCardAndLeaksNothing",
+        "appOffSuppressesAllFive",
+        "systemOffSuppressesAllFive",
+        "unknownAndStartNeverAcknowledge",
+    ),
+    "com.bingemote.HapticTickTest": (
+        "actionFiresTick",
+        "appSettingOffSuppressesTick",
+        "systemSwitchOffSuppressesTick",
+        "pollNeverTicks",
+    ),
+    "com.bingemote.ImmediateFlipTest": (
+        "glyphFlipsBeforeVlcAnswersAndNeverRevertsOnSuccess",
+        "disconnectedPlayIsTappableNoOp",
+        "knownLostConnectionDoesNotFlip",
+        "rapidDoubleTapEndsConsistentWithPc",
+        "staleInflightPollDoesNotUndoFlip",
+        "pollPausedAfterEpochCheckCannotOverwriteNewerPlay",
+        "pollCannotRevertPlayBeforeCommandDelivery",
+        "staleFailedPollCannotInvalidateNewerAction",
+        "reversedDeliveryDoubleTapPreservesParity",
+        "throwingOptimisticPostReleasesPendingAndPollingResumes",
+        "cancelledBeforeCoroutineEntryReleasesPendingAndPollingResumes",
+        "heldStatusReturnAfterDestructionCannotPost",
+        "heldPlaybackFailureAfterDestructionCannotRevert",
+        "lateFailureDoesNotStompNewerPress",
+    ),
+    "com.bingemote.DisconnectedPlaybackTest": (
+        "appDisconnectedTapKeepsStateAndSendsNothing",
+        "disconnectedPresentationReadsZeroButKeepsCache",
+        "appLostConnectionDoesNotFlipCachedPausedState",
+    ),
+}
 FIELDS = ("class", "test", "current", "numtests")
 LOOK_AND_FEEL = "lookAndFeelCombinesAccentAndSwitchesWithoutFlashSelector"
 BOUNDS = re.compile(
     r"java\.lang\.AssertionError: Accent controls should precede the three switches; "
     r"expected \[[^\r\n]*\] but was \[[^\r\n]*\]; "
-    r"LF_BOUNDS: ((?:[0-4]=(?:absent|-?\d{1,5}(?:,-?\d{1,5}){3});){5})",
+    r"LF_BOUNDS: ((?:[0-4]=(?:absent|-?\d{1,5}(?:,-?\d{1,5}){3});){5}|unavailable)"
+    r"(?:; LF_PREFIX: ([01]{2})((?:/[0-4x]{5}){1,24}))?",
     re.ASCII,
 )
 
 
-def verdict(lines):
+def verdict(lines, scope="isolated"):
+    if scope not in ("isolated", "prefix"):
+        raise ValueError
+    classes = dict(PREFIX_TESTS) if scope == "prefix" else {}
+    classes[CLASS] = tuple(TESTS)
+    expected_tests = {(cls, name) for cls, names in classes.items() for name in names}
+    expected_order = [cls for cls, names in classes.items() for _ in names]
+    count = len(expected_tests)
     pending, started, ended, ordinals = {}, {}, {}, set()
     final, section = False, False
     summaries = []
-    bounds = None
+    bounds, initial, samples = None, None, None
     for line in lines:
         if line.startswith(("INSTRUMENTATION_FAILED", "INSTRUMENTATION_ABORTED", "INSTRUMENTATION_RESULT: shortMsg=")):
             raise ValueError
@@ -39,34 +84,41 @@ def verdict(lines):
                 pending[key] = value
         elif line.startswith("INSTRUMENTATION_STATUS_CODE:"):
             code = line.partition(":")[2].strip()
-            name = pending.get("test")
-            ordinal = pending.get("current")
-            if (section or final or name not in TESTS or pending.get("class") != CLASS
-                    or pending.get("numtests") != "3" or ordinal not in ("1", "2", "3")):
+            cls, name = pending.get("class"), pending.get("test")
+            test = (cls, name)
+            ordinal = pending.get("current", "")
+            if (section or final or test not in expected_tests or pending.get("numtests") != str(count)
+                    or not re.fullmatch(r"[1-9][0-9]?", ordinal) or int(ordinal) > count
+                    or expected_order[int(ordinal) - 1] != cls):
                 raise ValueError
             if "stack" in pending and code in ("0", "1"):
                 raise ValueError
             if code == "1":
-                if name in started or ordinal in ordinals or set(started) != set(ended):
+                if test in started or ordinal in ordinals or set(started) != set(ended) or int(ordinal) != len(started) + 1:
                     raise ValueError
-                started[name] = ordinal
+                started[test] = ordinal
                 ordinals.add(ordinal)
             elif code in ("0", "-1", "-2"):
-                if started.get(name) != ordinal or name in ended:
+                if started.get(test) != ordinal or test in ended:
                     raise ValueError
-                ended[name] = code
+                ended[test] = code
                 # Only the stack field of this test's own assertion-failure record counts.
-                if name == LOOK_AND_FEEL and code == "-2":
+                if test == (CLASS, LOOK_AND_FEEL) and code == "-2":
                     match = BOUNDS.fullmatch(pending.get("stack", ""))
                     if match:
-                        values = [entry.split("=") for entry in match[1].rstrip(";").split(";")]
-                        if [key for key, _ in values] == list("01234"):
-                            bounds = [value for _, value in values]
+                        if match[1] != "unavailable":
+                            values = [entry.split("=") for entry in match[1].rstrip(";").split(";")]
+                            if [key for key, _ in values] == list("01234"):
+                                bounds = [value for _, value in values]
+                        if scope == "prefix" and match[2]:
+                            candidate = match[3].lstrip("/").split("/")
+                            if all(sorted(row.replace("x", "")) == list("01234"[:len(row.replace("x", ""))]) for row in candidate):
+                                initial, samples = match[2], candidate
             else:
                 raise ValueError
             pending.clear()
         elif line.startswith("INSTRUMENTATION_RESULT: stream="):
-            if section or pending or set(ended) != set(TESTS):
+            if section or pending or set(ended) != expected_tests:
                 raise ValueError
             section = True
         elif line.startswith("INSTRUMENTATION_CODE:"):
@@ -78,11 +130,22 @@ def verdict(lines):
                 raise ValueError
             summaries.append(line)
     failed = sum(code != "0" for code in ended.values())
-    expected = ["FAILURES!!!", f"Tests run: 3,  Failures: {failed}"] if failed else ["OK (3 tests)"]
+    expected = ["FAILURES!!!", f"Tests run: {count},  Failures: {failed}"] if failed else [f"OK ({count} tests)"]
     if not final or len(summaries) != len(expected) or any(a.split() != b.split() for a, b in zip(summaries, expected)):
         raise ValueError
+    if scope == "prefix":
+        for cls, names in PREFIX_TESTS.items():
+            passed = sum(ended[(cls, name)] == "0" for name in names)
+            print(f"{cls.split('.')[-1]}: {passed}/{len(names)} passed")
     for name, label in TESTS.items():
-        print(f"{label}: {'PASS' if ended[name] == '0' else 'FAIL'}")
+        test = (CLASS, name)
+        order = f" (ordinal {started[test]})" if scope == "prefix" else ""
+        print(f"{label}: {'PASS' if ended[test] == '0' else 'FAIL'}{order}")
+    if initial is not None:
+        print(f"initial_notification_controls: {initial[0]}")
+        print(f"initial_notification_permission: {initial[1]}")
+        for i, row in enumerate(samples, 1):
+            print(f"viewport_{i}_label_ranks: {row}")
     if bounds is not None:
         for label, value in zip(("section", "accent", "vibrate", "shade", "pc_volume"), bounds):
             print(f"{label}_bounds: {value}")
@@ -91,7 +154,7 @@ def verdict(lines):
 
 if __name__ == "__main__":
     try:
-        sys.exit(verdict(Path(sys.argv[1]).read_text(errors="replace").splitlines()))
+        sys.exit(verdict(Path(sys.argv[1]).read_text(errors="replace").splitlines(), sys.argv[2] if len(sys.argv) > 2 else "isolated"))
     except (OSError, ValueError):
         print("Refinements diagnosis: INVALID OR INCOMPLETE RUNNER OUTPUT")
         sys.exit(1)

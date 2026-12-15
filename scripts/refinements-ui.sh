@@ -1,26 +1,39 @@
 set -euo pipefail
 mkdir -p refinements-evidence
-adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
-adb shell wm size 1080x2310
-adb shell wm density 480
-adb shell settings put system font_scale 1.0
-adb shell settings put global hide_error_dialogs 1
-adb shell am start -n com.bingemote/.MainActivity --es screen main --es statuscase cur-g
-sleep 5
-adb shell input keyevent 4
-adb shell am force-stop com.bingemote
-if [ "${REFINEMENTS_LOGS_ONLY:-false}" = "true" ]; then
+prepare_device() {
+  adb install -r app/build/outputs/apk/debug/app-debug.apk || return 1
+  adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk || return 1
+  adb shell wm size 1080x2310 || return 1
+  adb shell wm density 480 || return 1
+  adb shell settings put system font_scale 1.0 || return 1
+  adb shell settings put global hide_error_dialogs 1 || return 1
+  adb shell am start -n com.bingemote/.MainActivity --es screen main --es statuscase cur-g || return 1
+  sleep 5 || return 1
+  adb shell input keyevent 4 || return 1
+  adb shell am force-stop com.bingemote || return 1
+}
+if [ "${REFINEMENTS_LOGS_ONLY:-false}" = "true" ] || [ "${REFINEMENTS_LOGS_PREFIX:-false}" = "true" ]; then
   umask 077
   raw=$(mktemp)
   trap 'rm -f "$raw"' EXIT
-  if ! adb shell am instrument -w -r -e allowCaptures false -e class com.bingemote.RefinementsUiTest com.bingemote.test/androidx.test.runner.AndroidJUnitRunner >"$raw" 2>&1; then
+  if ! (prepare_device) >"$raw" 2>&1; then
+    echo 'Refinements diagnosis: DEVICE SETUP FAILURE'
+    exit 1
+  fi
+  scope=isolated
+  classes=com.bingemote.RefinementsUiTest
+  if [ "${REFINEMENTS_LOGS_PREFIX:-false}" = "true" ]; then
+    scope=prefix
+    classes=com.bingemote.NotificationTapMatrixTest,com.bingemote.HapticTickTest,com.bingemote.ImmediateFlipTest,com.bingemote.DisconnectedPlaybackTest,com.bingemote.RefinementsUiTest
+  fi
+  if ! adb shell am instrument -w -r -e allowCaptures false -e refinementsScope "$scope" -e class "$classes" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner >"$raw" 2>&1; then
     echo 'Refinements diagnosis: TRANSPORT FAILURE'
     exit 1
   fi
-  python3 scripts/refinements-verdict.py "$raw"
+  python3 scripts/refinements-verdict.py "$raw" "$scope"
   exit
 fi
+prepare_device
 adb shell am instrument -w -r -e class com.bingemote.NotificationTapMatrixTest,com.bingemote.HapticTickTest,com.bingemote.ImmediateFlipTest,com.bingemote.DisconnectedPlaybackTest,com.bingemote.RefinementsUiTest,com.bingemote.StoreMigrationTest,com.bingemote.SubtitleSheetTest,com.bingemote.SubtitleClientTest,com.bingemote.SubtitleJournalTest com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee refinements-evidence/tests.txt
 for capture in refinements-yourpc refinements-settings refinements-after-pair-tap subtitle-sheet subtitle-sheet-large-font; do
   adb exec-out cat "/sdcard/Android/data/com.bingemote/files/bm-$capture.png" > "refinements-evidence/$capture.png"
