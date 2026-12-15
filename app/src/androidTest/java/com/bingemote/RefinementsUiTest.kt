@@ -63,6 +63,12 @@ class RefinementsUiTest {
         Store(ctx)
         assertFalse("old ring preference was not retired", prefs.contains("cancelStyle"))
         assertFalse("old flash preference was not retired", prefs.contains("buttonFlash"))
+        val prefix = InstrumentationRegistry.getArguments().getString("refinementsScope") == "prefix"
+        val initial = if (prefix) runCatching {
+            listOf(prefs.getBoolean("lockScreenControls", true), MediaControls.allowed(ctx))
+                .joinToString("") { if (it) "1" else "0" }
+        }.getOrNull() else null
+        val samples = mutableListOf<String>()
         launch("settings")
         val deadline = System.currentTimeMillis() + 30000
         val expected = listOf("Look & feel", "Accent color", "Vibrate on press",
@@ -72,8 +78,15 @@ class RefinementsUiTest {
             for (retired in listOf("Feel", "Button flash", "All buttons", "Skip rings only", "Cancel button style")) {
                 assertFalse("Retired control still visible: $retired", FreshUi.has(retired))
             }
-            expected.mapNotNull { label -> device.findObject(By.text(label))?.let { label to it.visibleBounds.top } }
-                .sortedBy { it.second }.forEach { (label, _) -> if (label !in seen) seen += label }
+            val viewport = expected.mapNotNull { label -> device.findObject(By.text(label))?.let { label to it.visibleBounds.top } }
+                .sortedBy { it.second }
+            viewport.forEach { (label, _) -> if (label !in seen) seen += label }
+            if (prefix && samples.size < 24) {
+                // Reuse the exact assertion's viewport scan, with no extra accessibility reads.
+                samples += expected.joinToString("") { label ->
+                    viewport.indexOfFirst { it.first == label }.let { if (it < 0) "x" else it.toString() }
+                }
+            }
             if (seen.size == expected.size && FreshUi.has("Phone can't connect?")) break
             device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5,
                 device.displayWidth / 2, device.displayHeight * 3 / 5, 20)
@@ -89,7 +102,9 @@ class RefinementsUiTest {
                     "$index=" + (rect?.let { "${it.left},${it.top},${it.right},${it.bottom}" } ?: "absent") + ";"
                 }.joinToString("")
             } catch (_: Exception) { "unavailable" }
-            fail("Accent controls should precede the three switches; expected $expected but was $seen; LF_BOUNDS: $bounds")
+            val prefixNote = if (initial != null && samples.isNotEmpty())
+                "; LF_PREFIX: $initial/${samples.joinToString("/")}" else ""
+            fail("Accent controls should precede the three switches; expected $expected but was $seen; LF_BOUNDS: $bounds$prefixNote")
         }
         capture("bm-refinements-settings.png")
     }

@@ -17,6 +17,7 @@ import java.util.Locale
  */
 object PreconditionDiag {
     fun capture(tag: String, what: String, waitStartedAt: Long, extras: String = "") {
+        if (InstrumentationRegistry.getArguments().getString("allowCaptures") == "false") return
         runCatching {
             val inst = InstrumentationRegistry.getInstrumentation()
             val device = UiDevice.getInstance(inst)
