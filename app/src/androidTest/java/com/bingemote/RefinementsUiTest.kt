@@ -73,26 +73,27 @@ class RefinementsUiTest {
         val deadline = System.currentTimeMillis() + 30000
         val expected = listOf("Look & feel", "Accent color", "Vibrate on press",
             "Notification shade controls", "Show volume on PC screen")
-        val seen = mutableListOf<String>()
+        val order = LookAndFeelViewportOrder(expected)
         while (System.currentTimeMillis() < deadline) {
             for (retired in listOf("Feel", "Button flash", "All buttons", "Skip rings only", "Cancel button style")) {
                 assertFalse("Retired control still visible: $retired", FreshUi.has(retired))
             }
             val viewport = expected.mapNotNull { label -> device.findObject(By.text(label))?.let { label to it.visibleBounds.top } }
                 .sortedBy { it.second }
-            viewport.forEach { (label, _) -> if (label !in seen) seen += label }
+            order.observe(viewport)
             if (prefix && samples.size < 24) {
                 // Reuse the exact assertion's viewport scan, with no extra accessibility reads.
                 samples += expected.joinToString("") { label ->
                     viewport.indexOfFirst { it.first == label }.let { if (it < 0) "x" else it.toString() }
                 }
             }
-            if (seen.size == expected.size && FreshUi.has("Phone can't connect?")) break
+            if (order.allSeen && FreshUi.has("Phone can't connect?") &&
+                (order.proven || order.inverted)) break
             device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5,
                 device.displayWidth / 2, device.displayHeight * 3 / 5, 20)
             Thread.sleep(300)
         }
-        if (seen != expected) {
+        if (!order.proven) {
             // Allowlisted evidence only: the fixed synthetic labels and their real bounds (or
             // "absent"). No hierarchy, no extra captures; a diagnostics failure degrades to a
             // fixed marker and never masks the assertion itself.
@@ -104,8 +105,33 @@ class RefinementsUiTest {
             } catch (_: Exception) { "unavailable" }
             val prefixNote = if (initial != null && samples.isNotEmpty())
                 "; LF_PREFIX: $initial/${samples.joinToString("/")}" else ""
-            fail("Accent controls should precede the three switches; expected $expected but was $seen; LF_BOUNDS: $bounds$prefixNote")
+            val outcome = if (order.inverted) "inverted" else "unproved"
+            fail("Accent controls should precede the three switches; expected $expected but was [order=$outcome, seen=${order.labelsSeen}]; LF_BOUNDS: $bounds$prefixNote")
         }
         capture("bm-refinements-settings.png")
+    }
+}
+
+/** Compare positions only within one viewport; an adjacent-pair chain can span overlapping viewports. */
+internal class LookAndFeelViewportOrder(private val expected: List<String>) {
+    private val seen = mutableSetOf<String>()
+    private val adjacent = BooleanArray(expected.size - 1)
+    val labelsSeen: List<String> get() = expected.filter { it in seen }
+    val allSeen: Boolean get() = expected.all { it in seen }
+    var inverted: Boolean = false
+        private set
+    val proven: Boolean get() = allSeen && !inverted && adjacent.all { it }
+
+    fun observe(viewport: List<Pair<String, Int>>) {
+        val tops = viewport.toMap()
+        seen.addAll(tops.keys)
+        for (i in expected.indices) {
+            val above = tops[expected[i]] ?: continue
+            for (j in i + 1 until expected.size) {
+                val below = tops[expected[j]] ?: continue
+                if (above > below) inverted = true
+                if (j == i + 1 && above < below) adjacent[i] = true
+            }
+        }
     }
 }
