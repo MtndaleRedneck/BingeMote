@@ -25,6 +25,7 @@ import java.io.File
  */
 class FailureDumpRule : TestWatcher() {
     private var testStartedAt = 0L
+    private fun capturesEnabled() = InstrumentationRegistry.getArguments().getString("allowCaptures") != "false"
 
     override fun starting(description: Description) {
         try {
@@ -42,6 +43,7 @@ class FailureDumpRule : TestWatcher() {
         val inst = InstrumentationRegistry.getInstrumentation()
         val device = UiDevice.getInstance(inst)
         val dir = inst.targetContext.getExternalFilesDir(null) ?: return
+        val capture = capturesEnabled()
         val tag = description.methodName ?: "unknown"
         val t0 = System.currentTimeMillis() // rule/test start, not app launch
         var n = 0
@@ -50,27 +52,31 @@ class FailureDumpRule : TestWatcher() {
             val title = dialog.text ?: "unknown"
             val pkg = dialog.applicationPackage ?: "unknown"
             n += 1
-            // BEFORE capture for every dialog seen at test start, any identity.
-            runCatching { device.takeScreenshot(File(dir, "bm-andialog-$tag-$n-before.png")) }
-            runCatching { device.dumpWindowHierarchy(File(dir, "bm-andialog-$tag-$n-before.uix")) }
-            runCatching {
-                File(dir, "bm-dismissed-dialogs.txt").appendText(
-                    "test=$tag tSinceTestStart=${System.currentTimeMillis() - t0}ms title=$title pkg=$pkg\n")
+            if (capture) {
+                // BEFORE capture for every dialog seen at test start, any identity.
+                runCatching { device.takeScreenshot(File(dir, "bm-andialog-$tag-$n-before.png")) }
+                runCatching { device.dumpWindowHierarchy(File(dir, "bm-andialog-$tag-$n-before.uix")) }
+                runCatching {
+                    File(dir, "bm-dismissed-dialogs.txt").appendText(
+                        "test=$tag tSinceTestStart=${System.currentTimeMillis() - t0}ms title=$title pkg=$pkg\n")
+                }
             }
             // Exact identity: the known system ANR dialog for the emulator's Pixel
             // Launcher, served by the system ("android" package). Anything else -
             // BingeMote, another app, unknown title or source - fails explicitly.
             if (title != "Pixel Launcher isn't responding" || pkg != "android") {
-                throw AssertionError("ANR dialog at test start, not dismissed (captured): title=$title pkg=$pkg")
+                throw AssertionError(if (capture) "ANR dialog at test start, not dismissed (captured): title=$title pkg=$pkg"
+                    else "Unexpected ANR dialog at test start, not dismissed")
             }
             device.findObject(By.text("Wait"))?.click()
             Thread.sleep(500)
         }
         device.findObject(By.textContains("isn't responding"))?.let { dialog ->
-            runCatching { device.takeScreenshot(File(dir, "bm-andialog-$tag-persistent.png")) }
-            throw AssertionError("ANR dialog persists after bounded dismissal: ${dialog.text}")
+            if (capture) runCatching { device.takeScreenshot(File(dir, "bm-andialog-$tag-persistent.png")) }
+            throw AssertionError(if (capture) "ANR dialog persists after bounded dismissal: ${dialog.text}"
+                else "ANR dialog persists after bounded dismissal")
         }
-        if (n > 0) {
+        if (capture && n > 0) {
             // AFTER capture once the dialog cleared, so recovery is evidenced too.
             runCatching { device.takeScreenshot(File(dir, "bm-andialog-$tag-after.png")) }
         }
@@ -85,6 +91,7 @@ class FailureDumpRule : TestWatcher() {
         device.executeShellCommand(cmd).lineSequence().filter(keep).joinToString("\n", postfix = "\n")
 
     private fun captureGroundTruth(e: Throwable?, description: Description, suffix: String) {
+        if (!capturesEnabled()) return
         try {
             val inst = InstrumentationRegistry.getInstrumentation()
             val device = UiDevice.getInstance(inst)
