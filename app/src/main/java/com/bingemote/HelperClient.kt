@@ -427,7 +427,7 @@ object HelperClient {
         val body = JSONObject()
             .put("path", relPath).put("httpPort", httpPort).put("httpPassword", httpPassword).put("fullscreen", fullscreen)
         if (resume != null) body.put("resume", resume)
-        return JSONObject(postForBody(host, port, "/movies/play", body, token, expectedRecord = expectedRecord))
+        return JSONObject(postForBody(host, port, "/movies/play", body, token, 25000, expectedRecord = expectedRecord))
     }
 
     /** post() that returns the response body (/movies/play answers carry the resume question). */
