@@ -28,6 +28,12 @@ class SubtitleClientTest {
         val requests = CopyOnWriteArrayList<String>()
         private val server = ServerSocket(0)
         val port = server.localPort
+        // The redesign refuses every non-paired plaintext call client-side (RequestGate in
+        // HelperClient.secureOpen): subtitle traffic only flows TLS-pinned to the stored pairing.
+        // The stub therefore also serves the same fixture over the fixture TLS context so tests
+        // can pair to it through the production save path.
+        private val tlsServer = AutoSetupCheckTest.HelperTls.context.serverSocketFactory.createServerSocket(0)
+        val tlsPort = tlsServer.localPort
         @Volatile var oldPc = false
         @Volatile var errorCode = 0
         @Volatile var unknown = false
@@ -37,9 +43,11 @@ class SubtitleClientTest {
         @Volatile var responseBytes = 0
         @Volatile var delayMs = 0L
         @Volatile var running = true
-        init { thread(isDaemon = true) {
+        init { thread(isDaemon = true) { serveLoop(server) }
+            thread(isDaemon = true) { serveLoop(tlsServer) } }
+        private fun serveLoop(sock_server: ServerSocket) {
             while (running) try {
-                server.accept().use { sock ->
+                sock_server.accept().use { sock ->
                     val reader = sock.getInputStream().bufferedReader()
                     val line = reader.readLine() ?: ""
                     val headers = mutableListOf<String>()
@@ -48,7 +56,8 @@ class SubtitleClientTest {
                     val body = CharArray(len); var n = 0
                     while (n < len) { val k = reader.read(body, n, len-n); if (k < 0) break; n += k }
                     requests.add(line + "\n" + headers.joinToString("\n") + "\n" + String(body))
-                    val json = if (failLoadOnly && line.contains("/subtitles/load")) """{"unknown":true,"error":"uncertain"}""" else if (unavailableList && line.contains("/subtitles/list")) """{"mediaId":"opaque-movie","files":[],"unavailable":true}""" else if (emptyMedia && line.contains("/subtitles/list")) """{"mediaId":"","files":[]}""" else if (errorCode > 0) """{"error":"fixture rejection","unknown":$unknown}""" else if (line.contains("/subtitles/list")) """{"mediaId":"opaque-movie","files":[{"id":"opaque-file","name":"Movie.en.srt","trackIds":[]}]}""" else if (line.contains("/subtitles/media")) """{"mediaId":"opaque-movie"}""" else """{"ok":true}"""
+                    val bodyText = String(body, 0, n)
+                    val json = if (line.contains("/vlc/relay") && bodyText.contains("playlist.json")) """{"uri":"${HapticTickTest.StatusStub.STUB_ITEM_URI}","itemId":${HapticTickTest.StatusStub.STUB_ITEM_ID},"tapStamp":"${HapticTickTest.StatusStub.STUB_TAP_STAMP}"}""" else if (line.contains("/vlc/relay")) """{"time":30,"length":3600,"volume":128,"state":"playing","currentplid":${HapticTickTest.StatusStub.STUB_ITEM_ID},"information":{"category":{"meta":{"filename":"demo.mkv"}}}}""" else if (failLoadOnly && line.contains("/subtitles/load")) """{"unknown":true,"error":"uncertain"}""" else if (unavailableList && line.contains("/subtitles/list")) """{"mediaId":"opaque-movie","files":[],"unavailable":true}""" else if (emptyMedia && line.contains("/subtitles/list")) """{"mediaId":"","files":[]}""" else if (errorCode > 0) """{"error":"fixture rejection","unknown":$unknown}""" else if (line.contains("/subtitles/list")) """{"mediaId":"opaque-movie","files":[{"id":"opaque-file","name":"Movie.en.srt","trackIds":[]}]}""" else if (line.contains("/subtitles/media")) """{"mediaId":"opaque-movie"}""" else """{"ok":true}"""
                     val code = if (failLoadOnly && line.contains("/subtitles/load")) "503 Fixture" else if (oldPc) "404 Not Found" else if (errorCode > 0) "$errorCode Fixture" else "200 OK"
                     if (delayMs > 0) Thread.sleep(delayMs)
                     val bytes = if (responseBytes > 0) ByteArray(responseBytes) { 32 } else json.toByteArray()
@@ -56,16 +65,31 @@ class SubtitleClientTest {
                 }
             } catch (_: Exception) { }
         } }
-        override fun close() { running = false; server.close() }
+        override fun close() { running = false; server.close(); tlsServer.close() }
+    }
+    /** Pair to the stub's TLS role with a GIVEN token through the production SecurePairSave
+     *  path (same shape as HapticTickTest.pairWithHelper, token parameterized): the
+     *  token-swap lifecycle test needs re-pairs with distinct credentials. */
+    private fun pairStubWithToken(store: Store, tlsPort: Int, token: String) {
+        val pin = AutoSetupCheckTest.HelperTls.pinHex
+        val c = PairedCredential.of(PairedCredential.newPcId(), pin, "127.0.0.1", tlsPort, token)!!
+        val outcome = SecurePairSave.save(store.securePairStore, c.host, c.port, "FakePC", "fixture",
+            SecureHttp.BoundPin(pin, token), c.pcId)
+        org.junit.Assert.assertEquals(SecurePairSave.Outcome.SAVED, outcome)
     }
     @Test fun listIsReadOnlyAndLoadSendsOpaqueIdsWithPairingToken() {
         Stub().use { stub ->
-            val listing = HelperClient.subtitleFiles("127.0.0.1", stub.port, "fixture-token")
+            // The redesign sends subtitle traffic only TLS-pinned to the stored pairing
+            // (RequestGate): pair for real, then the wire shows the pairing's own token.
+            val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+            val store=Store(ctx); HapticTickTest.pairWithHelper(store, stub.tlsPort, "fixture")
+            val pairToken=(store.helperPairing() as? PairedCredential.State.Secure)!!.credential.token
+            val listing = HelperClient.subtitleFiles("127.0.0.1", stub.tlsPort, pairToken)
             assertEquals("Movie.en.srt", listing.files.single().name)
             assertEquals(1, stub.requests.size)
             assertTrue(stub.requests.single().startsWith("GET /subtitles/list"))
-            assertTrue(stub.requests.single().contains("X-BingeMote-Token: fixture-token", true))
-            assertTrue(HelperClient.loadSubtitle("127.0.0.1",stub.port,"fixture-token",listing.mediaId,listing.files.single().id))
+            assertTrue(stub.requests.single().contains("X-BingeMote-Token: $pairToken", true))
+            assertTrue(HelperClient.loadSubtitle("127.0.0.1",stub.tlsPort,pairToken,listing.mediaId,listing.files.single().id))
             val request = stub.requests.last()
             assertTrue(request.startsWith("POST /subtitles/load"))
             assertTrue(request.contains("opaque-movie")); assertTrue(request.contains("opaque-file"))
@@ -77,7 +101,7 @@ class SubtitleClientTest {
         Stub().use { stub ->
             stub.oldPc = true
             HapticTickTest.seedPrefs(ctx,false,stub.port)
-            val store = Store(ctx);store.helperToken="fixture";store.helperPort=stub.port
+            val store = Store(ctx); HapticTickTest.pairWithHelper(store, stub.tlsPort, "fixture")
             val scope = CoroutineScope(SupervisorJob()+Dispatchers.Main)
             try {
                 val remote = RemoteState(ctx,store,scope)
@@ -102,7 +126,7 @@ class SubtitleClientTest {
         Stub().use { stub ->
             stub.unavailableList = true
             HapticTickTest.seedPrefs(ctx,false,stub.port)
-            val store = Store(ctx);store.helperToken="fixture";store.helperPort=stub.port
+            val store = Store(ctx); HapticTickTest.pairWithHelper(store, stub.tlsPort, "fixture")
             val scope = CoroutineScope(SupervisorJob()+Dispatchers.Main)
             try {
                 val remote = RemoteState(ctx,store,scope)
@@ -131,7 +155,7 @@ class SubtitleClientTest {
         Stub().use { stub ->
             stub.errorCode = 503
             HapticTickTest.seedPrefs(ctx,false,stub.port)
-            val store = Store(ctx);store.helperToken="fixture";store.helperPort=stub.port
+            val store = Store(ctx); HapticTickTest.pairWithHelper(store, stub.tlsPort, "fixture")
             val scope = CoroutineScope(SupervisorJob()+Dispatchers.Main)
             try {
                 val remote = RemoteState(ctx,store,scope)
@@ -150,15 +174,21 @@ class SubtitleClientTest {
     @Test fun selectFallsBackOnlyForExplicit404() {
         Stub().use { stub ->
             stub.oldPc = true
-            assertFalse(HelperClient.selectSubtitle("127.0.0.1",stub.port,"fixture",-1))
+            val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+            val store=Store(ctx); HapticTickTest.pairWithHelper(store, stub.tlsPort, "fixture")
+            val pairToken=(store.helperPairing() as? PairedCredential.State.Secure)!!.credential.token
+            assertFalse(HelperClient.selectSubtitle("127.0.0.1",stub.tlsPort,pairToken,-1))
             stub.oldPc = false
-            assertTrue(HelperClient.selectSubtitle("127.0.0.1",stub.port,"fixture",-1))
+            assertTrue(HelperClient.selectSubtitle("127.0.0.1",stub.tlsPort,pairToken,-1))
         }
     }
     @Test fun oversizedSubtitleResponseIsRejected() {
         Stub().use { stub ->
             stub.responseBytes = 524289
-            try { HelperClient.subtitleFiles("127.0.0.1",stub.port,"fixture"); fail("oversize accepted") }
+            val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+            val store=Store(ctx); HapticTickTest.pairWithHelper(store, stub.tlsPort, "fixture")
+            val pairToken=(store.helperPairing() as? PairedCredential.State.Secure)!!.credential.token
+            try { HelperClient.subtitleFiles("127.0.0.1",stub.tlsPort,pairToken); fail("oversize accepted") }
             catch (_: HelperClient.Unreachable) { }
         }
     }
@@ -166,8 +196,11 @@ class SubtitleClientTest {
     @Test fun delayedSelectAndErrorNeverMasqueradeAs404Fallback() {
         Stub().use { stub ->
             stub.delayMs = 2300
+            val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+            val store=Store(ctx); HapticTickTest.pairWithHelper(store, stub.tlsPort, "fixture")
+            val pairToken=(store.helperPairing() as? PairedCredential.State.Secure)!!.credential.token
             val start=System.nanoTime()
-            assertTrue(HelperClient.selectSubtitle("127.0.0.1",stub.port,"fixture",-1))
+            assertTrue(HelperClient.selectSubtitle("127.0.0.1",stub.tlsPort,pairToken,-1))
             assertTrue((System.nanoTime()-start)/1_000_000 >= 2000)
         }
         ServerSocket(0).use { absent ->
@@ -182,7 +215,7 @@ class SubtitleClientTest {
         Stub().use { stub ->
             stub.delayMs=3000
             HapticTickTest.seedPrefs(ctx,false,stub.port)
-            val store=Store(ctx);store.helperToken="fixture";store.helperPort=stub.port
+            val store=Store(ctx); HapticTickTest.pairWithHelper(store, stub.tlsPort, "fixture")
             val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main)
             try {
                 val remote=RemoteState(ctx,store,scope)
@@ -207,12 +240,15 @@ class SubtitleClientTest {
         java.io.File(ctx.filesDir,"subtitle-operations.json").delete()
         Stub().use { stub ->
             HapticTickTest.seedPrefs(ctx,false,stub.port)
-            val store=Store(ctx);store.helperToken="fixture";store.helperPort=stub.port
+            val store=Store(ctx); HapticTickTest.pairWithHelper(store, stub.tlsPort, "fixture")
             val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main)
             try {
                 val remote=RemoteState(ctx,store,scope)
                 withContext(Dispatchers.Main){remote.refreshSubtitleFiles()}
                 awaitCondition(){remote.subtitleFolder!=null}
+                // Picks bind to a verified status carrying a tapStamp (redesign fail-closed):
+                // seed the debug status (with its stamp) before any pick.
+                withContext(Dispatchers.Main){remote.debugSeedStatus()}
                 stub.delayMs=2800
                 withContext(Dispatchers.Main){remote.pickSubtitle(1)}
                 awaitCondition(){stub.requests.any{it.startsWith("POST /subtitles/select")}}
@@ -230,10 +266,13 @@ class SubtitleClientTest {
     @Test fun typedSubtitleRejectionDistinguishesPostMutationUnknown() {
         Stub().use {stub->
             stub.errorCode=409
-            try{HelperClient.loadSubtitle("127.0.0.1",stub.port,"fixture","movie","file");fail("rejection accepted")}
+            val ctx=InstrumentationRegistry.getInstrumentation().targetContext
+            val store=Store(ctx); HapticTickTest.pairWithHelper(store, stub.tlsPort, "fixture")
+            val pairToken=(store.helperPairing() as? PairedCredential.State.Secure)!!.credential.token
+            try{HelperClient.loadSubtitle("127.0.0.1",stub.tlsPort,pairToken,"movie","file");fail("rejection accepted")}
             catch (_:HelperClient.SubtitleRejected){}
             stub.unknown=true
-            try{HelperClient.loadSubtitle("127.0.0.1",stub.port,"fixture","movie","file");fail("unknown accepted")}
+            try{HelperClient.loadSubtitle("127.0.0.1",stub.tlsPort,pairToken,"movie","file");fail("unknown accepted")}
             catch (_:HelperClient.Unreachable){}
         }
     }
@@ -243,10 +282,15 @@ class SubtitleClientTest {
         java.io.File(ctx.filesDir,"subtitle-operations.json").delete()
         Stub().use {stub->
             HapticTickTest.seedPrefs(ctx,false,stub.port)
-            val store=Store(ctx);store.helperToken="fixture";store.helperPort=stub.port
+            val store=Store(ctx); HapticTickTest.pairWithHelper(store, stub.tlsPort, "fixture")
             val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main)
             try {
                 val remote=RemoteState(ctx,store,scope)
+                // Verified status (with the item's tap stamp) must be in before the folder
+                // refresh and any mutation: the redesign wipes a just-landed folder when a poll
+                // first establishes the media identity ("a new video clears the remembered
+                // subtitle pick", RemoteState.kt:330-341), so refresh after the poll.
+                withContext(Dispatchers.Main){remote.pollOnce()}
                 withContext(Dispatchers.Main){remote.refreshSubtitleFiles()};delay(300)
                 stub.delayMs=700;stub.failLoadOnly=true
                 withContext(Dispatchers.Main){remote.loadSubtitleFile(remote.subtitleFolder!!.files.single())}
@@ -276,10 +320,15 @@ class SubtitleClientTest {
         java.io.File(ctx.filesDir,"subtitle-operations.json").delete()
         Stub().use{stub->
             HapticTickTest.seedPrefs(ctx,false,stub.port)
-            val store=Store(ctx);store.helperToken="lifecycle-fixture";store.helperPort=stub.port
+            val store=Store(ctx)
+            val lifecycleToken="a1".repeat(32); val repairedToken="b2".repeat(32)
+            pairStubWithToken(store, stub.tlsPort, lifecycleToken)
             val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main)
             try{
                 val remote=RemoteState(ctx,store,scope)
+                // Poll first (verified status + media identity), then refresh - a refresh
+                // before the first poll loses the listing to the poll (RemoteState.kt:330-341).
+                withContext(Dispatchers.Main){remote.pollOnce()}
                 withContext(Dispatchers.Main){remote.refreshSubtitleFiles()};delay(300)
                 stub.delayMs=2500
                 withContext(Dispatchers.Main){remote.loadSubtitleFile(remote.subtitleFolder!!.files.single())}
@@ -287,12 +336,12 @@ class SubtitleClientTest {
                 val recreated=withContext(Dispatchers.Main){RemoteState(ctx,store,scope)}
                 delay(300)
                 assertTrue("in-flight marker must exist before response",recreated.subtitleOutcomeUnknown)
-                store.helperToken="repaired-fixture"
+                pairStubWithToken(store, stub.tlsPort, repairedToken)
                 val repaired=withContext(Dispatchers.Main){RemoteState(ctx,store,scope)}
                 delay(300)
                 assertFalse("different pair token must not inherit warning",repaired.subtitleOutcomeUnknown)
                 delay(3000)
-                store.helperToken="lifecycle-fixture"
+                pairStubWithToken(store, stub.tlsPort, lifecycleToken)
                 withContext(Dispatchers.Main){recreated.refreshSubtitleFiles(quiet=true)}
                 delay(300)
                 assertFalse("completed request reconciles reconstructed state",recreated.subtitleOutcomeUnknown)

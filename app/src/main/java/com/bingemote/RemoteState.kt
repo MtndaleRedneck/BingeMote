@@ -143,7 +143,10 @@ class RemoteState(
 
     /** Screenshot-rig only: a fake playing video so seek-drag captures show real times. */
     fun debugSeedStatus() {
-        if (BuildConfig.DEBUG) { status = VlcStatus("playing", "Demo", 1500, 6624, 128, false, emptyList()); statusGen = -1L }
+        // tapStamp: the redesign's mutations (loadSubtitleFile/pickSubtitle) fail closed without
+        // one; the debug-seeded status must carry a stamp or every fixture that mutates after
+        // seeding silently no-ops. The -1L statusGen sentinel already marks this as rig state.
+        if (BuildConfig.DEBUG) { status = VlcStatus("playing", "Demo", 1500, 6624, 128, false, emptyList(), tapStamp = "debug-seed"); statusGen = -1L }
     }
 
     /** Screenshot-rig only: seeds the PC-update note for the review captures. Never set outside the rig. */
