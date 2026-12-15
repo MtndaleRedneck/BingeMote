@@ -10,8 +10,8 @@ using PlaybackCoordination;
 internal static class CoordinatedVlc
 {
     internal static Task<PlaybackLane.Result> Run(int port, string password,
-        Func<PlaybackLane.Scope, CancellationToken, Task<PlaybackLane.Result>> operation) =>
-        PlaybackLane.Run(port, operation, (pending, ct) => Reconcile(port, password, pending, ct));
+        Func<PlaybackLane.Scope, CancellationToken, Task<PlaybackLane.Result>> operation, TimeSpan? budget = null) =>
+        PlaybackLane.Run(port, operation, (pending, ct) => Reconcile(port, password, pending, ct), testBudget: budget);
 
     internal static PlaybackLane.Result NotSent(int status, string body) => new(status, body, true);
     internal static PlaybackLane.Result FromVlc((int status, string body) response, bool acknowledged) =>
@@ -65,6 +65,49 @@ internal static class CoordinatedVlc
     private static async Task<bool> Reconcile(int port, string password, PlaybackLane.Pending pending, CancellationToken ct)
     {
         var current = Incarnation(port);
+        // Explicit phase proof: only a record that SAYS startup (Phase 1) gets the startup branch.
+        // An inherited unbound record (Phase 0, no relay, no identity) can be a crashed legacy play;
+        // without startup proof it stays uncertain and the lane stays closed.
+        if (pending.Phase == 3)
+        {
+            // Entry-bound startup record: the listener recorded at admission proves no launch was
+            // attempted when the record was written. Settlement: that same listener still answers
+            // (any state - the startup had no effect on it), or proven absence. A different
+            // listener is never accepted: a relaunch without a durable identity stays uncertain.
+            var now = Incarnation(port);
+            // The settlement answer must be AUTHENTICATED from the recorded identity itself:
+            // a table sample alone proves nothing about who is answering.
+            var answer = await VlcRelay.Forward(port, password, new VlcRelay.Checked("status.json", ""), ct);
+            if (answer.status == 200 && now != null && now == pending.Incarnation && Incarnation(port) == now) return true;
+            return answer.body.Contains("vlc unreachable") && now == null && Process.GetProcessesByName("vlc").Length == 0;
+        }
+        if (pending.Phase == 1)
+        {
+            // Startup-phase leftover: observe only, never replay. A bare shell is all a crashed
+            // startup could have launched, so settlement needs evidence consistent with that: an
+            // answering listener that is observably IDLE (a playing one may be someone else's and
+            // stays uncertain), or proven absence (unreachable AND no live vlc process).
+            var probe = await VlcRelay.Forward(port, password, new VlcRelay.Checked("status.json", ""), ct);
+            var first = Incarnation(port);
+            if (pending.Incarnation != null)
+            {
+                // Bound startup record: settle only when the recorded launched process is itself
+                // the answering, observably idle listener. If that process is known dead, its
+                // effect is gone and only proven absence settles.
+                if (first != null && first == pending.Incarnation)
+                {
+                    var launched = await ReadItem(port, password, ct);
+                    return launched is { Playing: false } && Incarnation(port) == first;
+                }
+                return first == null && IsKnownDead(pending.Incarnation) &&
+                    probe.body.Contains("vlc unreachable") && Process.GetProcessesByName("vlc").Length == 0;
+            }
+            // An unbound startup record (crash before the launched identity was recorded) is
+            // never cleared on an unidentified idle listener: only proven absence settles it.
+            if (probe.status == 200 || first != null) return false;
+            if (probe.body.Contains("vlc unreachable") && first == null && Process.GetProcessesByName("vlc").Length == 0) return true;
+            return false;
+        }
         if (pending.Incarnation != null && current != null && current != pending.Incarnation && IsKnownDead(pending.Incarnation))
         {
             var status = await VlcRelay.Forward(port, password, new VlcRelay.Checked("status.json", ""), ct);
@@ -72,7 +115,18 @@ internal static class CoordinatedVlc
         }
         if (pending.ExpectedRelay == null || pending.Incarnation == null || current != pending.Incarnation) return false;
         var item = await ReadItem(port, password, ct);
-        return item is { Playing: true } && item.Key == pending.ExpectedRelay && Incarnation(port) == current;
+        if (item is not { Playing: true } || item.Key != pending.ExpectedRelay || Incarnation(port) != current) return false;
+        if (pending.PreviousKey != null)
+        {
+            // Library dispatches journal a before-snapshot bound to the verified receiver: settlement
+            // requires a fresh transition - an already-playing matching file cannot prove the
+            // uncertain new launch. "" is a confirmed-empty baseline, distinct from a missing one.
+            return pending.PreviousKey == "" || item.Key != pending.PreviousKey || item.Id != pending.PreviousId;
+        }
+        // The previously-valid fallback is restricted to positively identified stream records:
+        // a relay URL is per-dispatch identity, so the exact relay seen playing on the same
+        // incarnation proves that dispatch. Anything else without a snapshot keeps uncertainty.
+        return PlaybackLane.IsRelay(pending.ExpectedRelay);
     }
 
     private const int Ipv4 = 2;
@@ -85,8 +139,12 @@ internal static class CoordinatedVlc
 
     // Bind recovery evidence to the actual IPv4 loopback listener, not the first process named VLC.
     // IPv4 and wildcard are included because both products send to 127.0.0.1.
+    // Test seam (production default null): when set, replaces the Windows listener-table read.
+    internal static Func<int, string?>? IncarnationProbe;
+
     internal static string? Incarnation(int port)
     {
+        if (IncarnationProbe is { } probe) return probe(port);
         if (!OperatingSystem.IsWindows()) return null;
         int size = 0;
         if (GetExtendedTcpTable(IntPtr.Zero, ref size, false, Ipv4, OwnerPidListener, 0) != InsufficientBuffer) return null;
@@ -126,6 +184,8 @@ internal static class CoordinatedVlc
         }
         return null;
     }
+
+    internal static string ProcessIdentity(Process p) => Identity(p);
 
     private static string Identity(Process p) =>
         p.Id.ToString(CultureInfo.InvariantCulture) + ":" + p.StartTime.ToUniversalTime().Ticks.ToString(CultureInfo.InvariantCulture);
