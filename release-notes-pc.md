@@ -1,3 +1,16 @@
+## v1.22.0 - (date stamped at publish)
+
+Playback started from a phone now keeps its controls with that phone's app.
+
+Pairs with BingeMote Android v1.28.0 - update both sides.
+
+**Changed**
+- New BingeMote icon for the window, tray and installer.
+
+**Fixed**
+- Controls from a finished or closed phone session are cleaned up instead of lingering.
+- Subtitle requests are carried to the exact playback they were chosen for.
+
 ## v1.21.0 - (date stamped at publish)
 
 **Added**

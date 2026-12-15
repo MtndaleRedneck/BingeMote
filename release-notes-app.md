@@ -1,3 +1,19 @@
+## v1.28.0 - (date stamped at publish)
+
+Playback controls now stay with the app that started the movie, and BingeMote gets its new icon.
+
+Pairs with BingeMote PC v1.22.0 - update both sides.
+
+**Fixed**
+- Starting a movie from BingeMote no longer brings up a second set of controls from another app, and the playing title stays the one BingeMote shows.
+- Leaving the phone app or closing the PC app no longer leaves a stale controls card behind.
+- A subtitle pick is carried to the exact playback it was chosen for.
+
+**Changed**
+- New BingeMote icon.
+- The pairing tip on Your PC sits in its own card below Pair again.
+- The playback controls card in the notification shade starts on for new setups; a saved choice is kept.
+
 ## v1.27.0 - (date stamped at publish)
 
 This update makes pairing and reconnecting clearer.
