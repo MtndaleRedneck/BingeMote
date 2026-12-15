@@ -428,18 +428,34 @@ class ImmediateFlipTest {
     private val posts = CopyOnWriteArrayList<Post>()
     private lateinit var device: UiDevice
     private val ctx get() = InstrumentationRegistry.getInstrumentation().targetContext
+    /** The latest play/pause action exactly as the bar rendered it (see tapPlayPause). */
+    private val renderedPlayPause = java.util.concurrent.atomic.AtomicReference<android.app.PendingIntent>()
 
     @Before fun setUp() {
         awaitServiceDestroyed(ctx)
         device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
         device.executeShellCommand("pm grant com.bingemote android.permission.POST_NOTIFICATIONS")
         posts.clear()
+        renderedPlayPause.set(null)
         HapticTickTest.clearPairingAndPrefs(ctx)
         MediaControlsService.postProbe = { playing -> posts += Post(System.currentTimeMillis(), playing) }
+        MediaControlsService.observeRenderedPlay = { if (it != null) renderedPlayPause.set(it) }
+    }
+
+    /** Tap play/pause the way a finger does: the action from the card the bar currently shows.
+     *  The redesign only honors a tap that names the currently rendered card, so tests tap THIS,
+     *  never a bare synthesized intent. Waits for the first actionable render (the card needs a
+     *  verified, stamp-bearing status). */
+    private fun tapPlayPause() {
+        val end = System.currentTimeMillis() + 8000
+        var pi = renderedPlayPause.get()
+        while (pi == null && System.currentTimeMillis() < end) { Thread.sleep(50); pi = renderedPlayPause.get() }
+        checkNotNull(pi) { "no rendered play/pause action was posted to tap" }.send()
     }
 
     @After fun tearDown() {
         awaitServiceDestroyed(ctx)
+        MediaControlsService.observeRenderedPlay = null
         MediaControlsService.beforePollCommit = null
         MediaControlsService.beforePlaybackDelivery = null
         MediaControlsService.afterPollAttempt = null
@@ -463,7 +479,7 @@ class ImmediateFlipTest {
             Thread.sleep(3000) // initial post + first title poll settle; steady-state polls dedup
             posts.clear()
             val t0 = System.currentTimeMillis()
-            ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction(ACTION_PLAY_PAUSE))
+            tapPlayPause()
             val end = t0 + 4000
             var flip: Post? = null
             while (System.currentTimeMillis() < end) {
@@ -484,6 +500,9 @@ class ImmediateFlipTest {
         ctx.startService(Intent(ctx, MediaControlsService::class.java))
         Thread.sleep(3000)
         posts.clear()
+        // Deliberately a BARE intent: with no live card rendered (the PC is dead), a play/pause
+        // tap must be dropped by the rendered-card binding, posting nothing. A rendered-action
+        // tap is impossible here - no actionable card exists while disconnected.
         ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction(ACTION_PLAY_PAUSE))
         Thread.sleep(2500)
         assertTrue("disconnected Play must never post Pause: $posts", posts.none { it.playing })
@@ -498,7 +517,7 @@ class ImmediateFlipTest {
             stub.stop()
             Thread.sleep(3000) // a failed poll invalidates the last good connection
             posts.clear()
-            ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction(ACTION_PLAY_PAUSE))
+            tapPlayPause()
             Thread.sleep(1500)
             assertTrue("lost connection must not show playback: $posts", posts.none { it.playing })
         } finally { stub.stop() }
@@ -511,9 +530,9 @@ class ImmediateFlipTest {
             ctx.startService(Intent(ctx, MediaControlsService::class.java))
             Thread.sleep(3000)
             posts.clear()
-            ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction(ACTION_PLAY_PAUSE))
+            tapPlayPause()
             Thread.sleep(300) // rapid second tap; the first fast command has landed by now
-            ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction(ACTION_PLAY_PAUSE))
+            tapPlayPause()
             Thread.sleep(4000) // commands + a reconciliation poll
             assertEquals("PC must get both toggles", 2, stub.commands.count { it.contains("pl_pause") })
             assertEquals("two toggles return the PC to paused", "paused", stub.state)
@@ -531,7 +550,7 @@ class ImmediateFlipTest {
             assertTrue("initial successful status not posted", posts.count { !it.playing } >= 2)
             stub.statusDelayMs = 2000
             Thread.sleep(1500) // next poll is in flight with snapshot paused
-            ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction(ACTION_PLAY_PAUSE))
+            tapPlayPause()
             Thread.sleep(3500) // stale poll answers + a fresh poll reconciles
             val flips = posts.dropWhile { !it.playing }
             assertTrue("no flip observed", flips.isNotEmpty())
@@ -557,7 +576,7 @@ class ImmediateFlipTest {
             }
             assertTrue("poll never reached pre-commit barrier", reached.await(6, java.util.concurrent.TimeUnit.SECONDS))
             posts.clear()
-            ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction(ACTION_PLAY_PAUSE))
+            tapPlayPause()
             val flippedBy = System.currentTimeMillis() + 2000
             while (posts.none { it.playing } && System.currentTimeMillis() < flippedBy) Thread.sleep(20)
             assertTrue("connected Play did not respond while old poll paused", posts.any { it.playing })
@@ -588,7 +607,7 @@ class ImmediateFlipTest {
                 assertTrue("delivery barrier timed out", release.await(8, java.util.concurrent.TimeUnit.SECONDS))
             }
             posts.clear()
-            ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction(ACTION_PLAY_PAUSE))
+            tapPlayPause()
             assertTrue(reached.await(3, java.util.concurrent.TimeUnit.SECONDS))
             val skipped = java.util.concurrent.CountDownLatch(1)
             MediaControlsService.pendingPollSkipped = { skipped.countDown() }
@@ -652,7 +671,7 @@ class ImmediateFlipTest {
             assertTrue(reached.await(2, java.util.concurrent.TimeUnit.SECONDS))
             val tap1Completed = java.util.concurrent.CountDownLatch(1)
             MediaControlsService.playbackCompleted = { remaining -> if (remaining == 0) tap1Completed.countDown() }
-            ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction(ACTION_PLAY_PAUSE))
+            tapPlayPause()
             // Command delivery goes startService -> main looper -> seam -> HTTP stub; on a
             // loaded CI emulator 1500 ms is marginal (run 45427938862 lost the second tap's
             // delivery to the clock while 3 same-tree runs passed it). 5 s keeps the exact
@@ -678,7 +697,7 @@ class ImmediateFlipTest {
             release.countDown()
             assertTrue(done.await(3, java.util.concurrent.TimeUnit.SECONDS))
             assertTrue("recovery poll reached its pre-commit hold", recoveryAtCommit.await(5, java.util.concurrent.TimeUnit.SECONDS))
-            ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction(ACTION_PLAY_PAUSE))
+            tapPlayPause()
             val bothBy = System.currentTimeMillis() + 5000
             while (stub.commands.size < 2 && System.currentTimeMillis() < bothBy) Thread.sleep(20)
             assertEquals("stale failure disabled newer connected tap", 2, stub.commands.size)
@@ -720,9 +739,9 @@ class ImmediateFlipTest {
                 }
             }
             posts.clear()
-            ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction(ACTION_PLAY_PAUSE))
+            tapPlayPause()
             assertTrue(firstHeld.await(2, java.util.concurrent.TimeUnit.SECONDS))
-            ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction(ACTION_PLAY_PAUSE))
+            tapPlayPause()
             val secondBy = System.currentTimeMillis() + 3000
             while (stub.commands.isEmpty() && System.currentTimeMillis() < secondBy) Thread.sleep(20)
             assertEquals("second command must pass held first", 1, stub.commands.size)
@@ -770,7 +789,7 @@ class ImmediateFlipTest {
             val targetDone = java.util.concurrent.CountDownLatch(1)
             val counts = java.util.concurrent.CopyOnWriteArrayList<Int>()
             MediaControlsService.playbackCompleted = { counts += it; targetDone.countDown() }
-            ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction(ACTION_PLAY_PAUSE))
+            tapPlayPause()
             if (throwPost) assertTrue(postedFailure.await(2, java.util.concurrent.TimeUnit.SECONDS))
             assertTrue("target action completion missing", targetDone.await(3, java.util.concurrent.TimeUnit.SECONDS))
             assertTrue("pending accounting not zero/nonnegative: $counts", counts.isNotEmpty() && counts.all { it == 0 })
@@ -781,7 +800,7 @@ class ImmediateFlipTest {
             assertTrue("cancelled/failed prelaunch sent command", stub.commands.isEmpty())
             MediaControlsService.throwPlaybackPost = false
             MediaControlsService.cancelBeforePlaybackStart = false
-            ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction(ACTION_PLAY_PAUSE))
+            tapPlayPause()
             val commandBy = System.currentTimeMillis() + 2000
             while (stub.commands.isEmpty() && System.currentTimeMillis() < commandBy) Thread.sleep(30)
             assertEquals("subsequent connected Play must still work", 1, stub.commands.size)
@@ -857,7 +876,7 @@ class ImmediateFlipTest {
                 assertTrue(release.await(8, java.util.concurrent.TimeUnit.SECONDS))
             }
             MediaControlsService.playbackCompleted = { assertEquals("held target pending count", 0, it); completed.countDown() }
-            ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction(ACTION_PLAY_PAUSE))
+            tapPlayPause()
             assertTrue(held.await(2, java.util.concurrent.TimeUnit.SECONDS))
             awaitServiceDestroyed(ctx)
             posts.clear()
@@ -881,9 +900,9 @@ class ImmediateFlipTest {
             ctx.startService(Intent(ctx, MediaControlsService::class.java))
             Thread.sleep(3000)
             posts.clear()
-            ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction(ACTION_PLAY_PAUSE))
+            tapPlayPause()
             Thread.sleep(400) // press 2 supersedes while press 1's command is still in flight
-            ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction(ACTION_PLAY_PAUSE))
+            tapPlayPause()
             Thread.sleep(5000) // press 1 fails at ~1.5 s; press 2 succeeds ~1.9 s; polls reconcile
             assertEquals("PC must see both commands", 2, stub.commands.count { it.contains("pl_pause") })
             assertTrue("flip posts for both presses", posts.count { it.playing } >= 1)
