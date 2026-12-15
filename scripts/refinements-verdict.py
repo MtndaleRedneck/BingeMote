@@ -59,8 +59,20 @@ BOUNDS = re.compile(
 )
 
 
+PROBES = {
+    "cancel_launch": (
+        "com.bingemote.CancelGestureLaunchProbeTest", "demoLaunchShowsSeededTimeAndPause",
+        "CG_PROBE", ("seed_observed", "seed_present", "play_present", "pause_present"),
+    ),
+}
+
+
 def verdict(lines, scope="isolated"):
-    if scope == "matrix":
+    probe = PROBES.get(scope)
+    probe_bits = None
+    if probe:
+        classes = {probe[0]: (probe[1],)}
+    elif scope == "matrix":
         classes = {MATRIX_CLASS: tuple(MATRIX_ALIASES)}
     elif scope in ("isolated", "prefix"):
         classes = dict(PREFIX_TESTS) if scope == "prefix" else {}
@@ -107,6 +119,14 @@ def verdict(lines, scope="isolated"):
                 if started.get(test) != ordinal or test in ended:
                     raise ValueError
                 ended[test] = code
+                # Only the selected test's own terminal assertion can supply probe bits.
+                if probe and test == probe[:2] and code == "-2":
+                    marker = re.fullmatch(
+                        rf"java\.lang\.AssertionError: {probe[2]}:([01x]{{{len(probe[3])}}})",
+                        pending.get("stack", ""),
+                    )
+                    if marker:
+                        probe_bits = marker[1]
                 # Only the stack field of this test's own assertion-failure record counts.
                 if test == (CLASS, LOOK_AND_FEEL) and code == "-2":
                     match = BOUNDS.fullmatch(pending.get("stack", ""))
@@ -135,9 +155,15 @@ def verdict(lines, scope="isolated"):
                 raise ValueError
             summaries.append(line)
     failed = sum(code != "0" for code in ended.values())
-    expected = ["FAILURES!!!", f"Tests run: {count},  Failures: {failed}"] if failed else [f"OK ({count} tests)"]
+    expected = ["FAILURES!!!", f"Tests run: {count},  Failures: {failed}"] if failed else [f"OK ({count} {'test' if count == 1 else 'tests'})"]
     if not final or len(summaries) != len(expected) or any(a.split() != b.split() for a, b in zip(summaries, expected)):
         raise ValueError
+    if probe:
+        label = "cancel_seed_pause" if scope == "cancel_launch" else scope
+        print(f"{label}: {'PASS' if ended[probe[:2]] == '0' else 'FAIL'}")
+        if probe_bits is not None:
+            for label, bit in zip(probe[3], probe_bits):
+                print(f"{label}: {bit}")
     if scope == "prefix":
         for cls, names in PREFIX_TESTS.items():
             passed = sum(ended[(cls, name)] == "0" for name in names)

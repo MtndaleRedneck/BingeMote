@@ -12,7 +12,16 @@ prepare_device() {
   adb shell input keyevent 4 || return 1
   adb shell am force-stop com.bingemote || return 1
 }
-if [ "${REFINEMENTS_LOGS_ONLY:-false}" = "true" ] || [ "${REFINEMENTS_LOGS_PREFIX:-false}" = "true" ] || [ "${REFINEMENTS_LOGS_MATRIX:-false}" = "true" ]; then
+probe=${REFINEMENTS_LOGS_PROBE:-none}
+case "$probe" in
+  none|cancel_launch) ;;
+  *) echo 'Refinements diagnosis: UNKNOWN PROBE'; exit 1 ;;
+esac
+if [ "$probe" != "none" ] && { [ "${REFINEMENTS_LOGS_PREFIX:-false}" = "true" ] || [ "${REFINEMENTS_LOGS_MATRIX:-false}" = "true" ]; }; then
+  echo 'Refinements diagnosis: CONFLICTING SCOPES'
+  exit 1
+fi
+if [ "$probe" != "none" ] || [ "${REFINEMENTS_LOGS_ONLY:-false}" = "true" ] || [ "${REFINEMENTS_LOGS_PREFIX:-false}" = "true" ] || [ "${REFINEMENTS_LOGS_MATRIX:-false}" = "true" ]; then
   if [ "${REFINEMENTS_LOGS_PREFIX:-false}" = "true" ] && [ "${REFINEMENTS_LOGS_MATRIX:-false}" = "true" ]; then
     echo 'Refinements diagnosis: CONFLICTING SCOPES'
     exit 1
@@ -32,6 +41,9 @@ if [ "${REFINEMENTS_LOGS_ONLY:-false}" = "true" ] || [ "${REFINEMENTS_LOGS_PREFI
   elif [ "${REFINEMENTS_LOGS_MATRIX:-false}" = "true" ]; then
     scope=matrix
     classes=com.bingemote.NotificationTapMatrixTest
+  elif [ "$probe" = "cancel_launch" ]; then
+    scope=cancel_launch
+    classes='com.bingemote.CancelGestureLaunchProbeTest#demoLaunchShowsSeededTimeAndPause'
   fi
   if ! adb shell am instrument -w -r -e allowCaptures false -e refinementsScope "$scope" -e class "$classes" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner >"$raw" 2>&1; then
     echo 'Refinements diagnosis: TRANSPORT FAILURE'
