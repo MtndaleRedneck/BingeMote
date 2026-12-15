@@ -12,6 +12,10 @@ on:
         description: Logs-only diagnosis with the four preceding test classes in the same process
         type: boolean
         default: false
+      logs_matrix:
+        description: Logs-only diagnosis of the six notification matrix tests
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -28,7 +32,7 @@ jobs:
       - name: Unit tests and debug test build
         run: ./gradlew --no-daemon testDebugUnitTest assembleDebug assembleDebugAndroidTest
       - name: Signed release build, no public binary upload
-        if: ${{ !inputs.logs_only && !inputs.logs_prefix }}
+        if: ${{ !inputs.logs_only && !inputs.logs_prefix && !inputs.logs_matrix }}
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
@@ -48,7 +52,8 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         env:
-          REFINEMENTS_LOGS_ONLY: ${{ inputs.logs_only || inputs.logs_prefix }}
+          REFINEMENTS_LOGS_ONLY: ${{ inputs.logs_only || inputs.logs_prefix || inputs.logs_matrix }}
+          REFINEMENTS_LOGS_MATRIX: ${{ inputs.logs_matrix }}
           REFINEMENTS_LOGS_PREFIX: ${{ inputs.logs_prefix }}
         with:
           api-level: 34
@@ -58,7 +63,7 @@ jobs:
           disable-animations: true
           script: bash scripts/refinements-ui.sh
       - uses: actions/upload-artifact@v4
-        if: ${{ always() && !inputs.logs_only && !inputs.logs_prefix }}
+        if: ${{ always() && !inputs.logs_only && !inputs.logs_prefix && !inputs.logs_matrix }}
         with:
           name: Android-refinements-evidence
           path: |
@@ -67,7 +72,7 @@ jobs:
           retention-days: 3
 
   pc-subtitles:
-    if: ${{ !inputs.logs_only && !inputs.logs_prefix }}
+    if: ${{ !inputs.logs_only && !inputs.logs_prefix && !inputs.logs_matrix }}
     runs-on: windows-latest
     timeout-minutes: 20
     steps:
@@ -97,7 +102,7 @@ jobs:
           retention-days: 3
 
   retain-private:
-    if: ${{ !inputs.logs_only && !inputs.logs_prefix }}
+    if: ${{ !inputs.logs_only && !inputs.logs_prefix && !inputs.logs_matrix }}
     needs: [verify, pc-subtitles]
     runs-on: windows-latest
     timeout-minutes: 20
