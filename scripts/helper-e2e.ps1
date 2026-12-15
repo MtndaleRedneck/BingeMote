@@ -287,6 +287,17 @@ Assert ($r.code -eq 401) "installed instance: ping without token is 401"
 $r = Invoke-Helper '/pair' '{"code":"0000"}' $null
 Assert ($r.code -eq 403) "installed instance: pair with wrong code is 403"
 $r = Invoke-Helper '/pair' '{"code":"4242"}' $null
+# Diagnostic only: status on success; on failure the status plus the allowlisted machine
+# 'error' key. Never the body: a success body carries the pair token.
+if ($r.code -eq 200) { Write-Host ("pair attempt: status=" + $r.code) }
+else {
+  # The machine error key is mapped to a fixed category set - no free-form error text,
+  # and never the body (a success body carries the pair token).
+  $rawErr = ''
+  try { $rawErr = [string](($r.body | ConvertFrom-Json).error) } catch { }
+  $pairErr = switch ($rawErr) { 'locked' { 'locked' } 'bad code' { 'bad code' } 'selected phone changed' { 'selected phone changed' } default { '<unrecognized>' } }
+  Write-Host ("pair attempt: status=" + $r.code + " error=" + $pairErr)
+}
 Assert ($r.code -eq 200) "installed instance pairs under the installer-created state"
 $instToken = ($r.body | ConvertFrom-Json).token
 
