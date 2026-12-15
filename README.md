@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/readme-icon.png?v=3" alt="BingeMote icon" width="96"></p>
+<p align="center"><img src="docs/readme-icon.png?v=4" alt="BingeMote icon" width="96"></p>
 
 # BingeMote
 
