@@ -12,7 +12,11 @@ prepare_device() {
   adb shell input keyevent 4 || return 1
   adb shell am force-stop com.bingemote || return 1
 }
-if [ "${REFINEMENTS_LOGS_ONLY:-false}" = "true" ] || [ "${REFINEMENTS_LOGS_PREFIX:-false}" = "true" ]; then
+if [ "${REFINEMENTS_LOGS_ONLY:-false}" = "true" ] || [ "${REFINEMENTS_LOGS_PREFIX:-false}" = "true" ] || [ "${REFINEMENTS_LOGS_MATRIX:-false}" = "true" ]; then
+  if [ "${REFINEMENTS_LOGS_PREFIX:-false}" = "true" ] && [ "${REFINEMENTS_LOGS_MATRIX:-false}" = "true" ]; then
+    echo 'Refinements diagnosis: CONFLICTING SCOPES'
+    exit 1
+  fi
   umask 077
   raw=$(mktemp)
   trap 'rm -f "$raw"' EXIT
@@ -25,6 +29,9 @@ if [ "${REFINEMENTS_LOGS_ONLY:-false}" = "true" ] || [ "${REFINEMENTS_LOGS_PREFI
   if [ "${REFINEMENTS_LOGS_PREFIX:-false}" = "true" ]; then
     scope=prefix
     classes=com.bingemote.NotificationTapMatrixTest,com.bingemote.HapticTickTest,com.bingemote.ImmediateFlipTest,com.bingemote.DisconnectedPlaybackTest,com.bingemote.RefinementsUiTest
+  elif [ "${REFINEMENTS_LOGS_MATRIX:-false}" = "true" ]; then
+    scope=matrix
+    classes=com.bingemote.NotificationTapMatrixTest
   fi
   if ! adb shell am instrument -w -r -e allowCaptures false -e refinementsScope "$scope" -e class "$classes" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner >"$raw" 2>&1; then
     echo 'Refinements diagnosis: TRANSPORT FAILURE'

@@ -9,15 +9,17 @@ TESTS = {
     "yourPcCaptionAndPairButtonFit": "your_pc_caption",
     "lookAndFeelCombinesAccentAndSwitchesWithoutFlashSelector": "look_and_feel",
 }
+MATRIX_CLASS = "com.bingemote.NotificationTapMatrixTest"
+MATRIX_ALIASES = {
+    "startupBareUntilFirstConnectedPoll": "matrix_startup",
+    "connectedAllFiveAcknowledgeOnce": "matrix_connected",
+    "lostConnectionWithdrawsCardAndLeaksNothing": "matrix_lost_connection",
+    "appOffSuppressesAllFive": "matrix_app_off",
+    "systemOffSuppressesAllFive": "matrix_system_off",
+    "unknownAndStartNeverAcknowledge": "matrix_unknown_and_start",
+}
 PREFIX_TESTS = {
-    "com.bingemote.NotificationTapMatrixTest": (
-        "startupBareUntilFirstConnectedPoll",
-        "connectedAllFiveAcknowledgeOnce",
-        "lostConnectionWithdrawsCardAndLeaksNothing",
-        "appOffSuppressesAllFive",
-        "systemOffSuppressesAllFive",
-        "unknownAndStartNeverAcknowledge",
-    ),
+    MATRIX_CLASS: tuple(MATRIX_ALIASES),
     "com.bingemote.HapticTickTest": (
         "actionFiresTick",
         "appSettingOffSuppressesTick",
@@ -58,10 +60,13 @@ BOUNDS = re.compile(
 
 
 def verdict(lines, scope="isolated"):
-    if scope not in ("isolated", "prefix"):
+    if scope == "matrix":
+        classes = {MATRIX_CLASS: tuple(MATRIX_ALIASES)}
+    elif scope in ("isolated", "prefix"):
+        classes = dict(PREFIX_TESTS) if scope == "prefix" else {}
+        classes[CLASS] = tuple(TESTS)
+    else:
         raise ValueError
-    classes = dict(PREFIX_TESTS) if scope == "prefix" else {}
-    classes[CLASS] = tuple(TESTS)
     expected_tests = {(cls, name) for cls, names in classes.items() for name in names}
     expected_order = [cls for cls, names in classes.items() for _ in names]
     count = len(expected_tests)
@@ -137,10 +142,14 @@ def verdict(lines, scope="isolated"):
         for cls, names in PREFIX_TESTS.items():
             passed = sum(ended[(cls, name)] == "0" for name in names)
             print(f"{cls.split('.')[-1]}: {passed}/{len(names)} passed")
-    for name, label in TESTS.items():
-        test = (CLASS, name)
-        order = f" (ordinal {started[test]})" if scope == "prefix" else ""
-        print(f"{label}: {'PASS' if ended[test] == '0' else 'FAIL'}{order}")
+    if MATRIX_CLASS in classes:
+        for name, label in MATRIX_ALIASES.items():
+            print(f"{label}: {'PASS' if ended[(MATRIX_CLASS, name)] == '0' else 'FAIL'}")
+    if CLASS in classes:
+        for name, label in TESTS.items():
+            test = (CLASS, name)
+            order = f" (ordinal {started[test]})" if scope == "prefix" else ""
+            print(f"{label}: {'PASS' if ended[test] == '0' else 'FAIL'}{order}")
     if initial is not None:
         print(f"initial_notification_controls: {initial[0]}")
         print(f"initial_notification_permission: {initial[1]}")
