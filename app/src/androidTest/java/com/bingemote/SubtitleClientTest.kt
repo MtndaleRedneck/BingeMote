@@ -64,7 +64,7 @@ class SubtitleClientTest {
                     sock.getOutputStream().write("HTTP/1.1 $code\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n".toByteArray()+bytes)
                 }
             } catch (_: Exception) { }
-        } }
+        }
         override fun close() { running = false; server.close(); tlsServer.close() }
     }
     /** Pair to the stub's TLS role with a GIVEN token through the production SecurePairSave
