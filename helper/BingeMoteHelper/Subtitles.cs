@@ -64,11 +64,20 @@ internal static class Subtitles
         } catch { return Array.Empty<int>(); }
     }
     private static async Task<JsonDocument> Get(int port, string password, string page) {
-        using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(4) };
+        using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false, UseCookies = false }) { Timeout = TimeSpan.FromSeconds(4) };
         client.DefaultRequestHeaders.Authorization = new("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(":" + password)));
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(OperationToken.Value);
         timeout.CancelAfter(TimeSpan.FromSeconds(4));
-        using var response = await client.GetAsync($"http://127.0.0.1:{port}/requests/{page}", HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{port}/requests/{page}");
+        if (page.StartsWith("status.json?command=", StringComparison.Ordinal))
+        {
+            request.Version = HttpVersion.Version11;
+            request.VersionPolicy = HttpVersionPolicy.RequestVersionExact;
+            request.Content = new ByteArrayContent([]);
+            request.Headers.ExpectContinue = false;
+        }
+        timeout.Token.ThrowIfCancellationRequested();
+        using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
         response.EnsureSuccessStatusCode();
         await using var stream = await response.Content.ReadAsStreamAsync();
         using var buffer = new MemoryStream();
@@ -120,11 +129,12 @@ internal static class Subtitles
             return JsonSerializer.Serialize(new { supported = true, mediaId = snapshot?.MediaId ?? "", files = snapshot?.Files ?? Array.Empty<Candidate>(), truncated = snapshot?.Truncated ?? false }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
         } catch { return "{\"supported\":true,\"mediaId\":\"\",\"files\":[],\"unavailable\":true}"; }
     }
-    internal static async Task<(int status, string body)> Load(string root, int port, string password, string mediaId, string candidateId) {
+    internal static async Task<(int status, string body)> Load(string root, int port, string password, string mediaId, string candidateId, CancellationToken cancellation = default, Func<CancellationToken, Task<(int status, string body)?>>? checkWrite = null) {
         if (mediaId.Length != 64 || candidateId.Length != 64) return (400, "{\"error\":\"invalid selection\",\"unknown\":false}");
         var selection = Interlocked.Increment(ref latestSelection);
-        if (!await LoadGate.WaitAsync(TimeSpan.FromSeconds(30))) return (429, "{\"error\":\"subtitle busy\",\"unknown\":false}");
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        if (!await LoadGate.WaitAsync(TimeSpan.FromSeconds(30), cancellation)) return (429, "{\"error\":\"subtitle busy\",\"unknown\":false}");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(TimeSpan.FromSeconds(20));
         OperationToken.Value = deadline.Token;
         var mutationSent = false;
         try {
@@ -142,12 +152,16 @@ internal static class Subtitles
             var currentIds = TrackIds(currentStatus);
             if (selection != Volatile.Read(ref latestSelection)) return (409, "{\"error\":\"selection changed\",\"unknown\":false}");
             if (candidate.TrackIds.Length > 0 && candidate.TrackIds.All(currentIds.Contains)) {
+                if (checkWrite != null && await checkWrite(deadline.Token) is { } refusedCached) return refusedCached;
+                deadline.Token.ThrowIfCancellationRequested();
                 mutationSent = true;
                 using var selected = await Get(port, password, "status.json?command=subtitle_track&val=" + candidate.TrackIds[0]);
                 return (200, JsonSerializer.Serialize(new { ok = true, trackIds = candidate.TrackIds }));
             }
             var beforeIds = currentIds;
             if (selection != Volatile.Read(ref latestSelection)) return (409, "{\"error\":\"selection changed\",\"unknown\":false}");
+            if (checkWrite != null && await checkWrite(deadline.Token) is { } refused) return refused;
+            deadline.Token.ThrowIfCancellationRequested();
             mutationSent = true;
             using var response = await Get(port, password, "status.json?command=addsubtitle&val=" + Uri.EscapeDataString(file));
             var added = TrackIds(response).Except(beforeIds).ToArray();
@@ -159,6 +173,10 @@ internal static class Subtitles
             if (added.Length == 0) return (503, "{\"error\":\"subtitle not confirmed\",\"unknown\":true}");
             if (Loaded.Count > 1000) Loaded.Clear();
             if (selection != Volatile.Read(ref latestSelection)) return (409, "{\"error\":\"selection changed\",\"unknown\":true}");
+            if (checkWrite != null && await checkWrite(deadline.Token) is { } refusedAfterAdd)
+                return (refusedAfterAdd.status, JsonSerializer.Serialize(new { error = "subtitle added; track not selected", partial = true, unknown = false }));
+            if (deadline.IsCancellationRequested)
+                return (503, "{\"error\":\"subtitle added; track not selected\",\"partial\":true,\"unknown\":false}");
             using var selectedTrack = await Get(port, password, "status.json?command=subtitle_track&val=" + added[0]);
             Loaded[candidate.Id] = added;
             return (200, JsonSerializer.Serialize(new { ok = true, trackIds = added }));
@@ -167,11 +185,12 @@ internal static class Subtitles
     }
     // All subtitle mutations, including Off, share the same gate. The caller's HTTP
     // timeout cannot let a direct-VLC Off overtake a still-running sidecar operation.
-    internal static async Task<(int status, string body)> Select(int port, string password, int trackId, string? root = null, string? mediaId = null) {
+    internal static async Task<(int status, string body)> Select(int port, string password, int trackId, string? root = null, string? mediaId = null, CancellationToken cancellation = default, Func<CancellationToken, Task<(int status, string body)?>>? checkWrite = null) {
         if (trackId < -1) return (400, "{\"error\":\"invalid track\",\"unknown\":false}");
         var selection = Interlocked.Increment(ref latestSelection);
-        if (!await LoadGate.WaitAsync(TimeSpan.FromSeconds(30))) return (429, "{\"error\":\"subtitle busy\",\"unknown\":false}");
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        if (!await LoadGate.WaitAsync(TimeSpan.FromSeconds(30), cancellation)) return (429, "{\"error\":\"subtitle busy\",\"unknown\":false}");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(TimeSpan.FromSeconds(15));
         OperationToken.Value = deadline.Token;
         var mutationSent = false;
         try {
@@ -180,6 +199,8 @@ internal static class Subtitles
                 var current = await Current(root, port, password, false);
                 if (current == null || current.MediaId != mediaId) return (409, "{\"error\":\"movie changed\",\"unknown\":false}");
             }
+            if (checkWrite != null && await checkWrite(deadline.Token) is { } refused) return refused;
+            deadline.Token.ThrowIfCancellationRequested();
             mutationSent = true;
             using var response = await Get(port, password, "status.json?command=subtitle_track&val=" + trackId);
             return (200, "{\"ok\":true}");

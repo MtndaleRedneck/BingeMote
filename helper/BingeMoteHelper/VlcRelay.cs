@@ -1,8 +1,11 @@
 using System.Collections.Concurrent;
 using System.Net;
+using PlaybackCoordination;
 using System.Net.Http;
 using System.Net.Security;
 using System.Net.Sockets;
+using System.Security;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -132,22 +135,36 @@ internal static class VlcRelay
     /// refused, 504 = VLC did not answer in time. VLC's own 401 is reported as 422 (never 502, so the
     /// phone can run its one adopt-heal; never 401/403, so the phone does not think its helper token
     /// died).</summary>
-    internal static async Task<(int status, string body)> Forward(int port, string password, Checked c)
+    internal static async Task<(int status, string body)> Forward(int port, string password, Checked c, CancellationToken cancellation = default, Action? acknowledged = null)
     {
         try
         {
             var url = $"http://127.0.0.1:{port}/requests/{c.Page}" + (c.Query.Length > 0 ? "?" + c.Query : "");
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            if (c.Query.StartsWith("command=", StringComparison.Ordinal))
+            {
+                // VLC's API uses GET for writes. Non-null zero-length content (no Expect) prevents
+                // .NET HTTP/1.1 from retrying a bodyless request when the response ends at EOF.
+                req.Version = HttpVersion.Version11;
+                req.VersionPolicy = HttpVersionPolicy.RequestVersionExact;
+                req.Content = new ByteArrayContent([]);
+                req.Headers.ExpectContinue = false;
+            }
             req.Headers.Authorization = new("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(":" + password)));
-            using var resp = await Vlc.SendAsync(req, HttpCompletionOption.ResponseHeadersRead);
-            if (resp.StatusCode == HttpStatusCode.Unauthorized) return (422, "{\"error\":\"vlc rejected the password\"}");
+            using var resp = await Vlc.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellation);
+            if (resp.StatusCode == HttpStatusCode.Unauthorized)
+            {
+                acknowledged?.Invoke(); // VLC refused before dispatch.
+                return AuthRefusal;
+            }
+            if (resp.IsSuccessStatusCode) acknowledged?.Invoke(); // VLC answered, even if draining its body fails.
             if (!resp.IsSuccessStatusCode) return (502, "{\"error\":\"vlc error\",\"code\":" + (int)resp.StatusCode + "}");
-            await using var stream = await resp.Content.ReadAsStreamAsync();
+            await using var stream = await resp.Content.ReadAsStreamAsync(cancellation);
             using var buf = new MemoryStream();
             var chunk = new byte[8192];
             while (true)
             {
-                var n = await stream.ReadAsync(chunk);
+                var n = await stream.ReadAsync(chunk.AsMemory(), cancellation);
                 if (n == 0) break;
                 if (buf.Length + n > 2 * 1024 * 1024) return (502, "{\"error\":\"vlc answer too large\"}");
                 buf.Write(chunk, 0, n);
@@ -155,7 +172,7 @@ internal static class VlcRelay
             var body = Encoding.UTF8.GetString(buf.ToArray());
             if (c.Page == "playlist.json")
             {
-                var filtered = FilterCurrentUri(body, password);
+                var filtered = FilterCurrentUri(body, password, includeItemId: true);
                 if (filtered == null) return (502, "{\"error\":\"bad playlist\"}");
                 return (200, filtered);
             }
@@ -178,24 +195,230 @@ internal static class VlcRelay
     /// flagged current. JsonDocument's MaxDepth keeps a hostile body from nesting without bound,
     /// which also bounds the walk below. Deterministic: first current in document order. Returns
     /// null when the body is not usable JSON.</summary>
-    internal static string? FilterCurrentUri(string body, string key)
+    internal static string? FilterCurrentUri(string body, string key, bool includeItemId = false)
     {
         try
         {
             using var doc = JsonDocument.Parse(body, new JsonDocumentOptions { MaxDepth = 32 });
-            var uri = FindCurrent(doc.RootElement);
-            if (uri == null) return "{}";
+            var current = FindCurrent(doc.RootElement);
+            if (current is not { } item) return "{}";
+            var uri = item.Uri;
             if (!RelayShape.IsMatch(uri))
             {
                 using var h = new HMACSHA256(Encoding.UTF8.GetBytes(key));
-                uri = "hmac256:" + Convert.ToHexString(h.ComputeHash(Encoding.UTF8.GetBytes(uri)))[..32].ToLowerInvariant();
+                uri = "hmac256:" + Convert.ToHexString(h.ComputeHash(Encoding.UTF8.GetBytes(ComparableInput(uri))))[..32].ToLowerInvariant();
             }
-            return "{\"uri\":" + JsonSerializer.Serialize(uri) + "}";
+            return includeItemId && item.Id.HasValue
+                ? JsonSerializer.Serialize(new { uri, itemId = item.Id.Value })
+                : "{\"uri\":" + JsonSerializer.Serialize(uri) + "}";
         }
         catch { return null; }
     }
 
-    private static string? FindCurrent(JsonElement el)
+
+    // Pair-specific data is only added on the authenticated route; the existing filtered
+    // playlist and the VLC forwarder do not disclose another pairing's title or credentials.
+    internal static (int status, string body) AnnotatePlaylist((int status, string body) result, int port, string token)
+    {
+        if (result.status != 200) return result;
+        using var parsed = JsonDocument.Parse(result.body);
+        if (!parsed.RootElement.TryGetProperty("uri", out var input) || input.GetString() is not string uri) return result;
+        var ownership = MediaRelay.ObserveOwnership(uri, port, token);
+        if (ownership.ProbeUnavailable) return result; // presentation remains unknown, not a failed VLC read
+        var (own, title) = (ownership.Own, ownership.Title);
+        var itemId = parsed.RootElement.TryGetProperty("itemId", out var id) && id.TryGetInt64(out var n) ? (long?)n : null;
+        return own == null ? result : (200, own == true
+            ? JsonSerializer.Serialize(new { uri, itemId, own = true, title })
+            : JsonSerializer.Serialize(new { uri, itemId, own = false }));
+    }
+
+    internal static bool IsItemMutation(Checked c) => c.Page == "status.json" && c.Query.Length != 0 &&
+        !c.Query.StartsWith("command=in_play&", StringComparison.Ordinal) &&
+        !c.Query.StartsWith("command=volume&", StringComparison.Ordinal); // device-wide VLC mixer
+
+    private static readonly (int status, string body) AuthRefusal = (422, "{\"error\":\"vlc rejected the password\"}");
+
+    private static readonly (int status, string body) OwnershipUnavailable =
+        (503, "{\"error\":\"playback ownership temporarily unavailable\"}");
+
+    internal static string? TapStamp(string? incarnation, string itemKey, long itemId)
+    {
+        if (incarnation == null || string.IsNullOrEmpty(itemKey) || itemId < 0) return null;
+        // Opaque wire value: process facts and redacted media keys never leave this helper.
+        return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+            incarnation + "\n" + itemId.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\n" + itemKey))).ToLowerInvariant();
+    }
+
+    internal static bool IsTapStamp(string? value) => value is { Length: 64 } && value.All(c => c is >= '0' and <= '9' or >= 'a' and <= 'f');
+    internal static bool IsRelayRouteAllowed(string path, Checked command) => (path == "/vlc/item-control") == IsItemMutation(command);
+
+    internal static async Task<(int status, string body)> HandleAuthenticatedRelay(
+        int port, string password, string token, Checked command, Func<string, bool>? markerProbe = null,
+        string? expectedTapStamp = null, string? pauseIntent = null)
+    {
+        var isStart = command.Page == "status.json" && command.Query.StartsWith("command=in_play&", StringComparison.Ordinal);
+        if (isStart || IsItemMutation(command))
+        {
+            var coordinated = await CoordinatedVlc.Run(port, password, async (scope, ct) =>
+            {
+                var observedIncarnation = CoordinatedVlc.Incarnation(port);
+                if (observedIncarnation == null) return PlaybackLane.Unavailable;
+                if (!isStart)
+                {
+                    if (!IsTapStamp(expectedTapStamp))
+                        return CoordinatedVlc.NotSent(409, "{\"error\":\"playback item required\"}");
+                    if ((command.Query == "command=pl_pause" && pauseIntent is not ("pause" or "resume")) ||
+                        (command.Query != "command=pl_pause" && pauseIntent != null))
+                        return CoordinatedVlc.NotSent(400, "{\"error\":\"invalid playback intent\"}");
+                    var failure = await CheckCurrentMutation(port, password, token, markerProbe, ct,
+                        state =>
+                        {
+                            if (command.Query == "command=pl_pause")
+                                command = SafePauseAtState(pauseIntent == "pause" ? "playing" : "paused");
+                        }, expectedTapStamp, observedIncarnation);
+                    if (failure is { } refused) return CoordinatedVlc.NotSent(refused.status, refused.body);
+                }
+                if (isStart)
+                {
+                    var input = Uri.UnescapeDataString(command.Query["command=in_play&input=".Length..]);
+                    return await DispatchStart(scope, port, password, command, input, isRelay: false, ct);
+                }
+                return await DispatchPlayback(scope, port, password, command, observedIncarnation: observedIncarnation,
+                    beforeSend: deadline => CheckCurrentMutation(port, password, token, markerProbe,
+                        cancellation: deadline, expectedTapStamp: expectedTapStamp, observedIncarnation: observedIncarnation));
+            });
+            return (coordinated.Status, coordinated.Body);
+        }
+        var observed = command.Page == "playlist.json" ? CoordinatedVlc.Incarnation(port) : null;
+        var result = await Forward(port, password, command);
+        if (command.Page != "playlist.json") return result;
+        var annotated = AnnotatePlaylist(result, port, token);
+        if (annotated.status != 200 || observed == null || observed != CoordinatedVlc.Incarnation(port)) return annotated;
+        var body = System.Text.Json.Nodes.JsonNode.Parse(annotated.body) as System.Text.Json.Nodes.JsonObject;
+        var uri = body?["uri"]?.GetValue<string>();
+        var id = body?["itemId"]?.GetValue<long>();
+        if (body == null || uri == null || id == null || TapStamp(observed, uri, id.Value) is not { } stamp) return annotated;
+        body["tapStamp"] = stamp;
+        return (200, body.ToJsonString());
+    }
+
+    internal static Checked SafePauseAtState(string verifiedState) => verifiedState switch
+    {
+        "playing" => new("status.json", "command=pl_forcepause"),
+        "paused" => new("status.json", "command=pl_forceresume"),
+        _ => throw new ArgumentException("Pause requires an active playback state.", nameof(verifiedState))
+    };
+
+    internal static Task<PlaybackLane.Result> DispatchPlayback(PlaybackLane.Scope scope,
+        int port, string password, Checked checkedCommand, string? expectedRelay = null, string? observedIncarnation = null, Func<CancellationToken, Task<(int status, string body)?>>? beforeSend = null) =>
+        DispatchChecked(scope, port, password, checkedCommand, expectedRelay, observedIncarnation, beforeSend);
+
+    private static Task<PlaybackLane.Result> DispatchChecked(PlaybackLane.Scope scope,
+        int port, string password, Checked command, string? expectedRelay, string? observedIncarnation, Func<CancellationToken, Task<(int status, string body)?>>? beforeSend = null)
+    {
+        var incarnation = observedIncarnation ?? CoordinatedVlc.Incarnation(port);
+        if (incarnation == null || CoordinatedVlc.Incarnation(port) != incarnation) return Task.FromResult(PlaybackLane.Unavailable);
+        return scope.Dispatch(incarnation, expectedRelay, async ct =>
+        {
+            if (CoordinatedVlc.Incarnation(port) != incarnation) return CoordinatedVlc.NotSent(503, "{\"error\":\"VLC process changed\"}");
+            if (beforeSend != null && await beforeSend(ct) is { } refused)
+                return CoordinatedVlc.NotSent(refused.status, refused.body);
+            if (ct.IsCancellationRequested || CoordinatedVlc.Incarnation(port) != incarnation) return CoordinatedVlc.NotSent(503, "{\"error\":\"dispatch expired or VLC process changed\"}");
+            bool acknowledged = false;
+            var answer = await Forward(port, password, command, ct, () => acknowledged = true);
+            return CoordinatedVlc.FromVlc(answer, acknowledged);
+        });
+    }
+
+    private static string ComparableInput(string input)
+    {
+        if (Uri.TryCreate(input, UriKind.Absolute, out var uri) && uri.IsFile && uri.Host.Length == 0 &&
+            !uri.IsUnc && uri.Query.Length == 0 && uri.Fragment.Length == 0)
+            return uri.AbsoluteUri; // canonical escape form; do not equate path case or a different path
+        return input;
+    }
+
+    internal static string? ItemKey(string input, string password)
+    {
+        var filter = FilterCurrentUri(JsonSerializer.Serialize(new { current = "current", uri = input }), password);
+        if (filter == null) return null;
+        using var doc = JsonDocument.Parse(filter);
+        return doc.RootElement.TryGetProperty("uri", out var key) ? key.GetString() : null;
+    }
+
+    internal static async Task<PlaybackLane.Result> DispatchStart(PlaybackLane.Scope scope, int port,
+        string password, Checked command, string input, bool isRelay, CancellationToken deadline)
+    {
+        var incarnation = CoordinatedVlc.Incarnation(port);
+        var key = ItemKey(input, password);
+        if (incarnation == null || key == null) return PlaybackLane.Unavailable;
+        var before = await CoordinatedVlc.ReadItem(port, password, deadline);
+        if (before == null) return PlaybackLane.Unavailable;
+        return await scope.Dispatch(incarnation, isRelay ? input : null, async ct =>
+        {
+            if (CoordinatedVlc.Incarnation(port) != incarnation) return CoordinatedVlc.NotSent(503, "{\"error\":\"VLC process changed\"}");
+            if (ct.IsCancellationRequested || CoordinatedVlc.Incarnation(port) != incarnation) return CoordinatedVlc.NotSent(503, "{\"error\":\"dispatch expired or VLC process changed\"}");
+            bool acknowledged = false;
+            var answer = await Forward(port, password, command, ct, () => acknowledged = true);
+            if (answer == AuthRefusal) return CoordinatedVlc.FromVlc(answer, true);
+            if (answer.status != 200 || !acknowledged) return CoordinatedVlc.FromVlc(answer, false);
+            bool confirmed = await CoordinatedVlc.AwaitItem(port, password, key, before, incarnation, ct);
+            return confirmed ? CoordinatedVlc.FromVlc(answer, true) : PlaybackLane.Unavailable;
+        });
+    }
+
+    // Null permits this operation. No stale positive result can authorize a later tap.
+    // Bound both reads with one budget; retry the observation, never the command.
+    internal static async Task<(int status, string body)?> CheckCurrentMutation(
+        int port, string password, string token, Func<string, bool>? markerProbe = null, CancellationToken cancellation = default,
+        Action<string>? confirmedState = null, string? expectedTapStamp = null, string? observedIncarnation = null)
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        budget.CancelAfter(TimeSpan.FromMilliseconds(1500));
+        for (var attempt = 0; attempt < 2 && !budget.IsCancellationRequested; attempt++)
+        {
+            var slice = attempt == 0 ? 650 : 850;
+            using var read = CancellationTokenSource.CreateLinkedTokenSource(budget.Token);
+            read.CancelAfter(slice);
+            var playlist = await Forward(port, password, new Checked("playlist.json", ""), read.Token);
+            if (playlist == AuthRefusal) return playlist; // preserve the existing VLC password repair signal
+            if (playlist.status != 200) continue;
+            using var doc = JsonDocument.Parse(playlist.body);
+            var status = await Forward(port, password, new Checked("status.json", ""), read.Token);
+            if (status == AuthRefusal) return status;
+            if (status.status != 200) continue;
+            try
+            {
+                using var body = JsonDocument.Parse(status.body);
+                if (!body.RootElement.TryGetProperty("state", out var state)) continue;
+                if (state.GetString() == "stopped") return (409, "{\"error\":\"no verified playback item\"}");
+                if (state.GetString() is not ("playing" or "paused")) continue;
+                if (!doc.RootElement.TryGetProperty("uri", out var u) || u.GetString() is not string uri ||
+                    !doc.RootElement.TryGetProperty("itemId", out var id) || !id.TryGetInt64(out var itemId) ||
+                    !body.RootElement.TryGetProperty("currentplid", out var sid) || !sid.TryGetInt64(out var statusId) || itemId != statusId) continue;
+                if (expectedTapStamp != null && TapStamp(observedIncarnation, uri, itemId) != expectedTapStamp)
+                    return (409, "{\"error\":\"playback item changed\"}");
+                var observed = MediaRelay.ObserveOwnership(uri, port, token, markerProbe);
+                if (observed.Own == false) return (409, "{\"error\":\"foreign playback item\"}");
+                if (observed.ProbeUnavailable || (observed.Own == null && RelayShape.IsMatch(uri))) return OwnershipUnavailable;
+                confirmedState?.Invoke(state.GetString()!);
+                return null; // exact owner or a PC-local (redacted) input
+            }
+            catch (JsonException) { }
+            catch (InvalidOperationException) { }
+        }
+        return OwnershipUnavailable;
+    }
+
+    internal static async Task<bool> IsCurrentItem(int port, string password, string uri, CancellationToken cancellation = default)
+    {
+        var answer = await Forward(port, password, new Checked("playlist.json", ""), cancellation);
+        if (answer.status != 200) return false;
+        using var doc = JsonDocument.Parse(answer.body);
+        return doc.RootElement.TryGetProperty("uri", out var u) && u.GetString() == uri;
+    }
+
+    private static (string Uri, long? Id)? FindCurrent(JsonElement el)
     {
         switch (el.ValueKind)
         {
@@ -203,15 +426,17 @@ internal static class VlcRelay
             {
                 string? uri = null;
                 var current = false;
+                long? id = null;
                 JsonElement children = default;
                 var hasChildren = false;
                 foreach (var p in el.EnumerateObject())
                 {
                     if (p.NameEquals("current") && p.Value.ValueKind == JsonValueKind.String && p.Value.GetString() == "current") current = true;
                     else if (p.NameEquals("uri") && p.Value.ValueKind == JsonValueKind.String) uri = p.Value.GetString();
+                    else if (p.NameEquals("id") && p.Value.ValueKind == JsonValueKind.String && long.TryParse(p.Value.GetString(), out var n)) id = n;
                     else if (p.NameEquals("children") && p.Value.ValueKind == JsonValueKind.Array) { children = p.Value; hasChildren = true; }
                 }
-                if (current && !string.IsNullOrEmpty(uri)) return uri;
+                if (current && !string.IsNullOrEmpty(uri)) return (uri, id);
                 // Playlist order first: the sibling order VLC reports.
                 if (hasChildren)
                 {
@@ -245,9 +470,15 @@ internal static class VlcRelay
 /// </summary>
 internal static class MediaRelay
 {
-    private sealed record Route(string Host, int Port, string PathAndQuery, byte[] Pin);
+    private sealed record Route(string Host, int Port, string PathAndQuery, byte[] Pin,
+        int VlcPort, string? Owner, string? Title, EventWaitHandle? Presence);
     private static readonly ConcurrentDictionary<string, Route> Routes = new();
     private static readonly ConcurrentQueue<string> Order = new();
+    // Positive proof for a recent exact item survives the foreign helper quitting while VLC
+    // still reports its URI. Never turn lack of a marker into proof of PC-local playback.
+    private static readonly object ObservedGate = new();
+    private static readonly HashSet<(int port, string uri)> ObservedItems = new();
+    private static readonly Queue<(int port, string uri)> ObservedOrder = new();
     private static readonly ConcurrentDictionary<string, HttpClient> Clients = new();
     private static readonly object Gate = new();
     private static TcpListener? _listener;
@@ -279,14 +510,80 @@ internal static class MediaRelay
     }
 
     /// <summary>Register a phone URL and return the loopback URL VLC should open.</summary>
-    internal static string Register(Uri phoneUrl, byte[] pin)
+    internal static string Register(Uri phoneUrl, byte[] pin, int vlcPort = 0, string? owner = null, string? title = null)
     {
         EnsureListening();
         var id = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
-        Routes[id] = new Route(phoneUrl.Host, phoneUrl.Port, phoneUrl.AbsolutePath, pin);
+        var uri = $"http://127.0.0.1:{_port}/m/{id}";
+        // The other helper can prove this exact relay is live without sharing a credential,
+        // title or path. Windows releases the marker automatically when the helper exits.
+        EventWaitHandle? presence = null;
+        if (owner != null && OperatingSystem.IsWindows())
+            presence = new EventWaitHandle(false, EventResetMode.ManualReset, PresenceName(uri, vlcPort));
+        Routes[id] = new Route(phoneUrl.Host, phoneUrl.Port, phoneUrl.AbsolutePath, pin, vlcPort, owner, title, presence);
+        if (owner != null) RememberItem(vlcPort, uri);
         Order.Enqueue(id);
-        while (Order.Count > MaxRoutes && Order.TryDequeue(out var old)) Routes.TryRemove(old, out _);
-        return $"http://127.0.0.1:{_port}/m/{id}";
+        while (Order.Count > MaxRoutes && Order.TryDequeue(out var old))
+            if (Routes.TryRemove(old, out var retired)) retired.Presence?.Dispose();
+        return uri;
+    }
+
+    private static void RememberItem(int port, string uri)
+    {
+        lock (ObservedGate)
+        {
+            if (ObservedItems.Add((port, uri))) ObservedOrder.Enqueue((port, uri));
+            while (ObservedOrder.Count > MaxRoutes) ObservedItems.Remove(ObservedOrder.Dequeue());
+        }
+    }
+
+    private static string PresenceName(string uri, int vlcPort) => @"Local\PhoneVlcItemV1-" + vlcPort + "-" +
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(uri)));
+
+    internal static (bool? Own, string? Title) Ownership(string uri, int vlcPort, string token)
+    {
+        var evidence = ObserveOwnership(uri, vlcPort, token);
+        return (evidence.Own, evidence.Title);
+    }
+
+    internal static (bool? Own, string? Title, bool ProbeUnavailable) ObserveOwnership(string uri, int vlcPort, string token,
+        Func<string, bool>? markerProbe = null)
+    {
+        if (!Uri.TryCreate(uri, UriKind.Absolute, out var item) || item.Scheme != "http" ||
+            item.Host != "127.0.0.1" || !LocalPath.IsMatch(item.AbsolutePath) || item.AbsoluteUri != uri ||
+            item.Query.Length != 0 || item.Fragment.Length != 0 || item.UserInfo.Length != 0) return (null, null, false);
+        if (item.Port == _port && Routes.TryGetValue(item.AbsolutePath[3..], out var route) &&
+            route.VlcPort == vlcPort && route.Owner is string owner)
+        {
+            var match = CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(owner), Encoding.UTF8.GetBytes(token));
+            return match ? (true, route.Title, false) : (false, null, false);
+        }
+        var probeUnavailable = false;
+        if (markerProbe != null || OperatingSystem.IsWindows())
+        {
+            try
+            {
+                if ((markerProbe ?? TryObserveMarker)(PresenceName(uri, vlcPort)))
+                {
+                    RememberItem(vlcPort, uri);
+                    return (false, null, false);
+                }
+            }
+            catch (UnauthorizedAccessException) { probeUnavailable = true; }
+            catch (SecurityException) { probeUnavailable = true; }
+            catch (IOException) { probeUnavailable = true; }
+        }
+        lock (ObservedGate)
+            if (ObservedItems.Contains((vlcPort, uri))) return (false, null, false);
+        return (null, null, probeUnavailable);
+    }
+
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    private static bool TryObserveMarker(string name)
+    {
+        if (!EventWaitHandleAcl.TryOpenExisting(name, EventWaitHandleRights.Synchronize, out var presence)) return false;
+        presence.Dispose();
+        return true;
     }
 
     private static void EnsureListening()

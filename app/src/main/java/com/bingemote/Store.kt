@@ -116,9 +116,9 @@ class Store internal constructor(
         get() = prefs.getBoolean("showVolumeOnPc", true)
         set(v) = prefs.edit().putBoolean("showVolumeOnPc", v).apply()
 
-    /** Play/pause/skip + position on the lock screen while a movie plays. Off by default. */
+    /** Show playback controls when the system allows notifications. A saved opt-out always wins. */
     var lockScreenControls: Boolean
-        get() = prefs.getBoolean("lockScreenControls", false)
+        get() = prefs.getBoolean("lockScreenControls", true)
         set(v) = prefs.edit().putBoolean("lockScreenControls", v).apply()
 
     /** Name of the last phone-served movie handed to the PC. VLC's reported title for those

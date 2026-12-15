@@ -11,6 +11,26 @@ namespace BingeMoteHelper.Tests;
 
 public class VlcRelayTests
 {
+    [Fact]
+    public void OwnershipAndTitleRequireTheExactRouteTargetAndStarter()
+    {
+        var source = new Uri("https://192.168.77.2:54321/s/fictional/5");
+        var first = MediaRelay.Register(source, new byte[32], 8080, "first-pair", "First item");
+        var second = MediaRelay.Register(source, new byte[32], 8080, "second-pair", "Second item");
+        Assert.NotEqual(first, second);
+        Assert.Equal(((bool?)true, "First item"), MediaRelay.Ownership(first, 8080, "first-pair"));
+        Assert.Equal(((bool?)false, (string?)null), MediaRelay.Ownership(first, 8080, "second-pair"));
+        Assert.Equal(((bool?)true, "Second item"), MediaRelay.Ownership(second, 8080, "second-pair"));
+        Assert.Equal(((bool?)false, (string?)null), MediaRelay.Ownership(second, 8080, "first-pair"));
+        Assert.Null(MediaRelay.Ownership(first, 8081, "first-pair").Own);
+        var legacy = MediaRelay.Register(source, new byte[32]);
+        Assert.Null(MediaRelay.Ownership(legacy, 8080, "first-pair").Own);
+        Assert.Null(MediaRelay.Ownership("http://127.0.0.1:1/m/00000000000000000000000000000000", 8080, "first-pair").Own);
+        var filtered = (200, System.Text.Json.JsonSerializer.Serialize(new { uri = first }));
+        Assert.Contains("First item", VlcRelay.AnnotatePlaylist(filtered, 8080, "first-pair").body);
+        Assert.DoesNotContain("First item", VlcRelay.AnnotatePlaylist(filtered, 8080, "second-pair").body);
+    }
+
     [Theory]
     [InlineData("status.json", "", "")]
     [InlineData("status.json", "command=pl_pause", "command=pl_pause")]

@@ -18,12 +18,11 @@ internal object MediaControlsPlayback {
     const val suppressStrikesWhileServing = true
     fun configured(store: Store): Boolean = store.isConfigured
 
-    private fun currentPlayback(store: Store, lastStatus: VlcStatus?): VlcStatus = lastStatus
-        ?: run { val vt = store.vlcTarget() ?: throw Vlc.Unreachable("Could not reach VLC."); Vlc.status(vt.host, vt.port, vt.password) }
-
+    @Suppress("UNUSED_PARAMETER")
     fun volumeBy(store: Store, delta: Int, lastStatus: VlcStatus?, onStatus: (VlcStatus) -> Unit): Boolean {
         // ONE capture owns the whole get->set sequence: a re-pair mid-sequence
         // drops the rest instead of redirecting it onto the new pairing.
+        val mixer = store.folderPickerRecord() ?: return false
         val seq = store.pairingSequence()
         val helper = if (seq != null)
             try { HelperClient.volumeGet(seq.snapshot.host, seq.snapshot.helperPort, seq.snapshot.helperToken) } catch (_: Exception) { null }
@@ -38,11 +37,10 @@ internal object MediaControlsPlayback {
                 HelperClient.volumeMute(seq.snapshot.host, seq.snapshot.helperPort, seq.snapshot.helperToken, false)
             }
         } else {
-            val st = currentPlayback(store, lastStatus)
-            val next = (st.volumeRaw + delta).coerceIn(0, Vlc.VOLUME_100)
-            val vt = store.vlcTarget() ?: throw Vlc.Unreachable("Could not reach VLC.")
-            Vlc.setVolume(vt.host, vt.port, vt.password, next)
-            onStatus(st.copy(volumeRaw = next))
+            if (store.pairingGeneration != mixer.second) return false
+            val next = (Vlc.mixerVolumeHeld(mixer.first) + delta).coerceIn(0, Vlc.VOLUME_100)
+            if (store.pairingGeneration != mixer.second) return false
+            Vlc.setVolumeHeld(mixer.first, next)
         }
         return true
     }

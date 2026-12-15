@@ -25,7 +25,7 @@ internal sealed partial class HttpServer : IDisposable
         finally { _subGate.Release(); }
     }
 
-    private static async Task SubtitlesOffOnceStarted(int vport, string vpw, int gen)
+    private static async Task SubtitlesOffOnceStarted(int vport, string vpw, int gen, string item)
     {
         try
         {
@@ -42,7 +42,17 @@ internal sealed partial class HttpServer : IDisposable
                     try
                     {
                         if (Volatile.Read(ref _playGen) != gen) return;
-                        await VlcRelay.Forward(vport, vpw, new VlcRelay.Checked("status.json", "command=subtitle_track&val=-1"));
+                        var answer = await CoordinatedVlc.Run(vport, vpw, async (scope, ct) =>
+                        {
+                            var incarnation = CoordinatedVlc.Incarnation(vport);
+                            if (incarnation == null) return CoordinatedVlc.NotSent(503, "{}");
+                            var current = await CoordinatedVlc.ReadItem(vport, vpw, ct);
+                            if (current is not { Playing: true } || current.Key != item)
+                                return CoordinatedVlc.NotSent(409, "{}");
+                            return await VlcRelay.DispatchPlayback(scope, vport, vpw,
+                                new("status.json", "command=subtitle_track&val=-1"), observedIncarnation: incarnation);
+                        });
+                        if (answer.Status == 409) continue;
                     }
                     finally { _subGate.Release(); }
                     return;

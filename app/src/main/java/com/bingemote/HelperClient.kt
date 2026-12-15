@@ -26,7 +26,7 @@ object HelperClient {
     internal const val REPLY_MAGIC = HelperWire.REPLY_MAGIC
 
     open class Unreachable(val msg: String) : Exception(msg)
-    class SubtitleRejected(val detail: String) : Exception(detail)
+    class SubtitleRejected(val detail: String, val status: Int? = null, val partial: Boolean = false) : Exception(detail)
     class MissingRoute : Unreachable(HelperWire.MISSING_ROUTE)
     /** The PC answered but could not verify VLC settings right now: retry, never re-pair. */
     class PcSetupUnknown(msg: String) : Exception(msg)
@@ -273,6 +273,12 @@ object HelperClient {
         relayCallBound(record.host, record.port, record.token, "/vlc/relay",
             JSONObject().put("page", page).put("query", query), connectMs, 4000, record)
 
+    internal fun vlcItemCommand(record: PairedCredential, command: String, stamp: String, pauseIntent: String?): String {
+        val body = JSONObject().put("page", "status.json").put("query", command).put("tapStamp", stamp)
+        if (pauseIntent != null) body.put("pauseIntent", pauseIntent)
+        return relayCallBound(record.host, record.port, record.token, "/vlc/item-control", body, 4000, 4000, record)
+    }
+
     /** Serving decisions require explicit status from the very helper that received the stream. */
     internal fun vlcStatusHeld(record: PairedCredential): JSONObject {
         val body = JSONObject().put("page", "status.json").put("query", "")
@@ -348,7 +354,7 @@ object HelperClient {
             }
             val result = JSONObject(out.toString("UTF-8"))
             if (code !in 200..299) {
-                if (!result.optBoolean("unknown", true)) throw SubtitleRejected(result.optString("error","Selection unavailable"))
+                if (!result.optBoolean("unknown", true)) throw SubtitleRejected(result.optString("error","Selection unavailable"), code, result.optBoolean("partial"))
                 throw Unreachable("Couldn't confirm the subtitle change.")
             }
             return result
@@ -369,8 +375,8 @@ object HelperClient {
             SubtitleFile(item.getString("id"), item.getString("name"), if (ids == null) emptyList() else (0 until ids.length()).map { ids.getInt(it) })
         }, json.optBoolean("unavailable"), json.optBoolean("truncated"))
     }
-    fun loadSubtitle(host: String, port: Int, token: String, mediaId: String, id: String, expectedRecord: PairedCredential? = null): Boolean {
-        val json = subtitleRequest(host,port,token,"/subtitles/load",JSONObject().put("mediaId",mediaId).put("id",id),55000, expectedRecord)
+    fun loadSubtitle(host: String, port: Int, token: String, mediaId: String, id: String, expectedRecord: PairedCredential? = null, tapStamp: String? = null): Boolean {
+        val json = subtitleRequest(host,port,token,if (tapStamp == null) "/subtitles/load" else "/subtitles/load-item",JSONObject().put("mediaId",mediaId).put("id",id).put("tapStamp",tapStamp),55000, expectedRecord)
         return json.optBoolean("ok") && !json.optBoolean("woke")
     }
 
@@ -379,8 +385,8 @@ object HelperClient {
 
     /** False only for an explicit missing route. Never bypass an in-flight helper
      * operation with a direct VLC command after a timeout or an auth failure. */
-    fun selectSubtitle(host: String, port: Int, token: String, trackId: Int, mediaId: String = "", expectedRecord: PairedCredential? = null): Boolean = try {
-        val json = subtitleRequest(host,port,token,"/subtitles/select",JSONObject().put("trackId",trackId).put("mediaId",mediaId),50000, expectedRecord)
+    fun selectSubtitle(host: String, port: Int, token: String, trackId: Int, mediaId: String = "", expectedRecord: PairedCredential? = null, tapStamp: String? = null): Boolean = try {
+        val json = subtitleRequest(host,port,token,if (tapStamp == null) "/subtitles/select" else "/subtitles/select-item",JSONObject().put("trackId",trackId).put("mediaId",mediaId).put("tapStamp",tapStamp),50000, expectedRecord)
         if (json.optBoolean("woke")) throw Unreachable("Screen woken. Tap the subtitle again.")
         if (!json.optBoolean("ok")) throw Unreachable("Couldn't change subtitles.")
         true
@@ -736,11 +742,11 @@ object HelperClient {
         finally { releaseQuietly(c) }
     }
 
-    fun volumeSet(host: String, port: Int, token: String, percent: Int) =
-        post(host, port, "/volume/set", JSONObject().put("volume", percent), token)
+    fun volumeSet(host: String, port: Int, token: String, percent: Int, expectedRecord: PairedCredential? = null) =
+        post(host, port, "/volume/set", JSONObject().put("volume", percent), token, expectedRecord = expectedRecord)
 
-    fun volumeMute(host: String, port: Int, token: String, mute: Boolean) =
-        post(host, port, "/volume/mute", JSONObject().put("mute", mute), token)
+    fun volumeMute(host: String, port: Int, token: String, mute: Boolean, expectedRecord: PairedCredential? = null) =
+        post(host, port, "/volume/mute", JSONObject().put("mute", mute), token, expectedRecord = expectedRecord)
 
     /** True when the PC's screen is dark - or when we can't find out, which includes an
      * unreachable helper AND an unpaired phone (fail-safe: the tap becomes wake-only
