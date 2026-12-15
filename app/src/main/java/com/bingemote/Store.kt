@@ -396,10 +396,10 @@ private class InMemoryPrefs : android.content.SharedPreferences {
         private var clear = false
         override fun putString(key: String?, value: String?) = apply { key?.let { writes[it] = value; removals.remove(it) } }
         override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { key?.let { writes[it] = values } }
-        override fun putInt(key: String?, value: Int) = apply { key?.let { writes[it] = value } }
-        override fun putLong(key: String?, value: Long) = apply { key?.let { writes[it] = value } }
+        override fun putInt(key: String?, value: Int) = apply { key?.let { writes[it] = value; removals.remove(it) } }
+        override fun putLong(key: String?, value: Long) = apply { key?.let { writes[it] = value; removals.remove(it) } }
         override fun putFloat(key: String?, value: Float) = apply { key?.let { writes[it] = value } }
-        override fun putBoolean(key: String?, value: Boolean) = apply { key?.let { writes[it] = value } }
+        override fun putBoolean(key: String?, value: Boolean) = apply { key?.let { writes[it] = value; removals.remove(it) } }
         override fun remove(key: String?) = apply { key?.let { removals.add(it); writes.remove(it) } }
         override fun clear() = apply { clear = true }
         override fun commit(): Boolean { applyWrites(); return true }
