@@ -88,10 +88,17 @@ class DisconnectedHomeUiTest {
                 stub.mark("reconnected-seen")
                 awaitPlayingGlyph("reconnected")
                 shot("disconnected-reconnected")
+                // Post-decision evidence only: the pass outcome above is already fixed when this
+                // runs. Synthetic presence booleans recorded by the existing observer probe.
+                runCatching { probe("postPass") }
+                printEvidence()
             } catch (e: Throwable) {
                 // OBSERVER ONLY: runs BEFORE the finally below, i.e. while the stub is still up.
-                stub.mark("FAILED ${e.javaClass.simpleName} ${e.stackTrace.firstOrNull { it.className.endsWith("DisconnectedHomeUiTest") }}")
-                observe(stub)
+                // Each diagnostic step is individually best-effort; the original failure is
+                // always rethrown unchanged below.
+                runCatching { stub.mark("FAILED ${e.javaClass.simpleName} ${e.stackTrace.firstOrNull { it.className.endsWith("DisconnectedHomeUiTest") }}") }
+                runCatching { observe(stub) }
+                printEvidence()
                 throw e
             }
         } finally {
@@ -110,20 +117,35 @@ class DisconnectedHomeUiTest {
         val r = runCatching(block).getOrElse { "ERR " + it }
         obs.append("$a-${System.currentTimeMillis()} $what $r\n")
     }
+    // Structured evidence: predetermined labels mapped to parsed booleans, populated by the
+    // same single reads the observer already performs. Printing reconstructs true/false
+    // tokens from the parsed values - raw buffer text and exception strings never leave.
+    private val evidence = LinkedHashMap<String, Boolean>()
+    private fun evRow(label: String, read: () -> Boolean) {
+        val v = runCatching { read() }
+        v.onSuccess { evidence[label] = it }
+        ts(label) { v.getOrElse { throw it }.toString() }
+    }
+    private fun printEvidence() {
+        runCatching {
+            evidence.forEach { (label, value) -> println("EV " + label + "=" + (if (value) "true" else "false")) }
+        }
+    }
     private fun probe(tag: String) {
-        ts("$tag hasPause(desc)") { device.hasObject(By.desc("Pause")).toString() }
-        ts("$tag hasPlay(desc)") { device.hasObject(By.desc("Play")).toString() }
-        ts("$tag has(1:00:00 total)") { has("1:00:00 total").toString() }
-        ts("$tag has(0:00 total)") { has("0:00 total").toString() }
-        ts("$tag has(Connected)") { has("Connected").toString() }
+        evRow("$tag hasPause(desc)") { device.hasObject(By.desc("Pause")) }
+        evRow("$tag hasPlay(desc)") { device.hasObject(By.desc("Play")) }
+        evRow("$tag has(1:00:00 total)") { has("1:00:00 total") }
+        evRow("$tag has(0:30)") { has("0:30") }
+        evRow("$tag has(0:00 total)") { has("0:00 total") }
+        evRow("$tag has(Connected)") { has("Connected") }
     }
     private fun observe(stub: HapticTickTest.StatusStub) {
         val dir = ctx.getExternalFilesDir(null) ?: return
         // No-sleep repeat reads of the play-control desc first (single-shot skew vs persistent),
         // then the stub's last request, then the full probe.
-        ts("t0 desc Pause read1") { device.hasObject(By.desc("Pause")).toString() }
-        ts("t0 desc Pause read2") { device.hasObject(By.desc("Pause")).toString() }
-        ts("t0 desc Play read1") { device.hasObject(By.desc("Play")).toString() }
+        evRow("t0 desc Pause read1") { device.hasObject(By.desc("Pause")) }
+        evRow("t0 desc Pause read2") { device.hasObject(By.desc("Pause")) }
+        evRow("t0 desc Play read1") { device.hasObject(By.desc("Play")) }
         ts("stub last req") { stub.reqLog.lastOrNull().toString() + " flags: " + stub.reqLog.takeLast(1).size }
         ts("lifecycle") { device.executeShellCommand("dumpsys activity activities").lineSequence().filter { it.contains("com.bingemote") && (it.contains("state=") || it.contains("mResumedActivity") || it.contains("topResumedActivity")) }.take(12).joinToString(" | ") }
         probe("t0")
