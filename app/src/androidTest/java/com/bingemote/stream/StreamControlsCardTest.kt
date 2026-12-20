@@ -838,9 +838,10 @@ class StreamControlsCardTest {
     @Test fun sameItemVisiblePlayingOrPausedRestorationCanLoseControlsAndRestoreStopAgain() {
         checkSharedRestoreThenLose("playing")
         checkSharedRestoreThenLose("paused")
+        checkSharedRestoreThenLose("paused", byAmbiguousDisappearance = true)
     }
 
-    private fun checkSharedRestoreThenLose(restoredState: String) {
+    private fun checkSharedRestoreThenLose(restoredState: String, byAmbiguousDisappearance: Boolean = false) {
         val stub = HapticTickTest.StatusStub().apply { state = "playing"; start() }
         val inst = InstrumentationRegistry.getInstrumentation()
         val device = androidx.test.uiautomator.UiDevice.getInstance(inst)
@@ -905,7 +906,22 @@ class StreamControlsCardTest {
             expectVisibleControls(if (restoredState == "playing") "Pause" else "Play")
             assertTrue("actual restored controls own a new render", card(StreamService.NOTIF_ID)?.deleteIntent != first)
             assertTrue(MediaControlsService.testServiceAlive)
-            stub.failStatus = true
+            if (byAmbiguousDisappearance) {
+                org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 34)
+                val ignored = java.util.concurrent.CountDownLatch(1)
+                MediaControlsService.ignoredDeleteForTest = { ignored.countDown() }
+                MediaControlsService.ignoreDeleteDeliveryForTest = true
+                device.openNotification()
+                val play = device.findObject(androidx.test.uiautomator.UiSelector().description("Play"))
+                assertTrue(play.waitForExists(5000))
+                val y = play.bounds.centerY()
+                assertTrue(device.swipe(device.displayWidth * 8 / 10, y, device.displayWidth / 20, y, 10))
+                assertTrue("the original clear was suppressed", ignored.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                waitFor("shared controls disappear", 5000, { barDiag() }) { !controlsCardOn(StreamService.NOTIF_ID) }
+                poll() // verified unchanged Paused, absence is ambiguous
+                expectStop() // prior ordinary budget is already spent
+                stub.playlistInconclusive = true
+            } else stub.failStatus = true
             poll()
             expectStop()
             org.junit.Assert.assertEquals(before + 6, StreamService.testEvents.count { it == "stop-first-attempt" })
@@ -919,6 +935,8 @@ class StreamControlsCardTest {
             ctx.stopService(bar)
             bound?.let { StreamCoordinator.release(ctx, it) }
             ctx.stopService(stream)
+            MediaControlsService.ignoreDeleteDeliveryForTest = false
+            MediaControlsService.ignoredDeleteForTest = null
             waitFor("first variant fully retired before the next", 5000, { barDiag() }) {
                 !StreamService.serving && !MediaControlsService.testServiceAlive
             }

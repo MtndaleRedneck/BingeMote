@@ -942,7 +942,10 @@ class MediaControlsService : Service() {
         if (streamGeneration != null && streamGeneration == MediaControlsStream.generation()) {
             // A newer validated interaction on this stream is affirmative
             // evidence, unlike a queried row. Do not clobber its Paused controls.
-            val laterLiveInteraction = fgId == MediaControlsStream.notificationId && playbackConnected() &&
+            val hasLiveAction = playbackConnected() || issuedFrames.values.any { frame ->
+                frame.mixer?.let(::mixerStillCurrent) == true
+            }
+            val laterLiveInteraction = fgId == MediaControlsStream.notificationId && hasLiveAction &&
                 PlaybackCardDismissal.interactedAfter(this, render)
             if (!laterLiveInteraction) {
                 stopFirstRecovery = true
@@ -994,8 +997,20 @@ class MediaControlsService : Service() {
     private fun invalidateDismissedActions(forceStreamFallback: Boolean = false) {
         pollVersion.incrementAndGet()
         commandEpoch.incrementAndGet()
+        val retired = retireSharedControlsLease()
         clearCardActions()
-        restoreMissingStreamFallback(forceStreamFallback)
+        if (!retired) restoreMissingStreamFallback(forceStreamFallback)
+    }
+
+    /** Disappearance/withdrawal ends the local lease together with its
+     * actions. A later inconclusive poll cannot end it again. This consumes
+     * no durable swipe evidence and does not infer an OS post or dismissal. */
+    private fun retireSharedControlsLease(): Boolean {
+        val lease = sharedControlsLease ?: return false
+        sharedControlsLease = null
+        if (fgId != MediaControlsStream.notificationId || lease.generation != MediaControlsStream.generation()) return false
+        MediaControlsStream.controlsLeaseEnded(lease.generation, lease.serial)
+        return true
     }
 
     private fun snapshotControlsSerial(nm: NotificationManager): Long? {
@@ -1037,15 +1052,13 @@ class MediaControlsService : Service() {
         clearCardActions()
         mainHandler.removeCallbacks(reevaluateFreshness)
         val hadCard = lastRender != null
-        val retiredLease = sharedControlsLease
-        sharedControlsLease = null
+        val retiredLease = retireSharedControlsLease()
         lastRender = null
         renderedSerial = 0L
         attemptedPlayingSerial = 0L
         stopFirstRecovery = false
         if (foregroundStarted && fgId == MediaControlsStream.notificationId && MediaControlsStream.active) {
-            if (retiredLease != null) MediaControlsStream.controlsLeaseEnded(retiredLease.generation, retiredLease.serial)
-            else if (hadCard) heldStreamGeneration?.let(MediaControlsStream::detached)
+            if (!retiredLease && hadCard) heldStreamGeneration?.let(MediaControlsStream::detached)
             return
         }
         if (foregroundStarted) stopForeground(STOP_FOREGROUND_REMOVE)
