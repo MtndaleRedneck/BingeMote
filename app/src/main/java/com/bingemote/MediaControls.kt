@@ -113,7 +113,10 @@ class MediaControlsService : Service() {
     private var lastRender: List<Any?>? = null
     private var possibleDismissal = false
     private var actionLifetime = 0L
-    private data class IssuedFrame(val card: RenderedCard?, val mixer: MixerCard?, val streamGeneration: String?)
+    private data class VlcResumeEpisode(val epoch: Long, val pausedAt: Long, val deadline: Long)
+    private var awaitingVlcResume: VlcResumeEpisode? = null
+    private data class IssuedFrame(val card: RenderedCard?, val mixer: MixerCard?, val id: Int,
+        val streamGeneration: String?, val optimisticResume: VlcResumeEpisode?)
     private data class Submission(val key: List<Any?>, val id: Int, val serial: Long, val notification: Notification)
     private var submission: Submission? = null
     private var stopFirstRecovery = false
@@ -169,6 +172,13 @@ class MediaControlsService : Service() {
         val serial: Long = 0L,
     )
     private val renderedCard = RenderedCardActions<RenderedCard>()
+    // This is admission for old Play/Pause PendingIntents only. These frames
+    // are never used to render, repost, claim an OS receipt, or hold a lease.
+    private data class ConfirmedVlcToggle(val card: RenderedCard, val id: Int, val stream: String?, val confirmedAt: Long)
+    private var confirmedVlcToggles: Map<String, ConfirmedVlcToggle> = emptyMap()
+    // Only a carried Pause and VLC toggles accepted while it is in flight
+    // share this IO fence. Main never waits on either the fence or transport.
+    private var liveCarriedDispatch: Mutex? = null
     private data class MixerCard(val record: PairedCredential, val generation: Long, val serial: Long = 0L)
     private val mixerCard = RenderedCardActions<MixerCard>()
     private var observedAt = 0L
@@ -234,6 +244,42 @@ class MediaControlsService : Service() {
         card.status.tapStamp != null && lastStatus?.tapStamp == card.status.tapStamp
     }
 
+    private fun confirmedToggleStillCurrent(toggle: ConfirmedVlcToggle): Boolean = synchronized(this) {
+        val card = toggle.card
+        val store = Store(this)
+        if (toggle.id != fgId || toggle.stream != heldStreamGeneration || toggle.stream != MediaControlsStream.generation() ||
+            (toggle.stream != null && MediaControlsStream.stopFirstActive()) ||
+            stopFirstRecovery || needsFreshFallbackObservation || soloClearRequiresFreshPlaying ||
+            PlaybackCardDismissal.isDismissed(this) ||
+            android.os.SystemClock.elapsedRealtime() - toggle.confirmedAt > MAX_SAMPLE_AGE_MS ||
+            lastStatus?.inputUrl != card.status.inputUrl || !isCurrentCard(card)) return false
+        val (record, generation) = store.folderPickerRecord() ?: return false
+        generation == card.generation && record.encode() == card.record?.encode()
+    }
+
+    /** A verified Paused -> Playing transition may confirm the exact Pause
+     * glyph we already issued while the preceding Play was in flight. No other
+     * action on that old card is carried across the authoritative transition. */
+    private fun carryConfirmedVlcToggles(card: RenderedCard?, id: Int, stream: String?,
+        episode: VlcResumeEpisode): Map<String, ConfirmedVlcToggle> {
+        val confirmed = card?.takeIf { it.playing && it.status.playing && it.record != null } ?: return emptyMap()
+        val stamp = confirmed.status.tapStamp ?: return emptyMap()
+        if (fgId != id || heldStreamGeneration != stream || stream != MediaControlsStream.generation() ||
+            possibleDismissal || stopFirstRecovery ||
+            PlaybackCardDismissal.isDismissed(this)) return emptyMap()
+        val dismissed = PlaybackCardDismissal.dismissedThrough(this)
+        val record = checkNotNull(confirmed.record).encode()
+        return renderedCard.snapshot().mapNotNull { (token, old) ->
+            val oldFrame = issuedFrames[old.serial]
+            if (oldFrame == null || oldFrame.card !== old || oldFrame.id != id || oldFrame.optimisticResume !== episode ||
+                oldFrame.streamGeneration != stream || old.serial <= dismissed ||
+                !old.playing || old.status.playing || old.status.suppressPlayback ||
+                old.generation != confirmed.generation || old.status.tapStamp != stamp ||
+                old.status.inputUrl != confirmed.status.inputUrl || old.record?.encode() != record) null
+            else token to ConfirmedVlcToggle(confirmed.copy(serial = old.serial), oldFrame.id, oldFrame.streamGeneration, observedAt)
+        }.toMap()
+    }
+
     private fun captureCardAction(card: RenderedCard, deltaSec: Int?): (() -> Unit)? {
         val record = card.record ?: return null
         val command = if (deltaSec == null) "command=pl_pause" else Vlc.relativeSeekCommand(deltaSec)
@@ -295,9 +341,30 @@ class MediaControlsService : Service() {
                 return START_NOT_STICKY
             }
         }
+        val isToggle = intent?.action == ACTION_MEDIA_PLAY_PAUSE
+        var confirmedToggle: ConfirmedVlcToggle? = null
         val card = if (recognized) {
-            val current = renderedCard.resolve(token)?.takeIf(::isCurrentCard) ?: return START_NOT_STICKY
-            noteCardInteraction(current.serial)
+            val regular = renderedCard.resolve(token)?.takeIf { entry ->
+                if (!isCurrentCard(entry)) false
+                else if (!isToggle || entry.record == null || !entry.playing || entry.status.playing) true
+                else {
+                    // The ordinary path must not revive an optimistic VLC Pause
+                    // rejected by the first authoritative Paused reconciliation.
+                    val episode = issuedFrames[entry.serial]?.optimisticResume
+                    episode != null && episode === awaitingVlcResume && episode.epoch == commandEpoch.get() &&
+                        episode.pausedAt == observedAt && android.os.SystemClock.elapsedRealtime() <= episode.deadline
+                }
+            }
+            val rawCarried = if (regular == null && isToggle && pendingPlayback == 0 && lastPlaying)
+                token?.let(confirmedVlcToggles::get) else null
+            val carried = rawCarried?.takeIf(::confirmedToggleStillCurrent)
+            val current = regular ?: carried?.card
+            if (BuildConfig.DEBUG && isToggle) playbackResolutionForTest?.invoke(current != null)
+            if (current == null) return START_NOT_STICKY
+            confirmedToggle = carried
+            // A current or carried toggle supersedes the entire earlier set.
+            if (isToggle) confirmedVlcToggles = emptyMap()
+            noteCardInteraction(current.serial, carried?.stream ?: issuedFrames[current.serial]?.streamGeneration)
             tick()
             commandEpoch.incrementAndGet()
             pollVersion.incrementAndGet()
@@ -317,9 +384,13 @@ class MediaControlsService : Service() {
                 // poll reconciles any remaining divergence with the PC's real state.
                 val captured = checkNotNull(card)
                 val prev = captured.playing
+                val carried = confirmedToggle
                 val delivery = captureCardAction(captured, null) ?: return START_NOT_STICKY
                 pendingPlayback++
                 val epochAtPress = commandEpoch.get()
+                awaitingVlcResume = if (!prev && !captured.status.playing && captured.record != null) {
+                    VlcResumeEpisode(epochAtPress, observedAt, lastConnectedAt + MAX_SAMPLE_AGE_MS)
+                } else null
                 lastPlaying = !prev
                 try {
                     if (BuildConfig.DEBUG && throwPlaybackPost) throw IllegalStateException("Forced notification post failure")
@@ -328,6 +399,7 @@ class MediaControlsService : Service() {
                     pendingPlayback--
                     pollVersion.incrementAndGet()
                     lastPlaying = prev
+                    awaitingVlcResume = null
                     if (BuildConfig.DEBUG) { playbackPostFailure?.invoke(); playbackCompleted?.invoke(pendingPlayback) }
                     refreshNow()
                     return START_NOT_STICKY
@@ -336,30 +408,51 @@ class MediaControlsService : Service() {
                 // entry must release the pending count too, not only body finally.
                 val completionObserver = if (BuildConfig.DEBUG) playbackCompleted else null
                 val deliveryObserver = if (BuildConfig.DEBUG) beforePlaybackDelivery else null
+                val finalCarryObserver = if (BuildConfig.DEBUG) beforeFinalCarriedDispatchForTest else null
+                val fence = if (carried != null) Mutex().also { liveCarriedDispatch = it }
+                    else if (captured.record != null) liveCarriedDispatch else null
+                fun clearOwnFence() {
+                    if (carried != null && liveCarriedDispatch === fence) liveCarriedDispatch = null
+                }
                 val playbackJob = try { scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                     try {
                         deliveryObserver?.invoke()
-                        delivery()
+                        // A later tap accepted before this check invalidates the carried Pause.
+                        // If it arrives after the check, it cannot overtake this hand-off on IO.
+                        fun deliverWithFinalFence() {
+                            if (carried != null) {
+                                finalCarryObserver?.invoke()
+                                if (!synchronized(this@MediaControlsService) {
+                                        epochAtPress == commandEpoch.get() && confirmedToggleStillCurrent(carried)
+                                    }) return
+                            }
+                            delivery()
+                        }
+                        if (fence != null) fence.withLock { deliverWithFinalFence() } else deliverWithFinalFence()
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
                         kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
                             synchronized(this@MediaControlsService) {
                                 if (!destroyed && epochAtPress == commandEpoch.get()) {
                                     lastPlaying = prev
+                                    awaitingVlcResume = null
                                     renderCurrent()
                                 }
                             }
                         }
                     }
                 } } catch (t: Throwable) {
+                    clearOwnFence()
                     pendingPlayback--
                     pollVersion.incrementAndGet()
                     lastPlaying = prev
+                    awaitingVlcResume = null
                     refreshNow()
                     return START_NOT_STICKY
                 }
                 playbackJob.invokeOnCompletion {
                     val remaining = synchronized(this@MediaControlsService) {
+                        clearOwnFence()
                         pendingPlayback--
                         pollVersion.incrementAndGet()
                         pendingPlayback
@@ -387,9 +480,10 @@ class MediaControlsService : Service() {
         stopSelf()
     }
 
-    @Synchronized private fun renderCurrent(fromFreshPoll: Boolean = false) {
+    @Synchronized private fun renderCurrent(fromFreshPoll: Boolean = false, confirmingResume: VlcResumeEpisode? = null) {
         val status = lastStatus
-        postMediaNotification(lastPlaying, status?.let { Vlc.displayTitle(it) }, fromFreshPoll = fromFreshPoll)
+        postMediaNotification(lastPlaying, status?.let { Vlc.displayTitle(it) }, fromFreshPoll = fromFreshPoll,
+            confirmingResume = confirmingResume)
     }
     private fun refreshNow() { if (!destroyed && !haltRequested) scope.launch { pollOnce() } }
 
@@ -484,6 +578,10 @@ class MediaControlsService : Service() {
         /** Debug-only barrier before atomic poll commit, never a production hook. */
         internal var beforePollCommit: (() -> Unit)? = null
         internal var beforePlaybackDelivery: (() -> Unit)? = null
+        @Volatile internal var playbackResolutionForTest: ((Boolean) -> Unit)? = null
+        @Volatile internal var beforeFinalCarriedDispatchForTest: (() -> Unit)? = null
+        // Only shortens the predecessor deadline for the queued-commit test.
+        @Volatile internal var clampPreviousPauseDeadlineForTest: Long? = null
         internal var afterPollAttempt: (() -> Unit)? = null
         internal var observeHeldPoll: (((() -> Unit)) -> Unit)? = null
         internal var beforePollFailure: (() -> Unit)? = null
@@ -610,13 +708,25 @@ class MediaControlsService : Service() {
                     if (android.os.SystemClock.elapsedRealtime() - sampledAt > MAX_SAMPLE_AGE_MS) {
                         return@runIfPairingCurrent false
                     }
+                    // Consume this resume on the FIRST authoritative commit,
+                    // even if it still reports Paused. Another Paused poll or
+                    // a later unrelated Playing result cannot renew its action.
+                    val confirmingResume = awaitingVlcResume?.takeIf { episode ->
+                        val deadline = if (BuildConfig.DEBUG)
+                            minOf(episode.deadline, clampPreviousPauseDeadlineForTest ?: episode.deadline) else episode.deadline
+                        !preserveOnly && st.playing && !st.suppressPlayback && lastStatus?.playing == false &&
+                            observedGeneration == queryGeneration && observedAt == episode.pausedAt &&
+                            commandEpoch.get() == episode.epoch && playbackConnected() &&
+                            android.os.SystemClock.elapsedRealtime() <= deadline
+                    }
+                    awaitingVlcResume = null
                     observedGeneration = queryGeneration
                     observedAt = sampledAt
                     lastConnectedAt = if (st.suppressPlayback || !cardPlaybackState(st)) 0L else observedAt
                     lastStatus = st
                     lastPlaying = st.playing && !st.suppressPlayback
                     scheduleFreshnessCheck()
-                    if (!preserveOnly) renderCurrent(fromFreshPoll = true)
+                    if (!preserveOnly) renderCurrent(fromFreshPoll = true, confirmingResume = confirmingResume)
                     true
                 } == true
                 if (!installed) return@commit false
@@ -661,7 +771,8 @@ class MediaControlsService : Service() {
         status.playing || status.state.equals("paused", true)
 
     @androidx.annotation.MainThread
-    @Synchronized private fun postMediaNotification(playing: Boolean, title: String?, demo: Boolean = false, fromFreshPoll: Boolean = false) {
+    @Synchronized private fun postMediaNotification(playing: Boolean, title: String?, demo: Boolean = false,
+        fromFreshPoll: Boolean = false, confirmingResume: VlcResumeEpisode? = null) {
         if (destroyed || haltRequested) return
         val config = resources.configuration
         val store = Store(this)
@@ -738,11 +849,19 @@ class MediaControlsService : Service() {
                 lastRender = null // rebuild action tokens even if the visual key is unchanged
             }
         }
+        val eligibleResume = confirmingResume?.takeIf { episode ->
+            val deadline = if (BuildConfig.DEBUG)
+                minOf(episode.deadline, clampPreviousPauseDeadlineForTest ?: episode.deadline) else episode.deadline
+            fromFreshPoll && controlsPresent && !postStreamReplacement && !stopFirstRecovery &&
+                android.os.SystemClock.elapsedRealtime() <= deadline
+        }
         val changingDomain = !demo && issuedDomain != domain
         if (changingDomain) {
             // Target/ID/playback state changes are not cosmetic pressure. Retire
             // obsolete action domains, freeing capacity for one accurate new row.
+            val carry = eligibleResume?.let { carryConfirmedVlcToggles(card, fgTarget, streamGeneration, it) }.orEmpty()
             clearCardActions()
+            confirmedVlcToggles = carry
             issuedDomain = domain
         }
         val incompatibleRow = !demo && observedSerial != null && !frameIsActionable(observedSerial)
@@ -878,7 +997,11 @@ class MediaControlsService : Service() {
             possibleDismissal = false
         }
         if (!demo) {
-            issuedFrames[serial] = IssuedFrame(publishedCard, publishedMixer, streamGeneration)
+            val optimisticResume = awaitingVlcResume?.takeIf { episode ->
+                pendingPlayback > 0 && playing && !ongoing && publishedCard?.record != null &&
+                    episode.epoch == commandEpoch.get() && episode.pausedAt == observedAt
+            }
+            issuedFrames[serial] = IssuedFrame(publishedCard, publishedMixer, fgTarget, streamGeneration, optimisticResume)
             submission = Submission(key, fgTarget, serial, n)
         }
         renderedCard.retain(cardToken, publishedCard)
@@ -962,8 +1085,7 @@ class MediaControlsService : Service() {
         if (foregroundStarted) withdrawCard()
     }
 
-    private fun noteCardInteraction(serial: Long) {
-        val generation = issuedFrames[serial]?.streamGeneration
+    private fun noteCardInteraction(serial: Long, generation: String? = issuedFrames[serial]?.streamGeneration) {
         PlaybackCardDismissal.interacting(this, serial, generation)
         if (!PlaybackCardDismissal.isDismissed(this)) soloClearRequiresFreshPlaying = false
         pruneFramesBefore(serial)
@@ -982,6 +1104,7 @@ class MediaControlsService : Service() {
 
     private fun pruneFramesBefore(serial: Long) {
         issuedFrames.entries.removeAll { it.key < serial }
+        confirmedVlcToggles = confirmedVlcToggles.filterValues { it.card.serial >= serial }
         renderedCard.removeWhere { it.serial < serial }
         mixerCard.removeWhere { it.serial < serial }
         if (submission?.let { it.serial < serial } == true) submission = null
@@ -1023,6 +1146,8 @@ class MediaControlsService : Service() {
         pendingPlaying = null
         actionLifetime++
         renderedCard.commit(null, null)
+        awaitingVlcResume = null
+        confirmedVlcToggles = emptyMap()
         mixerCard.commit(null, null)
         issuedFrames.clear()
         submission = null

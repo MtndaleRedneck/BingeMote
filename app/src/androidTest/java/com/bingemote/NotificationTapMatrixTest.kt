@@ -200,6 +200,176 @@ class NotificationTapMatrixTest {
             device.pressHome(); stop(); stub.stop()
         }
     }
+    @Test fun optimisticPauseTokenSurvivesConfirmationForTheSameItem() = checkOptimisticHandoff(changeItem = false)
+
+    @Test fun optimisticPauseTokenCannotActOnAReplacementItem() = checkOptimisticHandoff(changeItem = true)
+
+    @Test fun optimisticPauseCarryExpiresOnAReplacementCommit() = checkOptimisticHandoff(changeItem = true, afterConfirmation = true)
+
+    @Test fun optimisticPauseDoesNotCarryPastItsPredecessorDeadline() = checkOptimisticHandoff(changeItem = false, expirePredecessor = true)
+
+    @Test fun optimisticPauseDoesNotCarryAcrossInterveningPausedCommit() = checkOptimisticHandoff(changeItem = false, reconcilePausedFirst = true)
+
+    @Test fun newerPlaySupersedesCarriedPauseBeforeWireHandoff() = checkOptimisticHandoff(changeItem = false, supersede = true)
+
+    /** Uses the immutable action on the old notification's own RemoteViews.
+     * The real shade independently verifies the old Pause is visible. */
+    private fun checkOptimisticHandoff(changeItem: Boolean, afterConfirmation: Boolean = false,
+        expirePredecessor: Boolean = false, reconcilePausedFirst: Boolean = false, supersede: Boolean = false) {
+        val stub = HapticTickTest.StatusStub().apply { state = "paused"; start() }
+        val issued = java.util.concurrent.atomic.AtomicReference<android.app.PendingIntent>()
+        val firstMutationReached = CountDownLatch(1)
+        val releaseReply = CountDownLatch(1)
+        val firstFinished = CountDownLatch(1)
+        val verifiedAfterFirst = CountDownLatch(1)
+        val subsequentDelivery = CountDownLatch(1)
+        val secondResolution = java.util.concurrent.atomic.AtomicReference<Boolean>()
+        val secondResolved = CountDownLatch(1)
+        val beforeCarriedWire = CountDownLatch(1)
+        val releaseCarriedWire = CountDownLatch(1)
+        try {
+            device.executeShellCommand("wm dismiss-keyguard")
+            HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
+            MediaControlsService.observeRenderedPlay = { if (it != null) issued.set(it) }
+            ctx.startService(Intent(ctx, MediaControlsService::class.java))
+            await("discovery ready before first toggle") { MediaControlsService.requestObservedPoll != null }
+            device.openNotification()
+            poll("initial Paused", stub)
+            awaitCard()
+            await("initial Play action issued") { issued.get() != null }
+            val initial = checkNotNull(issued.get())
+            stub.beforeCommandResponse = {
+                firstMutationReached.countDown()
+                assertTrue("release first response after capturing optimistic row", releaseReply.await(8, TimeUnit.SECONDS))
+            }
+            MediaControlsService.playbackCompleted = { if (it == 0) firstFinished.countDown() }
+            initial.send()
+            assertTrue("first toggle reached VLC before its reply", firstMutationReached.await(5, TimeUnit.SECONDS))
+            assertEquals("first toggle changed VLC to Playing", "playing", stub.state)
+            assertEquals(1, stub.commands.count { it.contains("pl_pause") })
+            await("an optimistic action distinct from old Play was issued") { issued.get() != null && issued.get() != initial }
+            val pauseVisible = device.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.desc("Pause")), 800)
+            assertTrue("the earlier optimistic Pause reaches real SystemUI", pauseVisible)
+            val oldNotification = checkNotNull(activeNotification())
+            val olderRender = checkNotNull(oldNotification.deleteIntent)
+            val oldContentView = checkNotNull(oldNotification.contentView)
+            fun clickRetainedPause() {
+                inst.runOnMainSync {
+                    val oldRow = oldContentView.apply(ctx, FrameLayout(ctx))
+                    assertEquals("the retained notification's own action is Pause", "Pause",
+                        oldRow.findViewById<View>(R.id.btn_play_pause).contentDescription)
+                    assertTrue(oldRow.findViewById<View>(R.id.btn_play_pause).performClick())
+                }
+            }
+            // The confirmation must commit while the exact earlier issued token is held.
+            // Model an Android update shed, so it cannot be replaced by a newer token in the fixture.
+            MediaControlsService.suppressPlayingSubmissionForTest = true
+            MediaControlsService.pollCommitted = { verifiedAfterFirst.countDown() }
+            fun replaceItem() {
+                stub.tapStamp = "f".repeat(64)
+                stub.filename = "successor.mkv"
+            }
+            if (changeItem && !afterConfirmation) replaceItem()
+            // Model a fresh Playing commit that beats the old expiry callback
+            // after the old deadline. Only the predecessor's deadline is lowered.
+            if (expirePredecessor) MediaControlsService.clampPreviousPauseDeadlineForTest =
+                android.os.SystemClock.elapsedRealtime() - 1L
+            if (reconcilePausedFirst) stub.state = "paused"
+            releaseReply.countDown()
+            assertTrue("first command finished", firstFinished.await(5, TimeUnit.SECONDS))
+            assertTrue("first fresh reconciliation committed", verifiedAfterFirst.await(5, TimeUnit.SECONDS))
+            MediaControlsService.pollCommitted = null
+            if (reconcilePausedFirst) {
+                val stalePauseResolved = CountDownLatch(1)
+                val acceptedWhilePaused = java.util.concurrent.atomic.AtomicReference<Boolean>()
+                MediaControlsService.playbackResolutionForTest = { acceptedWhilePaused.set(it); stalePauseResolved.countDown() }
+                // The same item resumes directly on the PC before the next
+                // phone poll. A stale force-pause would no longer be a no-op.
+                stub.state = "playing"
+                clickRetainedPause()
+                assertTrue("old Pause reaches ordinary admission immediately after Paused", stalePauseResolved.await(4, TimeUnit.SECONDS))
+                assertEquals("the ordinary path also rejects the consumed Pause", false, acceptedWhilePaused.get())
+                assertEquals(listOf("resume"), stub.itemPauseIntents.toList())
+                assertEquals("independent resume stayed Playing", "playing", stub.state)
+                MediaControlsService.playbackResolutionForTest = null
+                val unrelatedPlayingCommitted = CountDownLatch(1)
+                MediaControlsService.pollCommitted = { unrelatedPlayingCommitted.countDown() }
+                poll("observe the same item's independent resume", stub)
+                assertTrue("unrelated Playing committed after intervening Paused", unrelatedPlayingCommitted.await(4, TimeUnit.SECONDS))
+                MediaControlsService.pollCommitted = null
+            }
+            if (afterConfirmation) {
+                val replacementCommitted = CountDownLatch(1)
+                MediaControlsService.pollCommitted = { replacementCommitted.countDown() }
+                replaceItem()
+                poll("replacement after compatibility", stub)
+                assertTrue("replacement committed after the carry was created", replacementCommitted.await(4, TimeUnit.SECONDS))
+                MediaControlsService.pollCommitted = null
+            }
+            if (!reconcilePausedFirst) assertEquals("withholding the new submission leaves the earlier app-query identity",
+                olderRender, activeNotification()?.deleteIntent)
+            val confirmedToken = issued.get()
+            if (supersede) {
+                // Use the logical fresh frame during this ordering test so the
+                // carried Pause can issue the next optimistic Play. This is not a SystemUI receipt.
+                MediaControlsService.includeQueuedControlsForTest = true
+                MediaControlsService.beforeFinalCarriedDispatchForTest = {
+                    beforeCarriedWire.countDown()
+                    check(releaseCarriedWire.await(5, TimeUnit.SECONDS))
+                }
+            }
+            MediaControlsService.beforePlaybackDelivery = { subsequentDelivery.countDown() }
+            MediaControlsService.playbackResolutionForTest = { accepted ->
+                secondResolution.set(accepted)
+                secondResolved.countDown()
+            }
+            clickRetainedPause()
+            assertTrue("exact retained action reached playback admission", secondResolved.await(4, TimeUnit.SECONDS))
+            if (changeItem || expirePredecessor || reconcilePausedFirst) {
+                assertEquals("old optimistic action rejected after incompatible reconciliation", false, secondResolution.get())
+                assertEquals(1, stub.commands.count { it.contains("pl_pause") })
+                assertEquals("playing", stub.state)
+            } else {
+                assertEquals("exact same-item optimistic Pause stays actionable after confirmation", true, secondResolution.get())
+                assertTrue("same-item Pause reaches the dispatch worker", subsequentDelivery.await(4, TimeUnit.SECONDS))
+                if (supersede) {
+                    assertTrue("carried Pause held with the IO fence before its final wire check", beforeCarriedWire.await(4, TimeUnit.SECONDS))
+                    await("the later Play action was issued") { issued.get() != null && issued.get() != confirmedToken }
+                    val newerAccepted = CountDownLatch(1)
+                    val newerWorker = CountDownLatch(1)
+                    MediaControlsService.playbackResolutionForTest = { if (it) newerAccepted.countDown() }
+                    MediaControlsService.beforePlaybackDelivery = { newerWorker.countDown() }
+                    checkNotNull(issued.get()).send()
+                    assertTrue("later Play admitted while carried Pause is held", newerAccepted.await(4, TimeUnit.SECONDS))
+                    assertTrue("later Play worker came to the fence", newerWorker.await(4, TimeUnit.SECONDS))
+                    assertEquals("no later wire command overtakes the carried Pause at the fence",
+                        listOf("resume"), stub.itemPauseIntents.toList())
+                    releaseCarriedWire.countDown()
+                    await("the newer resume reaches the wire, not the superseded pause") { stub.itemPauseIntents.size >= 2 }
+                    assertEquals(listOf("resume", "resume"), stub.itemPauseIntents.toList())
+                } else {
+                    await("exact second wire toggle") { stub.commands.count { it.contains("pl_pause") } == 2 }
+                    assertEquals("paused", stub.state)
+                }
+            }
+        } finally {
+            releaseReply.countDown()
+            releaseCarriedWire.countDown()
+            MediaControlsService.beforeFinalCarriedDispatchForTest = null
+            MediaControlsService.includeQueuedControlsForTest = false
+            MediaControlsService.playbackResolutionForTest = null
+            MediaControlsService.clampPreviousPauseDeadlineForTest = null
+            MediaControlsService.beforePlaybackDelivery = null
+            MediaControlsService.playbackCompleted = null
+            MediaControlsService.pollCommitted = null
+            MediaControlsService.observeRenderedPlay = null
+            MediaControlsService.suppressPlayingSubmissionForTest = false
+            device.pressHome()
+            stop()
+            stub.stop()
+        }
+    }
+
     @Test fun delayedDeleteEvidenceSurvivesServiceTeardown() {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 34)
         val stub = HapticTickTest.StatusStub().apply { state = "playing"; start() }

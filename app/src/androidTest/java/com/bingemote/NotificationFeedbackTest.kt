@@ -216,6 +216,7 @@ class HapticTickTest {
 
         val polls = AtomicInteger(0)
         val commands = CopyOnWriteArrayList<String>()
+        val itemPauseIntents = CopyOnWriteArrayList<String>()
         /** Diagnostic only: wall-clock request/response log (ms epoch), read by tests that opt in. */
         val reqLog = CopyOnWriteArrayList<String>()
         val adoptionCalls = CopyOnWriteArrayList<String>()
@@ -339,6 +340,7 @@ class HapticTickTest {
                                         query != "command=pl_pause" && intent != null ->
                                             icReply(400, "{\"error\":\"invalid playback intent\"}")
                                         else -> {
+                                            if (intent != null) itemPauseIntents += intent
                                             reqLog += "${System.currentTimeMillis()} ITEM-CONTROL $query"
                                             VlcRelayForward.forwardStreaming(relayTargetPort, null,
                                                 JSONObject().put("page", "status.json").put("query", query).toString(),
