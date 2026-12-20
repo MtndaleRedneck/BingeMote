@@ -154,8 +154,7 @@ class NotificationTapMatrixTest {
             assertTrue(activeNotification()!!.flags and android.app.Notification.FLAG_ONGOING_EVENT != 0)
             assertEquals(ctx.packageName, activeNotification()!!.contentIntent.creatorPackage)
             assertTrue(activeNotification()!!.contentIntent.isActivity)
-            MediaControlsService.ignoreDeleteDeliveryForTest = true
-            val deleteIntent = activeNotification()!!.deleteIntent
+            val deleteIntent = PlaybackCardDismissal.holdNaturalForTest(ctx, activeNotification()!!.deleteIntent)
             MediaControlsService.beforePollCommit = { sampled.countDown(); releaseSample.await(10, TimeUnit.SECONDS) }
             MediaControlsService.requestObservedPoll!! { sampleComplete.countDown() }
             assertTrue("old Playing was sampled before the swipe", sampled.await(5, TimeUnit.SECONDS))
@@ -169,7 +168,6 @@ class NotificationTapMatrixTest {
             releaseSample.countDown()
             assertTrue("held poll completed", sampleComplete.await(5, TimeUnit.SECONDS))
             assertTrue("render-first detection cannot use a pre-swipe Playing sample", notifications().isEmpty())
-            MediaControlsService.ignoreDeleteDeliveryForTest = false
             deleteIntent.send()
             await("confirmed delete persisted") { PlaybackCardDismissal.isDismissed(ctx) }
             // The activity can be resumed behind a still-focused shade. Close
@@ -197,7 +195,6 @@ class NotificationTapMatrixTest {
             body.click()
             await("rendered notification opens this app") { device.currentPackageName == ctx.packageName }
         } finally {
-            MediaControlsService.ignoreDeleteDeliveryForTest = false
             MediaControlsService.beforePollCommit = null
             releaseSample.countDown()
             device.pressHome(); stop(); stub.stop()
@@ -214,14 +211,12 @@ class NotificationTapMatrixTest {
             await("service ready") { MediaControlsService.requestObservedPoll != null }
             poll("playing", stub)
             awaitCard()
-            MediaControlsService.ignoreDeleteDeliveryForTest = true
-            val deleteIntent = activeNotification()!!.deleteIntent
+            val deleteIntent = PlaybackCardDismissal.holdNaturalForTest(ctx, activeNotification()!!.deleteIntent)
             swipeCard("Pause")
             awaitNoCard()
             // No old-instance callback, sync or poll may persist this swipe.
             stop()
             assertFalse("absence alone must not persist a dismissal", PlaybackCardDismissal.isDismissed(ctx))
-            MediaControlsService.ignoreDeleteDeliveryForTest = false
             deleteIntent.send()
             await("delete delivered with no service alive") { PlaybackCardDismissal.isDismissed(ctx) }
             assertFalse("delete must not start controls service", MediaControlsService.testServiceAlive)
@@ -234,7 +229,6 @@ class NotificationTapMatrixTest {
             poll("playing-after-service-restart", stub)
             awaitCard()
         } finally {
-            MediaControlsService.ignoreDeleteDeliveryForTest = false
             device.pressHome(); stop(); stub.stop()
         }
     }
@@ -250,16 +244,14 @@ class NotificationTapMatrixTest {
             await("original service ready") { MediaControlsService.requestObservedPoll != null }
             poll("original-playing", stub)
             awaitCard()
-            val oldDelete = activeNotification()!!.deleteIntent
+            val oldDelete = PlaybackCardDismissal.holdNaturalForTest(ctx, activeNotification()!!.deleteIntent)
             val beforeClear = PlaybackCardDismissal.dismissedThrough(ctx)
-            MediaControlsService.ignoreDeleteDeliveryForTest = true
             swipeCard("Pause")
             awaitNoCard()
             // The OS need not send a callback before the row disappears. In this
             // ordering fixture, the receiver must not commit a clear until replay.
             assertEquals("no clear credited before explicit replay", beforeClear, PlaybackCardDismissal.dismissedThrough(ctx))
             stop()
-            MediaControlsService.ignoreDeleteDeliveryForTest = false
 
             // Model a nonthrowing Android submission whose candidate is not visible.
             MediaControlsService.suppressPlayingSubmissionForTest = true
@@ -308,8 +300,6 @@ class NotificationTapMatrixTest {
         } finally {
             releaseHeld.countDown()
             MediaControlsService.beforePollCommit = null
-            MediaControlsService.ignoredDeleteForTest = null
-            MediaControlsService.ignoreDeleteDeliveryForTest = false
             MediaControlsService.suppressPlayingSubmissionForTest = false
             MediaControlsService.includeQueuedControlsForTest = false
             MediaControlsService.deleteDispositionForTest = null
@@ -430,12 +420,10 @@ class NotificationTapMatrixTest {
             await("original service ready") { MediaControlsService.requestObservedPoll != null }
             poll("playing before the swipe", stub)
             awaitCard()
-            val oldDelete = activeNotification()!!.deleteIntent
-            MediaControlsService.ignoreDeleteDeliveryForTest = true
+            val oldDelete = PlaybackCardDismissal.holdNaturalForTest(ctx, activeNotification()!!.deleteIntent)
             swipeCard("Pause")
             awaitNoCard()
             stop()
-            MediaControlsService.ignoreDeleteDeliveryForTest = false
 
             stub.state = "paused"
             ctx.startService(intent)
@@ -448,7 +436,6 @@ class NotificationTapMatrixTest {
             poll("paused cannot revive the withdrawn row", stub)
             assertTrue(notifications().isEmpty())
         } finally {
-            MediaControlsService.ignoreDeleteDeliveryForTest = false
             device.pressHome(); stop(); stub.stop()
         }
     }

@@ -19,6 +19,38 @@ internal object PlaybackCardDismissal {
     private const val INTERACTED = "interacted_through"
     private const val INTERACTED_STREAM = "interacted_stream"
     private const val SCHEME = "playback-dismiss"
+    private const val TEST_REPLAY = "playback-dismiss.test-replay"
+    private object DeliveryFixture {
+        val lock = Any()
+        val issued = LinkedHashMap<PendingIntent, Uri>()
+        val held = mutableSetOf<Uri>()
+    }
+
+    /** Debug fixtures can withhold natural callbacks for one exact issued token
+     * while explicitly replaying its immutable identity through this receiver. */
+    internal fun holdNaturalForTest(context: Context, original: PendingIntent): PendingIntent {
+        check(BuildConfig.DEBUG)
+        val data = synchronized(DeliveryFixture.lock) {
+            checkNotNull(DeliveryFixture.issued[original]) { "delete token must come from the rendered card" }
+                .also { DeliveryFixture.held.add(it) }
+        }
+        return PendingIntent.getBroadcast(context, 0,
+            Intent(context, PlaybackCardDismissReceiver::class.java).setAction(TEST_REPLAY).setData(data),
+            PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    internal fun ignoreDeliveryForTest(intent: Intent): Boolean {
+        val held = synchronized(DeliveryFixture.lock) { intent.data in DeliveryFixture.held }
+        return if (intent.action == TEST_REPLAY) !held else held
+    }
+
+    internal fun resetDeliveryFixture() {
+        if (!BuildConfig.DEBUG) return
+        synchronized(DeliveryFixture.lock) {
+            DeliveryFixture.issued.clear()
+            DeliveryFixture.held.clear()
+        }
+    }
     private fun prefs(context: Context) = context.getSharedPreferences(SHADE_PREFS, Context.MODE_PRIVATE)
 
     fun dismissedThrough(context: Context): Long = prefs(context).getLong(SWIPED, 0L)
@@ -40,6 +72,10 @@ internal object PlaybackCardDismissal {
         val data = Uri.fromParts(SCHEME, "$installation/$serial/${streamGeneration ?: "solo"}", null)
         val intent = PendingIntent.getBroadcast(context, 0,
             Intent(context, PlaybackCardDismissReceiver::class.java).setData(data), PendingIntent.FLAG_IMMUTABLE)
+        if (BuildConfig.DEBUG) synchronized(DeliveryFixture.lock) {
+            DeliveryFixture.issued[intent] = data
+            if (DeliveryFixture.issued.size > 256) DeliveryFixture.issued.remove(DeliveryFixture.issued.keys.first())
+        }
         return DeleteAction(serial, intent)
     }
 
@@ -80,10 +116,7 @@ internal object PlaybackCardDismissal {
 /** A non-exported callback records an actual swipe even when no service exists. */
 class PlaybackCardDismissReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (BuildConfig.DEBUG && MediaControlsService.ignoreDeleteDeliveryForTest) {
-            MediaControlsService.ignoredDeleteForTest?.invoke()
-            return
-        }
+        if (BuildConfig.DEBUG && PlaybackCardDismissal.ignoreDeliveryForTest(intent)) return
         val render = PlaybackCardDismissal.accept(context, intent.data)
         if (render != null) MediaControlsService.confirmedCardDismissal(render)
         if (BuildConfig.DEBUG) MediaControlsService.deleteDispositionForTest?.invoke(render != null)

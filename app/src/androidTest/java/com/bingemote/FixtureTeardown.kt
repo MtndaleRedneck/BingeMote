@@ -15,6 +15,7 @@ object FixtureTeardown {
     fun cleanup(ctx: android.content.Context) {
         MediaControlsService.testVisibleDiscovery = false
         ctx.getSharedPreferences(SHADE_PREFS, android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        PlaybackCardDismissal.resetDeliveryFixture()
         SecurePairSave.forget(Store(ctx).securePairStore)
         ctx.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).edit().clear().commit()
         ctx.getSharedPreferences("secrets", android.content.Context.MODE_PRIVATE).edit().clear().commit()

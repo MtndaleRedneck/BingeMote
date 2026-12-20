@@ -446,8 +446,6 @@ class MediaControlsService : Service() {
             if (BuildConfig.DEBUG) activeCtl?.onTaskRemoved(null)
         }
         @Volatile internal var testVisibleDiscovery = false
-        @Volatile internal var ignoreDeleteDeliveryForTest = false
-        @Volatile internal var ignoredDeleteForTest: (() -> Unit)? = null
         @Volatile internal var deleteDispositionForTest: ((Boolean) -> Unit)? = null
         @Volatile internal var suppressPlayingSubmissionForTest = false
         internal fun renderActionlessForTest() { if (BuildConfig.DEBUG) activeCtl?.renderCurrent() }
