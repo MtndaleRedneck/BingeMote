@@ -783,6 +783,58 @@ class StreamControlsCardTest {
         }
     }
 
+    @Test fun pairingWriterWaitsUntilFinalNegativeWithdrawalIsFinished() {
+        val stub = HapticTickTest.StatusStub().apply { state = "playing"; start() }
+        val store = Store(ctx)
+        val bar = Intent(ctx, MediaControlsService::class.java)
+        val inScope = java.util.concurrent.CountDownLatch(1)
+        val allowRender = java.util.concurrent.CountDownLatch(1)
+        val writerEntered = java.util.concurrent.CountDownLatch(1)
+        val writerFinished = java.util.concurrent.CountDownLatch(1)
+        val pollFinished = java.util.concurrent.CountDownLatch(1)
+        val foregroundWhenWriterFinished = java.util.concurrent.atomic.AtomicBoolean(true)
+        var writer: Thread? = null
+        try {
+            HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
+            MediaControlsService.disablePeriodicPoll = true
+            ctx.startService(bar)
+            waitFor("initial controller ready", 5000, { barDiag() }) { MediaControlsService.requestObservedPoll != null }
+            val initial = java.util.concurrent.CountDownLatch(1)
+            MediaControlsService.requestObservedPoll!! { initial.countDown() }
+            assertTrue(initial.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            waitFor("solo row visible before negative", 5000, { barDiag() }) { controlsCardOn(101) }
+            val samePassword = store.vlcPassword
+            stub.failStatus = true
+            MediaControlsService.beforeLockedNegativeRenderForTest = {
+                inScope.countDown()
+                allowRender.await(10, java.util.concurrent.TimeUnit.SECONDS)
+            }
+            MediaControlsService.requestObservedPoll!! { pollFinished.countDown() }
+            assertTrue("negative is held between its final check and local withdrawal", inScope.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            writer = kotlin.concurrent.thread {
+                writerEntered.countDown()
+                store.vlcPassword = samePassword
+                foregroundWhenWriterFinished.set(MediaControlsService.foregroundUp)
+                writerFinished.countDown()
+            }
+            assertTrue(writerEntered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertFalse("pairing write cannot pass the scoped final effect", writerFinished.await(200, java.util.concurrent.TimeUnit.MILLISECONDS))
+            allowRender.countDown()
+            assertTrue(pollFinished.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue(writerFinished.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertFalse("old withdrawal was already complete when the writer advanced", foregroundWhenWriterFinished.get())
+            waitFor("old solo row removed", 5000, { barDiag() }) { !ids().contains(101) }
+        } finally {
+            allowRender.countDown()
+            writer?.join(5000)
+            MediaControlsService.beforeLockedNegativeRenderForTest = null
+            MediaControlsService.disablePeriodicPoll = false
+            ctx.stopService(bar)
+            HapticTickTest.clearPairingAndPrefs(ctx)
+            stub.stop()
+        }
+    }
+
     @Test fun oneCardNoForegroundGapAcrossTheWholeLifecycle() {
         // Post-pairing-rework the phone reaches VLC ONLY through the paired helper's /vlc/relay:
         // an unpaired seed makes every poll fail closed and the service stops itself after 5

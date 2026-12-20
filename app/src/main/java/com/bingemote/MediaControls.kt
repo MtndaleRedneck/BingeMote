@@ -488,6 +488,8 @@ class MediaControlsService : Service() {
         internal var observeHeldPoll: (((() -> Unit)) -> Unit)? = null
         internal var beforePollFailure: (() -> Unit)? = null
         @Volatile internal var pollFailureAppliedForTest: (() -> Unit)? = null
+        @Volatile internal var beforeLockedNegativeRenderForTest: (() -> Unit)? = null
+        @Volatile internal var beforeVerifiedExpiryScopeForTest: (() -> Unit)? = null
         @Volatile internal var beforeBadAuthRepair: (() -> Unit)? = null
         @Volatile internal var badAuthRepairAdmitted: (() -> Unit)? = null
         internal var pendingPollSkipped: (() -> Unit)? = null
@@ -532,20 +534,19 @@ class MediaControlsService : Service() {
             synchronized(this@MediaControlsService) {
                 if (destroyed || epoch != pollVersion.get() || pendingPlayback > 0 ||
                     pairingGeneration != store.pairingGeneration || streamGeneration != MediaControlsStream.generation()) return@synchronized
-                // Serialize only the in-memory clear against the pairing
-                // writer. No UI/Binder/network work is run under its lock.
+                // The scoped exclusion covers the final local notification
+                // effect too. No blocking transport or suspension runs here.
                 val cleared = store.runIfPairingCurrent(pairingGeneration) {
+                    if (BuildConfig.DEBUG) beforeLockedNegativeRenderForTest?.invoke()
                     lastConnectedAt = 0L
                     observedAt = 0L
                     lastStatus = null
                     lastPlaying = false
                     pendingPlaying = null
+                    renderCurrent()
                     true
                 } == true
-                if (cleared) {
-                    if (BuildConfig.DEBUG) pollFailureAppliedForTest?.invoke()
-                    if (store.pairingGeneration == pairingGeneration) renderCurrent()
-                }
+                if (cleared && BuildConfig.DEBUG) pollFailureAppliedForTest?.invoke()
             }
         }
     }
@@ -604,17 +605,21 @@ class MediaControlsService : Service() {
                 // Both consumers run on Main under the service monitor. Only
                 // complete evidence can replace the old action deadline.
                 if (!observationCurrent()) return@commit false
+                if (preserveOnly && BuildConfig.DEBUG) beforeVerifiedExpiryScopeForTest?.invoke()
                 val installed = store.runIfPairingCurrent(queryGeneration) {
+                    if (android.os.SystemClock.elapsedRealtime() - sampledAt > MAX_SAMPLE_AGE_MS) {
+                        return@runIfPairingCurrent false
+                    }
                     observedGeneration = queryGeneration
                     observedAt = sampledAt
                     lastConnectedAt = if (st.suppressPlayback || !cardPlaybackState(st)) 0L else observedAt
                     lastStatus = st
                     lastPlaying = st.playing && !st.suppressPlayback
+                    scheduleFreshnessCheck()
+                    if (!preserveOnly) renderCurrent(fromFreshPoll = true)
                     true
                 } == true
                 if (!installed) return@commit false
-                scheduleFreshnessCheck()
-                if (!preserveOnly) renderCurrent(fromFreshPoll = true)
                 committedObserver?.invoke()
                 true
             }
