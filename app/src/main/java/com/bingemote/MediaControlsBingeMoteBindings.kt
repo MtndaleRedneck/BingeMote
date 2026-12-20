@@ -14,6 +14,7 @@ internal object MediaControlsStream {
     fun beginStopFirst(generation: String, serial: Long) = StreamService.controlsSwiped(generation, serial)
     fun interacted(generation: String, serial: Long) = StreamService.controlsInteracted(generation, serial)
     fun stopFirstActive() = StreamService.controlsReplacementBlocked()
+    fun observedEligibility(generation: String, eligible: Boolean) = StreamService.observedControlsEligibility(generation, eligible)
 }
 
 /** Routes controls to this app's existing playback targets. */

@@ -63,6 +63,7 @@ class StreamService : Service() {
     private val fallbackHandler = android.os.Handler(android.os.Looper.getMainLooper())
     @Volatile private var stopFirstActive = false
     private var stopFirstSwipeSerial: Long? = null
+    private val stopBudget = com.bingemote.SharedStopBudget()
     private val stopFirstRetry = Runnable {
         if (canAssertCard() && stopFirstActive) assertStopInPhase()
     }
@@ -154,6 +155,7 @@ class StreamService : Service() {
      * One ID, three bounded assertions; controls wait until after the last one. */
     private fun beginStopFirst(swipeSerial: Long?) {
         if (!canAssertCard() || (stopFirstActive && swipeSerial == null)) return
+        if (!stopBudget.start(genuineSwipe = swipeSerial != null)) return
         fallbackHandler.removeCallbacks(stopFirstRetry)
         fallbackHandler.removeCallbacks(stopFirstDone)
         stopFirstActive = true
@@ -174,7 +176,9 @@ class StreamService : Service() {
     }
 
     private fun onControlsInteracted(serial: Long) {
-        if (canAssertCard() && stopFirstActive && serial > (stopFirstSwipeSerial ?: 0L)) {
+        if (!canAssertCard()) return
+        stopBudget.interacted()
+        if (stopFirstActive && serial > (stopFirstSwipeSerial ?: 0L)) {
             // A genuine later tap is positive OS display evidence. An old
             // sequence must not send a future Stop over that interacted row.
             finishStopFirst(newerInteraction = true)
@@ -349,6 +353,11 @@ class StreamService : Service() {
 
         internal fun controlsInteracted(generation: String, serial: Long) {
             token.current()?.takeIf { it.notificationGeneration == generation }?.onControlsInteracted(serial)
+        }
+
+        internal fun observedControlsEligibility(generation: String, eligible: Boolean) {
+            token.current()?.takeIf { it.notificationGeneration == generation && it.canAssertCard() }
+                ?.stopBudget?.observed(eligible)
         }
 
         /** Debug-build test seam ONLY (BuildConfig.DEBUG gate at the use): the instrumented test sets and resets it. Not production state. */

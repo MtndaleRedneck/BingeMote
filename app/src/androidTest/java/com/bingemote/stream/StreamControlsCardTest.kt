@@ -111,6 +111,8 @@ class StreamControlsCardTest {
             }
             poll()
             waitFor("playing controls on shared ID", 5000, { barDiag() }) { controlsCardOn(StreamService.NOTIF_ID) }
+            val asyncIgnored = java.util.concurrent.CountDownLatch(1)
+            MediaControlsService.ignoredDeleteForTest = { asyncIgnored.countDown() }
             MediaControlsService.ignoreDeleteDeliveryForTest = true
             val priorDelete = card(StreamService.NOTIF_ID)!!.deleteIntent
             fun swipe() {
@@ -122,6 +124,8 @@ class StreamControlsCardTest {
             }
             swipe()
             waitFor("original controls are absent", 5000, { barDiag() }) { !controlsCardOn(StreamService.NOTIF_ID) }
+            assertTrue("original async delete reached the suppressed branch", asyncIgnored.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            MediaControlsService.ignoredDeleteForTest = null
             // Recreate immediately, with no old-instance Playing repair poll and no
             // delivered user delete yet. A new valid Playing post retires prior evidence.
             ctx.stopService(bar)
@@ -211,6 +215,7 @@ class StreamControlsCardTest {
             waitFor("visible Stop ends the actual stream", 5000, { barDiag() }) { !StreamService.serving }
         } finally {
             device.pressHome()
+            MediaControlsService.ignoredDeleteForTest = null
             MediaControlsService.ignoreDeleteDeliveryForTest = false
             MediaControlsService.includeQueuedControlsForTest = false
             StreamService.testDropStopAssertions = 0
@@ -247,10 +252,14 @@ class StreamControlsCardTest {
         }
         fun swipeWithoutDelivery(label: String): android.app.PendingIntent {
             val intent = card(StreamService.NOTIF_ID)!!.deleteIntent
+            val ignored = java.util.concurrent.CountDownLatch(1)
+            MediaControlsService.ignoredDeleteForTest = { ignored.countDown() }
             MediaControlsService.ignoreDeleteDeliveryForTest = true
             val y = shown(label).bounds.centerY()
             assertTrue(device.swipe(device.displayWidth * 8 / 10, y, device.displayWidth / 20, y, 10))
             waitFor("swiped controls are gone", 5000, { barDiag() }) { !controlsCardOn(StreamService.NOTIF_ID) }
+            assertTrue("async delete was suppressed before explicit replay", ignored.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            MediaControlsService.ignoredDeleteForTest = null
             MediaControlsService.ignoreDeleteDeliveryForTest = false
             return intent
         }
@@ -328,6 +337,7 @@ class StreamControlsCardTest {
             assertFalse(ids().contains(101))
         } finally {
             device.pressHome()
+            MediaControlsService.ignoredDeleteForTest = null
             StreamService.testDropStopAssertions = 0
             MediaControlsService.ignoreDeleteDeliveryForTest = false
             MediaControlsService.deleteDispositionForTest = null
@@ -363,6 +373,8 @@ class StreamControlsCardTest {
             poll()
             waitFor("shared row exists", 5000, { barDiag() }) { controlsCardOn(StreamService.NOTIF_ID) }
             val old = card(StreamService.NOTIF_ID)!!.deleteIntent
+            val ignored = java.util.concurrent.CountDownLatch(1)
+            MediaControlsService.ignoredDeleteForTest = { ignored.countDown() }
             MediaControlsService.ignoreDeleteDeliveryForTest = true
             device.openNotification()
             val pause = device.findObject(androidx.test.uiautomator.UiSelector().description("Pause"))
@@ -370,6 +382,8 @@ class StreamControlsCardTest {
             val y = pause.bounds.centerY()
             assertTrue(device.swipe(device.displayWidth * 8 / 10, y, device.displayWidth / 20, y, 10))
             waitFor("genuine shared row removed by SystemUI", 5000, { barDiag() }) { !controlsCardOn(StreamService.NOTIF_ID) }
+            assertTrue("original async callback was suppressed", ignored.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            MediaControlsService.ignoredDeleteForTest = null
             StreamCoordinator.release(ctx, bound)
             bound = null
             ctx.stopService(stream)
@@ -391,7 +405,64 @@ class StreamControlsCardTest {
             waitFor("only new Playing restores solo controls", 5000, { barDiag() }) { controlsCardOn(101) }
         } finally {
             device.pressHome()
+            MediaControlsService.ignoredDeleteForTest = null
             MediaControlsService.ignoreDeleteDeliveryForTest = false
+            MediaControlsService.disablePeriodicPoll = false
+            ctx.stopService(bar)
+            bound?.let { StreamCoordinator.release(ctx, it) }
+            ctx.stopService(stream)
+            HapticTickTest.clearPairingAndPrefs(ctx)
+            stub.stop()
+        }
+    }
+
+    @Test fun unansweredOrdinaryDetachDoesNotRenewItsAttemptsOnPausedPolls() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 34)
+        val stub = HapticTickTest.StatusStub().apply { state = "paused"; start() }
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val device = androidx.test.uiautomator.UiDevice.getInstance(inst)
+        val bar = Intent(ctx, MediaControlsService::class.java)
+        val stream = Intent(ctx, StreamService::class.java)
+        var bound: StreamCoordinator.Bound? = null
+        fun poll() {
+            val done = java.util.concurrent.CountDownLatch(1)
+            MediaControlsService.requestObservedPoll!! { done.countDown() }
+            assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        }
+        try {
+            device.executeShellCommand("wm dismiss-keyguard")
+            HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
+            MediaControlsService.disablePeriodicPoll = true
+            bound = runBlocking { StreamCoordinator.bind(ctx) }
+            ctx.startService(bar)
+            waitFor("controls ready", 5000, { barDiag() }) { MediaControlsService.requestObservedPoll != null }
+            poll()
+            waitFor("Paused controls on shared ID", 5000, { barDiag() }) { controlsCardOn(StreamService.NOTIF_ID) }
+            val ignored = java.util.concurrent.CountDownLatch(1)
+            MediaControlsService.ignoredDeleteForTest = { ignored.countDown() }
+            MediaControlsService.ignoreDeleteDeliveryForTest = true
+            device.openNotification()
+            val play = device.findObject(androidx.test.uiautomator.UiSelector().description("Play"))
+            assertTrue(play.waitForExists(5000))
+            val y = play.bounds.centerY()
+            assertTrue(device.swipe(device.displayWidth * 8 / 10, y, device.displayWidth / 20, y, 10))
+            waitFor("row absent", 5000, { barDiag() }) { !controlsCardOn(StreamService.NOTIF_ID) }
+            assertTrue("no durable swipe evidence gets delivered", ignored.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            StreamService.testDropStopAssertions = 12
+            StreamService.testEvents.removeAll { it == "stop-first-attempt" }
+            poll()
+            waitFor("ordinary unanswered phase finished", 8000, { barDiag() }) {
+                !StreamService.controlsReplacementBlocked() && StreamService.testEvents.count { it == "stop-first-attempt" } == 3
+            }
+            repeat(3) { poll() }
+            assertFalse("unchanged Paused observations cannot renew ordinary retries", StreamService.controlsReplacementBlocked())
+            org.junit.Assert.assertEquals(3, StreamService.testEvents.count { it == "stop-first-attempt" })
+            assertFalse(com.bingemote.PlaybackCardDismissal.isDismissed(ctx))
+        } finally {
+            device.pressHome()
+            MediaControlsService.ignoreDeleteDeliveryForTest = false
+            MediaControlsService.ignoredDeleteForTest = null
+            StreamService.testDropStopAssertions = 0
             MediaControlsService.disablePeriodicPoll = false
             ctx.stopService(bar)
             bound?.let { StreamCoordinator.release(ctx, it) }

@@ -112,12 +112,12 @@ class MediaControlsService : Service() {
     private var lastRender: List<Any?>? = null
     private var possibleDismissal = false
     private var actionLifetime = 0L
-    private data class IssuedFrame(val card: RenderedCard?, val mixer: MixerCard?, val playingSample: Boolean,
-                                   val streamGeneration: String?)
+    private data class IssuedFrame(val card: RenderedCard?, val mixer: MixerCard?, val streamGeneration: String?)
     private data class Submission(val key: List<Any?>, val id: Int, val serial: Long, val notification: Notification)
     private var submission: Submission? = null
     private var stopFirstRecovery = false
     private var needsFreshFallbackObservation = false
+    private var soloClearRequiresFreshPlaying = false
     private var issuedDomain: List<Any?>? = null
     private val issuedFrames = LinkedHashMap<Long, IssuedFrame>()
     private var renderedSerial = 0L // latest attempted logical render, never proof of SystemUI posting
@@ -427,6 +427,7 @@ class MediaControlsService : Service() {
         }
         @Volatile internal var testVisibleDiscovery = false
         @Volatile internal var ignoreDeleteDeliveryForTest = false
+        @Volatile internal var ignoredDeleteForTest: (() -> Unit)? = null
         @Volatile internal var deleteDispositionForTest: ((Boolean) -> Unit)? = null
         @Volatile internal var suppressPlayingSubmissionForTest = false
         internal fun renderActionlessForTest() { if (BuildConfig.DEBUG) activeCtl?.renderCurrent() }
@@ -603,6 +604,10 @@ class MediaControlsService : Service() {
         val card = status?.takeIf { record != null }?.let {
             RenderedCard(observedGeneration, it, playing, store.skipMainSec, record)
         }
+        val streamGeneration = MediaControlsStream.generation()
+        if (fromFreshPoll && streamGeneration != null) {
+            MediaControlsStream.observedEligibility(streamGeneration, card != null || mixer != null)
+        }
         if (card == null && mixer == null && !demo) {
             withdrawCard()
             return
@@ -613,10 +618,14 @@ class MediaControlsService : Service() {
         }
         val ongoing = card?.status?.playing == true
         val inactive = mixer != null && card == null
-        val streamGeneration = MediaControlsStream.generation()
         val fgTarget = if (streamGeneration != null) MediaControlsStream.notificationId else NOTIF_ID
         if (!demo && streamGeneration != null && MediaControlsStream.stopFirstActive()) return
-        val postStreamReplacement = needsFreshFallbackObservation
+        val afterSoloClear = !demo && soloClearRequiresFreshPlaying && PlaybackCardDismissal.isDismissed(this)
+        if (afterSoloClear && !ongoing) {
+            withdrawCard()
+            return
+        }
+        val postStreamReplacement = needsFreshFallbackObservation || afterSoloClear
         if (!demo && postStreamReplacement && !fromFreshPoll) return
         val key = listOf(playing, ongoing, title, inactive, store.skipMainSec, config.uiMode, resources.displayMetrics.densityDpi,
             card?.status?.tapStamp, card?.generation, card?.status?.inputUrl, mixer?.generation)
@@ -678,6 +687,7 @@ class MediaControlsService : Service() {
                 lastSubmissionAt = now
                 if (fromFreshPoll && ongoing) {
                     attemptedPlayingSerial = prior.serial
+                    soloClearRequiresFreshPlaying = false
                     stopFirstRecovery = false
                     possibleDismissal = false
                 }
@@ -784,11 +794,12 @@ class MediaControlsService : Service() {
         lastSubmissionAt = now
         if (fromFreshPoll && ongoing) {
             attemptedPlayingSerial = serial
+            soloClearRequiresFreshPlaying = false
             stopFirstRecovery = false
             possibleDismissal = false
         }
         if (!demo) {
-            issuedFrames[serial] = IssuedFrame(publishedCard, publishedMixer, fromFreshPoll && ongoing, streamGeneration)
+            issuedFrames[serial] = IssuedFrame(publishedCard, publishedMixer, streamGeneration)
             submission = Submission(key, fgTarget, serial, n)
         }
         renderedCard.retain(cardToken, publishedCard)
@@ -843,23 +854,21 @@ class MediaControlsService : Service() {
             }
             return
         }
-        val nm = getSystemService(NotificationManager::class.java)
-        val observed = snapshotControlsSerial(nm)
         if (!PlaybackCardDismissal.isDismissed(this)) return
-        val preserveNewerPlaying = observed != null && observed > serial &&
-            issuedFrames[observed]?.playingSample == true && frameIsActionable(observed) &&
-            lastStatus?.playing == true && playbackConnected()
-        if (preserveNewerPlaying) return
+        // Includes a genuine shared clear arriving during the streamless gap.
+        // A newer submitted-looking serial proves nothing: always fence the
+        // next render. Preserve newer eligible Playing actions independently.
+        soloClearRequiresFreshPlaying = true
+        if (lastStatus?.playing == true && playbackConnected()) return
         possibleDismissal = true
-        val withdraw = foregroundStarted && observed != null &&
-            (observed != serial || lastStatus?.playing != true)
         invalidateDismissedActions()
-        if (withdraw) withdrawCard()
+        if (foregroundStarted) withdrawCard()
     }
 
     private fun noteCardInteraction(serial: Long) {
         val generation = issuedFrames[serial]?.streamGeneration
         PlaybackCardDismissal.interacting(this, serial, generation)
+        if (!PlaybackCardDismissal.isDismissed(this)) soloClearRequiresFreshPlaying = false
         pruneFramesBefore(serial)
         if (generation != null) MediaControlsStream.interacted(generation, serial)
     }

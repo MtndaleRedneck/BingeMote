@@ -249,9 +249,13 @@ class NotificationTapMatrixTest {
             poll("original-playing", stub)
             awaitCard()
             val oldDelete = activeNotification()!!.deleteIntent
+            val ignored = CountDownLatch(1)
+            MediaControlsService.ignoredDeleteForTest = { ignored.countDown() }
             MediaControlsService.ignoreDeleteDeliveryForTest = true
             swipeCard("Pause")
             awaitNoCard()
+            assertTrue("the first async callback was suppressed", ignored.await(5, TimeUnit.SECONDS))
+            MediaControlsService.ignoredDeleteForTest = null
             stop()
             MediaControlsService.ignoreDeleteDeliveryForTest = false
 
@@ -302,6 +306,7 @@ class NotificationTapMatrixTest {
         } finally {
             releaseHeld.countDown()
             MediaControlsService.beforePollCommit = null
+            MediaControlsService.ignoredDeleteForTest = null
             MediaControlsService.ignoreDeleteDeliveryForTest = false
             MediaControlsService.suppressPlayingSubmissionForTest = false
             MediaControlsService.includeQueuedControlsForTest = false
