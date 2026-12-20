@@ -571,13 +571,15 @@ object HelperClient {
     @Volatile internal var lastAdoptNoPasswordStatus: Int? = null
 
     fun adoptVlcPassword(host: String, port: Int, token: String, requestId: String): String? =
-        adoptVlcPasswordAt(host, port, token, requestId, null)
+        adoptVlcPasswordAt(host, port, token, requestId, null) { true }
 
-    internal fun adoptVlcPasswordHeld(record: PairedCredential, requestId: String): String? =
-        adoptVlcPasswordAt(record.host, record.port, record.token, requestId, record)
+    internal fun adoptVlcPasswordHeld(record: PairedCredential, requestId: String, admitSend: () -> Boolean): String? =
+        adoptVlcPasswordAt(record.host, record.port, record.token, requestId, record, admitSend)
 
-    private fun adoptVlcPasswordAt(host: String, port: Int, token: String, requestId: String, expectedRecord: PairedCredential?): String? {
-        val (status, o) = postJsonWithStatus(host, port, "/vlc/adopt", token, JSONObject().put("requestId", requestId), expectedRecord)
+    private fun adoptVlcPasswordAt(host: String, port: Int, token: String, requestId: String,
+                                   expectedRecord: PairedCredential?, admitSend: () -> Boolean): String? {
+        val (status, o) = postJsonWithStatus(host, port, "/vlc/adopt", token,
+            JSONObject().put("requestId", requestId), expectedRecord, admitSend)
         val pw = o?.optString("password", "")?.ifBlank { null }
         if (pw == null) lastAdoptNoPasswordStatus = status
         return pw
@@ -587,9 +589,9 @@ object HelperClient {
     fun ackVlcAdoption(host: String, port: Int, token: String, requestId: String): Boolean =
         postJson(host, port, "/vlc/adopt", token, JSONObject().put("requestId", requestId).put("ack", true)) != null
 
-    internal fun ackVlcAdoptionHeld(record: PairedCredential, requestId: String): Boolean =
+    internal fun ackVlcAdoptionHeld(record: PairedCredential, requestId: String, admitSend: () -> Boolean): Boolean =
         postJsonWithStatus(record.host, record.port, "/vlc/adopt", record.token,
-            JSONObject().put("requestId", requestId).put("ack", true), record).second != null
+            JSONObject().put("requestId", requestId).put("ack", true), record, admitSend).second != null
 
     /** POST a JSON body with the pairing token; null on any refusal (401/404/409/410) or error. */
     private fun postJson(host: String, port: Int, path: String, token: String, body: JSONObject): JSONObject? =
@@ -598,13 +600,18 @@ object HelperClient {
     /** Same POST, but the HTTP status travels with the body: (status, body), status 0 when no
      *  answer arrived at all, body null on any refusal or error. */
     private fun postJsonWithStatus(host: String, port: Int, path: String, token: String, body: JSONObject,
-                                   expectedRecord: PairedCredential? = null): Pair<Int, JSONObject?> {
+                                   expectedRecord: PairedCredential? = null,
+                                   admitSend: () -> Boolean = { true }): Pair<Int, JSONObject?> {
         val c = try { secureOpen(host, port, path, token, expectedRecord = expectedRecord) } catch (e: Exception) { return 0 to null }
         try {
             c.connectTimeout = 4000; c.readTimeout = 4000
             c.requestMethod = "POST"; c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json")
-            c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val encoded = body.toString().toByteArray(Charsets.UTF_8)
+            // Last app-local admission. The connection is still bound to held
+            // A; a later pairing replacement cannot retarget admitted bytes.
+            if (!admitSend()) return 0 to null
+            c.outputStream.use { it.write(encoded) }
             val status = try { c.responseCode } catch (e: Exception) { 0 }
             if (status !in 200..299) return status to null
             val text = c.inputStream.use { s: InputStream -> s.readBytes().toString(Charsets.UTF_8) }

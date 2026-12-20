@@ -220,6 +220,7 @@ class HapticTickTest {
         val reqLog = CopyOnWriteArrayList<String>()
         val adoptionCalls = CopyOnWriteArrayList<String>()
         @Volatile var beforeAdoptReply: (() -> Unit)? = null
+        @Volatile var beforeAdoptAckReply: (() -> Unit)? = null
         fun mark(what: String) { reqLog += "${System.currentTimeMillis()} MARK $what" }
         @Volatile var state = "paused"
         @Volatile var tapStamp = STUB_TAP_STAMP
@@ -280,7 +281,7 @@ class HapticTickTest {
                                     }
                                     val ack = JSONObject(String(request, 0, read)).optBoolean("ack", false)
                                     adoptionCalls += if (ack) "ack" else "fetch"
-                                    if (!ack) beforeAdoptReply?.invoke()
+                                    if (!ack) beforeAdoptReply?.invoke() else beforeAdoptAckReply?.invoke()
                                     val body = if (ack) "{\"ok\":true}" else "{\"password\":\"fixture-adoption\"}"
                                     val o = sock.getOutputStream()
                                     o.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body".toByteArray())

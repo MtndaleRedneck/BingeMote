@@ -12,6 +12,7 @@ object VlcAuthRepair {
         val port: Int
         val token: String
         val requestId: String
+        fun ownsAdopt(): Boolean
         fun persist(password: String): Boolean
         fun ownsAck(password: String): Boolean
         fun clearAck(password: String)
@@ -25,14 +26,16 @@ object VlcAuthRepair {
                     ack: (String, Int, String, String) -> Boolean = HelperClient::ackVlcAdoption): Boolean =
         tryHealWithEvidence(store, adopt, ack, expectedRecord, expectedToken = expectedToken).committed
 
+    @Volatile internal var beforeHeldAdoptAdmissionForTest: (() -> Unit)? = null
+    @Volatile internal var beforeHeldAckAdmissionForTest: (() -> Unit)? = null
+
     /** A notification poll may only repair the exact secure record it used.
      * Never re-select an endpoint after the UI admitted that poll's result. */
     internal fun healNotificationTarget(store: Store, held: VlcMovieRequest.Target, generation: Long): Boolean {
         val record = held.record
         return tryHealWithEvidence(
             store,
-            adopt = { _, _, _, requestId -> HelperClient.adoptVlcPasswordHeld(record, requestId) },
-            ack = { _, _, _, requestId -> HelperClient.ackVlcAdoptionHeld(record, requestId) },
+            heldTransport = record,
             expectedRecord = record.encode(), expectedPassword = held.password,
             expectedToken = record.token, expectedGeneration = generation,
         ).committed
@@ -47,6 +50,7 @@ object VlcAuthRepair {
         expectedPassword: String? = null,
         expectedToken: String? = null,
         expectedGeneration: Long? = null,
+        heldTransport: PairedCredential? = null,
     ): HealEvidence {
         if (healing) return HealEvidence(null, false)
         healing = true
@@ -57,7 +61,10 @@ object VlcAuthRepair {
         }
         try {
             val session = prepareVlcAdoption(store, expectedRecord, expectedPassword, expectedToken, expectedGeneration) ?: return refused()
-            val password = adopt(session.host, session.port, session.token, session.requestId)
+            val password = (if (heldTransport != null) HelperClient.adoptVlcPasswordHeld(heldTransport, session.requestId) {
+                if (BuildConfig.DEBUG) beforeHeldAdoptAdmissionForTest?.invoke()
+                session.ownsAdopt()
+            } else adopt(session.host, session.port, session.token, session.requestId))
                 ?: return refused(if (VlcHealOutcome.grantWasSpent(HelperClient.lastAdoptNoPasswordStatus))
                     FailReason.GRANT_SPENT else FailReason.UNAVAILABLE)
             if (!session.persist(password)) return refused()
@@ -65,8 +72,12 @@ object VlcAuthRepair {
             // The verified local commit survives any lost ACK. Only this attempt's own
             // current pairing and replay slot can be ACKed or cleared.
             try {
-                if (session.ownsAck(password) && ack(session.host, session.port, session.token, session.requestId)) {
-                    session.clearAck(password)
+                if (session.ownsAck(password)) {
+                    val acknowledged = if (heldTransport != null) HelperClient.ackVlcAdoptionHeld(heldTransport, session.requestId) {
+                        if (BuildConfig.DEBUG) beforeHeldAckAdmissionForTest?.invoke()
+                        session.ownsAck(password)
+                    } else ack(session.host, session.port, session.token, session.requestId)
+                    if (acknowledged) session.clearAck(password)
                 }
             } catch (_: Exception) { /* Keep the committed value and slot. */ }
             return HealEvidence(password, true)

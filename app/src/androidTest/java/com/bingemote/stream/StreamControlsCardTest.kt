@@ -685,6 +685,104 @@ class StreamControlsCardTest {
         }
     }
 
+    @Test fun repeatedRecordValuesDoNotCarryAdoptAckOrClearAcrossGenerations() {
+        checkGenerationOnlyRepairFence("adopt")
+        checkGenerationOnlyRepairFence("ack")
+        checkGenerationOnlyRepairFence("clear")
+    }
+
+    private fun checkGenerationOnlyRepairFence(stage: String) {
+        val vlc = HapticTickTest.StatusStub().apply { state = "playing"; start() }
+        val helper = HapticTickTest.StatusStub(com.bingemote.AutoSetupCheckTest.HelperTls.context).apply { start() }
+        val bar = Intent(ctx, MediaControlsService::class.java)
+        val held = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val finished = java.util.concurrent.CountDownLatch(1)
+        val store = Store(ctx)
+        try {
+            HapticTickTest.seedPrefsPaired(ctx, false, vlc.port)
+            HapticTickTest.pairWithHelper(store, helper.port, "fixture-same")
+            val record = store.folderPickerRecord()!!.first.encode()
+            MediaControlsService.disablePeriodicPoll = true
+            val barrier: () -> Unit = { held.countDown(); release.await(10, java.util.concurrent.TimeUnit.SECONDS) }
+            when (stage) {
+                "adopt" -> com.bingemote.VlcAuthRepair.beforeHeldAdoptAdmissionForTest = barrier
+                "ack" -> com.bingemote.VlcAuthRepair.beforeHeldAckAdmissionForTest = barrier
+                else -> helper.beforeAdoptAckReply = barrier
+            }
+            vlc.failAuth = true
+            ctx.startService(bar)
+            waitFor("paired controller ready", 5000, { barDiag() }) { MediaControlsService.requestObservedPoll != null }
+            MediaControlsService.requestObservedPoll!! { finished.countDown() }
+            assertTrue("old repair reached $stage", held.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            val prior = store.pairingGeneration
+            val slot = store.vlcAdoptRequestId
+            val pw = store.vlcPassword
+            assertTrue(slot != null)
+            // Exercise the generation fence without a record/token/password delta.
+            store.vlcPassword = pw
+            assertTrue(store.pairingGeneration > prior)
+            val successorGeneration = store.pairingGeneration
+            release.countDown()
+            assertTrue(finished.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue("same record and password remain in the newer generation", store.folderPickerRecord()?.first?.encode() == record &&
+                store.vlcPassword == pw && store.pairingGeneration == successorGeneration)
+            assertTrue("superseded repair leaves successor replay slot alone", store.vlcAdoptRequestId == slot)
+            org.junit.Assert.assertEquals(when (stage) {
+                "adopt" -> emptyList<String>()
+                "ack" -> listOf("fetch")
+                else -> listOf("fetch", "ack") // the admitted ACK completed only after the generation change
+            }, helper.adoptionCalls.toList())
+        } finally {
+            release.countDown()
+            com.bingemote.VlcAuthRepair.beforeHeldAdoptAdmissionForTest = null
+            com.bingemote.VlcAuthRepair.beforeHeldAckAdmissionForTest = null
+            helper.beforeAdoptAckReply = null
+            MediaControlsService.disablePeriodicPoll = false
+            ctx.stopService(bar)
+            waitFor("controls fully stopped", 5000, { barDiag() }) { !MediaControlsService.testServiceAlive }
+            HapticTickTest.clearPairingAndPrefs(ctx)
+            helper.stop(); vlc.stop()
+        }
+    }
+
+    @Test fun negativePollCannotClearAfterAGenerationOnlyWriter() {
+        val stub = HapticTickTest.StatusStub().apply { state = "playing"; start() }
+        val bar = Intent(ctx, MediaControlsService::class.java)
+        val store = Store(ctx)
+        val held = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val finished = java.util.concurrent.CountDownLatch(1)
+        val failures = java.util.concurrent.atomic.AtomicInteger()
+        try {
+            HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
+            MediaControlsService.disablePeriodicPoll = true
+            ctx.startService(bar)
+            waitFor("paired controller ready", 5000, { barDiag() }) { MediaControlsService.requestObservedPoll != null }
+            stub.failStatus = true
+            MediaControlsService.beforePollFailure = { held.countDown(); release.await(10, java.util.concurrent.TimeUnit.SECONDS) }
+            MediaControlsService.pollFailureAppliedForTest = { failures.incrementAndGet() }
+            MediaControlsService.requestObservedPoll!! { finished.countDown() }
+            assertTrue("old negative reached publication barrier", held.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            val record = store.folderPickerRecord()!!.first.encode()
+            val generation = store.pairingGeneration
+            val password = store.vlcPassword
+            store.vlcPassword = password
+            assertTrue(store.pairingGeneration > generation && store.folderPickerRecord()?.first?.encode() == record)
+            release.countDown()
+            assertTrue(finished.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            org.junit.Assert.assertEquals("stale negative did not enter the clear section", 0, failures.get())
+        } finally {
+            release.countDown()
+            MediaControlsService.beforePollFailure = null
+            MediaControlsService.pollFailureAppliedForTest = null
+            MediaControlsService.disablePeriodicPoll = false
+            ctx.stopService(bar)
+            HapticTickTest.clearPairingAndPrefs(ctx)
+            stub.stop()
+        }
+    }
+
     @Test fun oneCardNoForegroundGapAcrossTheWholeLifecycle() {
         // Post-pairing-rework the phone reaches VLC ONLY through the paired helper's /vlc/relay:
         // an unpaired seed makes every poll fail closed and the service stops itself after 5

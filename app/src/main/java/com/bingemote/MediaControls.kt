@@ -171,7 +171,22 @@ class MediaControlsService : Service() {
     private val mixerCard = RenderedCardActions<MixerCard>()
     private var observedAt = 0L
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private val reevaluateFreshness = Runnable { renderCurrent() }
+    private class PendingPlaying(val commit: (preserveOnly: Boolean) -> Boolean)
+    private var pendingPlaying: PendingPlaying? = null // under this service's monitor
+    private val reevaluateFreshness = Runnable {
+        synchronized(this) {
+            val staged = pendingPlaying
+            pendingPlaying = null
+            val observed = snapshotControlsSerial(getSystemService(NotificationManager::class.java))
+            // A queried row is only a hint to preserve an already issued
+            // frame, never a receipt or authority to repost after a clear.
+            if (staged != null && !possibleDismissal && !stopFirstRecovery &&
+                !soloClearRequiresFreshPlaying && !needsFreshFallbackObservation &&
+                observed != null && issuedFrames[observed]?.card != null &&
+                staged.commit(true)) return@synchronized
+            renderCurrent()
+        }
+    }
 
     private fun scheduleFreshnessCheck() {
         mainHandler.removeCallbacks(reevaluateFreshness)
@@ -472,6 +487,7 @@ class MediaControlsService : Service() {
         internal var afterPollAttempt: (() -> Unit)? = null
         internal var observeHeldPoll: (((() -> Unit)) -> Unit)? = null
         internal var beforePollFailure: (() -> Unit)? = null
+        @Volatile internal var pollFailureAppliedForTest: (() -> Unit)? = null
         @Volatile internal var beforeBadAuthRepair: (() -> Unit)? = null
         @Volatile internal var badAuthRepairAdmitted: (() -> Unit)? = null
         internal var pendingPollSkipped: (() -> Unit)? = null
@@ -516,11 +532,20 @@ class MediaControlsService : Service() {
             synchronized(this@MediaControlsService) {
                 if (destroyed || epoch != pollVersion.get() || pendingPlayback > 0 ||
                     pairingGeneration != store.pairingGeneration || streamGeneration != MediaControlsStream.generation()) return@synchronized
-                lastConnectedAt = 0L
-                observedAt = 0L
-                lastStatus = null
-                lastPlaying = false
-                renderCurrent()
+                // Serialize only the in-memory clear against the pairing
+                // writer. No UI/Binder/network work is run under its lock.
+                val cleared = store.runIfPairingCurrent(pairingGeneration) {
+                    lastConnectedAt = 0L
+                    observedAt = 0L
+                    lastStatus = null
+                    lastPlaying = false
+                    pendingPlaying = null
+                    true
+                } == true
+                if (cleared) {
+                    if (BuildConfig.DEBUG) pollFailureAppliedForTest?.invoke()
+                    if (store.pairingGeneration == pairingGeneration) renderCurrent()
+                }
             }
         }
     }
@@ -572,27 +597,50 @@ class MediaControlsService : Service() {
             }
             if (epoch != pollVersion.get()) return
             val sampledAt = android.os.SystemClock.elapsedRealtime()
-            commitObserver?.invoke()
-            // One monitor protects epoch validation, state mutation and the post.
-            // onStartCommand takes the same monitor before its epoch bump/flip.
-            kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
-                synchronized(this@MediaControlsService) {
-                    if (destroyed || haltRequested || epoch != pollVersion.get() || pendingPlayback > 0) return@synchronized
-                    if (store.pairingGeneration != queryGeneration ||
-                        queryStreamGeneration != MediaControlsStream.generation() ||
-                        android.os.SystemClock.elapsedRealtime() - sampledAt > MAX_SAMPLE_AGE_MS) return@synchronized
+            fun observationCurrent(): Boolean = !destroyed && !haltRequested && epoch == pollVersion.get() && pendingPlayback == 0 &&
+                store.pairingGeneration == queryGeneration && queryStreamGeneration == MediaControlsStream.generation() &&
+                android.os.SystemClock.elapsedRealtime() - sampledAt <= MAX_SAMPLE_AGE_MS
+            val commit: (Boolean) -> Boolean = commit@ { preserveOnly ->
+                // Both consumers run on Main under the service monitor. Only
+                // complete evidence can replace the old action deadline.
+                if (!observationCurrent()) return@commit false
+                val installed = store.runIfPairingCurrent(queryGeneration) {
                     observedGeneration = queryGeneration
-                    // Install the already-complete fresh sample and its deadline
-                    // before rendering, in the same main-loop transaction. A
-                    // pending or aged response never extends the earlier row.
                     observedAt = sampledAt
-                    scheduleFreshnessCheck()
                     lastConnectedAt = if (st.suppressPlayback || !cardPlaybackState(st)) 0L else observedAt
                     lastStatus = st
                     lastPlaying = st.playing && !st.suppressPlayback
-                    renderCurrent(fromFreshPoll = true)
-                    committedObserver?.invoke()
+                    true
+                } == true
+                if (!installed) return@commit false
+                scheduleFreshnessCheck()
+                if (!preserveOnly) renderCurrent(fromFreshPoll = true)
+                committedObserver?.invoke()
+                true
+            }
+            val staged = synchronized(this) {
+                val previous = lastStatus
+                val compatible = st.tapStamp != null && st.tapStamp == previous?.tapStamp && st.inputUrl == previous?.inputUrl
+                // A successor collected only AFTER the old sample expired
+                // can't preserve an old frame. One poll owns this stage slot.
+                if (foregroundStarted && issuedFrames.isNotEmpty() && observedGeneration == queryGeneration &&
+                    previous?.playing == true && !previous.suppressPlayback && st.playing && !st.suppressPlayback && compatible &&
+                    Vlc.displayTitle(previous) == Vlc.displayTitle(st) && playbackConnected() && observationCurrent()) {
+                    PendingPlaying(commit).also { pendingPlaying = it }
+                } else null
+            }
+            try {
+                commitObserver?.invoke()
+                kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+                    synchronized(this@MediaControlsService) {
+                        if (staged == null || pendingPlaying === staged) {
+                            if (pendingPlaying === staged) pendingPlaying = null
+                            commit(false)
+                        }
+                    }
                 }
+            } finally {
+                synchronized(this) { if (staged != null && pendingPlaying === staged) pendingPlaying = null }
             }
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
@@ -938,6 +986,7 @@ class MediaControlsService : Service() {
     }
 
     private fun clearCardActions() {
+        pendingPlaying = null
         actionLifetime++
         renderedCard.commit(null, null)
         mixerCard.commit(null, null)
