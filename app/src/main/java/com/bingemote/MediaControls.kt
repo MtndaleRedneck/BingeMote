@@ -470,6 +470,8 @@ class MediaControlsService : Service() {
         internal var afterPollAttempt: (() -> Unit)? = null
         internal var observeHeldPoll: (((() -> Unit)) -> Unit)? = null
         internal var beforePollFailure: (() -> Unit)? = null
+        @Volatile internal var beforeBadAuthRepair: (() -> Unit)? = null
+        @Volatile internal var badAuthRepairAdmitted: (() -> Unit)? = null
         internal var pendingPollSkipped: (() -> Unit)? = null
         internal var playbackPostFailure: (() -> Unit)? = null
         internal var throwPlaybackPost = false
@@ -546,7 +548,18 @@ class MediaControlsService : Service() {
             val st = try {
                 if (playback.retry) twiceIO(playback.status) else playback.status()
             } catch (e: Vlc.BadAuth) {
-                // The one automatic heal: adopt the PC's current password once; never push ours.
+                if (BuildConfig.DEBUG) beforeBadAuthRepair?.invoke()
+                val admitRepair = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
+                    synchronized(this@MediaControlsService) {
+                        !destroyed && !haltRequested && epoch == pollVersion.get() && pendingPlayback == 0 &&
+                            queryGeneration == store.pairingGeneration && queryStreamGeneration == MediaControlsStream.generation()
+                    }
+                }
+                if (!admitRepair) return
+                if (BuildConfig.DEBUG) badAuthRepairAdmitted?.invoke()
+                // The existing pairing-global repair may finish after admission
+                // if it still owns the exact pairing. No stale status is reused;
+                // we cannot recall helper work already admitted to transport.
                 val healed = playback.heal()
                 recordPollFailure(epoch, queryStreamGeneration, if (healed) null else failureObserver)
                 return

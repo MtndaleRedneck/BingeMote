@@ -63,6 +63,9 @@ class StreamService : Service() {
     private val fallbackHandler = android.os.Handler(android.os.Looper.getMainLooper())
     @Volatile private var stopFirstActive = false
     private var stopFirstSwipeSerial: Long? = null
+    private var stopFirstRequiresPlaying = false
+    private var stopFirstAttemptsLeft = 0
+    private var ownerExitPending = false
     private val stopBudget = com.bingemote.SharedStopBudget()
     private val stopFirstRetry = Runnable {
         if (canAssertCard() && stopFirstActive) assertStopInPhase()
@@ -153,8 +156,17 @@ class StreamService : Service() {
     /** A genuine clear can cancel another same-key submission. Don't read the
      * merged app snapshot or infer delivery from startForeground returning.
      * One ID, three bounded assertions; controls wait until after the last one. */
-    private fun beginStopFirst(swipeSerial: Long?, ownershipEnded: Boolean = false) {
-        if (!canAssertCard() || (stopFirstActive && swipeSerial == null)) return
+    private fun beginStopFirst(swipeSerial: Long?, ownershipEnded: Boolean = false, carryPlayingFence: Boolean = false) {
+        if (!canAssertCard()) return
+        if (stopFirstActive && swipeSerial == null) {
+            // An assertion after the actual exit covers it. In the quiet tail
+            // after the last assertion, queue exactly one bounded follow-up.
+            if (ownershipEnded && stopFirstAttemptsLeft == 0) {
+                ownerExitPending = true
+                ev("owner-exit-queued")
+            }
+            return
+        }
         val trigger = when {
             swipeSerial != null -> com.bingemote.SharedStopBudget.Trigger.USER_CLEAR
             ownershipEnded -> com.bingemote.SharedStopBudget.Trigger.FOREGROUND_EXIT
@@ -164,19 +176,31 @@ class StreamService : Service() {
         fallbackHandler.removeCallbacks(stopFirstRetry)
         fallbackHandler.removeCallbacks(stopFirstDone)
         stopFirstActive = true
+        ownerExitPending = false
         stopFirstSwipeSerial = swipeSerial
+        stopFirstRequiresPlaying = swipeSerial != null || carryPlayingFence
+        stopFirstAttemptsLeft = 3
         assertStopInPhase()
         fallbackHandler.postDelayed(stopFirstRetry, 900)
         fallbackHandler.postDelayed(stopFirstRetry, 1900)
-        fallbackHandler.postDelayed(stopFirstDone, 2350)
+        val settleMs = if (com.bingemote.BuildConfig.DEBUG) testStopFirstSettleMs else 450L
+        fallbackHandler.postDelayed(stopFirstDone, 1900 + settleMs)
     }
 
     private fun finishStopFirst(newerInteraction: Boolean = false) {
-        val requirePlaying = stopFirstSwipeSerial != null && !newerInteraction
+        val requirePlaying = stopFirstRequiresPlaying && !newerInteraction
+        val followUp = ownerExitPending && !newerInteraction
         stopFirstActive = false
         stopFirstSwipeSerial = null
+        stopFirstRequiresPlaying = false
+        stopFirstAttemptsLeft = 0
+        ownerExitPending = false
         fallbackHandler.removeCallbacks(stopFirstRetry)
         fallbackHandler.removeCallbacks(stopFirstDone)
+        if (followUp) {
+            beginStopFirst(null, ownershipEnded = true, carryPlayingFence = requirePlaying)
+            return
+        }
         com.bingemote.MediaControlsService.peerStopFirstFinished(notificationGeneration, requirePlaying, newerInteraction)
     }
 
@@ -191,6 +215,8 @@ class StreamService : Service() {
     }
 
     private fun assertStopInPhase() {
+        if (stopFirstAttemptsLeft == 0) return
+        stopFirstAttemptsLeft--
         ev("stop-first-attempt")
         if (com.bingemote.BuildConfig.DEBUG && testDropStopAssertions > 0) {
             testDropStopAssertions--
@@ -373,6 +399,7 @@ class StreamService : Service() {
         /** Debug-build test seam ONLY (BuildConfig.DEBUG gate at the use): the instrumented test sets and resets it. Not production state. */
         @Volatile internal var testForegroundRefusal = false
         @Volatile internal var testDropStopAssertions = 0
+        @Volatile internal var testStopFirstSettleMs = 450L
         /** Debug-build test seam ONLY (writes are BuildConfig.DEBUG-gated at each boundary): mirrors this
          *  service's foreground state - set at the successful promotion, cleared in onDestroy - so the
          *  instrumented test can assert foreground is HELD across the controls handoff. Not production state. */
