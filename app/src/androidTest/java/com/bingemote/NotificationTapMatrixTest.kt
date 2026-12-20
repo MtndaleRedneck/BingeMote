@@ -236,6 +236,62 @@ class NotificationTapMatrixTest {
             device.pressHome(); stop(); stub.stop()
         }
     }
+    @Test fun silentPlayingPostSuppressionDoesNotRetireTheOldDelete() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 34)
+        val stub = HapticTickTest.StatusStub().apply { state = "playing"; start() }
+        val intent = Intent(ctx, MediaControlsService::class.java)
+        try {
+            device.executeShellCommand("wm dismiss-keyguard")
+            HapticTickTest.seedPrefsPaired(ctx, true, stub.port)
+            ctx.startService(intent)
+            await("original service ready") { MediaControlsService.requestObservedPoll != null }
+            poll("original-playing", stub)
+            awaitCard()
+            val oldDelete = activeNotification()!!.deleteIntent
+            MediaControlsService.ignoreDeleteDeliveryForTest = true
+            swipeCard("Pause")
+            awaitNoCard()
+            stop()
+            MediaControlsService.ignoreDeleteDeliveryForTest = false
+
+            // Model a nonthrowing Android submission whose candidate is not visible.
+            MediaControlsService.suppressPlayingSubmissionForTest = true
+            ctx.startService(intent)
+            await("replacement service ready") { MediaControlsService.requestObservedPoll != null }
+            val committed = CountDownLatch(1)
+            MediaControlsService.pollCommitted = { committed.countDown() }
+            poll("playing-submission-suppressed", stub)
+            assertTrue("Playing reached the renderer", committed.await(1, TimeUnit.SECONDS))
+            MediaControlsService.pollCommitted = null
+            assertTrue("OS shows no replacement card", notifications().isEmpty())
+            val disposition = java.util.concurrent.atomic.AtomicReference<Boolean>()
+            val received = CountDownLatch(1)
+            MediaControlsService.deleteDispositionForTest = { disposition.set(it); received.countDown() }
+            oldDelete.send()
+            assertTrue("old delete reached the receiver", received.await(5, TimeUnit.SECONDS))
+            assertEquals("a silent submission cannot retire the previous delete", true, disposition.get())
+            assertTrue(PlaybackCardDismissal.isDismissed(ctx))
+            MediaControlsService.deleteDispositionForTest = null
+            stop()
+
+            MediaControlsService.suppressPlayingSubmissionForTest = false
+            stub.state = "paused"
+            ctx.startService(intent)
+            await("service ready after suppression") { MediaControlsService.requestObservedPoll != null }
+            poll("paused-after-suppression", stub)
+            assertTrue("Paused must still honor the valid old swipe", notifications().isEmpty())
+            stub.state = "playing"
+            poll("playing-actually-posts", stub)
+            awaitCard()
+            await("confirmed post clears the swipe latch") { !PlaybackCardDismissal.isDismissed(ctx) }
+        } finally {
+            MediaControlsService.ignoreDeleteDeliveryForTest = false
+            MediaControlsService.suppressPlayingSubmissionForTest = false
+            MediaControlsService.deleteDispositionForTest = null
+            MediaControlsService.pollCommitted = null
+            device.pressHome(); stop(); stub.stop()
+        }
+    }
     @Test fun normalServiceShutdownDoesNotConcealPausedPlaybackAfterRestart() {
         val stub = HapticTickTest.StatusStub().apply { state = "paused"; start() }
         val store = Store(ctx)

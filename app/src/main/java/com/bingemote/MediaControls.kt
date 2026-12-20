@@ -110,6 +110,9 @@ class MediaControlsService : Service() {
     private var lastRender: List<Any?>? = null
     private var possibleDismissal = false
     private var actionLifetime = 0L
+    private var awaitingPlayingCohort: String? = null
+    private var receiptDueAt = 0L
+    private val receiptCheck = Runnable { checkPlayingReceipt() }
     /** The notification id THIS instance currently holds foreground on: the solo id alone,
      *  the stream's shared id while a stream serves. Never changes without an immediate
      *  startForeground re-assert on the new id, so foreground state is never dropped. */
@@ -409,6 +412,7 @@ class MediaControlsService : Service() {
         @Volatile internal var testVisibleDiscovery = false
         @Volatile internal var ignoreDeleteDeliveryForTest = false
         @Volatile internal var deleteDispositionForTest: ((Boolean) -> Unit)? = null
+        @Volatile internal var suppressPlayingSubmissionForTest = false
         internal fun confirmedCardDismissal() { activeCtl?.onConfirmedCardDismissal() }
 
         /** The stream just started serving: if this card runs on its solo id, it migrates onto
@@ -548,7 +552,10 @@ class MediaControlsService : Service() {
     private fun cardPlaybackState(status: VlcStatus): Boolean =
         status.playing || status.state.equals("paused", true)
 
+    @androidx.annotation.MainThread
     @Synchronized private fun postMediaNotification(playing: Boolean, title: String?, demo: Boolean = false, fromFreshPoll: Boolean = false) {
+        if (destroyed || haltRequested) return
+        checkPlayingReceipt()
         if (destroyed || haltRequested) return
         val config = resources.configuration
         val store = Store(this)
@@ -577,8 +584,14 @@ class MediaControlsService : Service() {
             stopDiscovery()
             return
         }
-        val inactive = mixer != null && card == null
         val ongoing = card?.status?.playing == true
+        if (awaitingPlayingCohort != null) {
+            if (ongoing) return
+            // A genuinely current non-playing card must not be removed later by
+            // the superseded Playing submission's receipt timeout.
+            cancelPlayingReceipt()
+        }
+        val inactive = mixer != null && card == null
         val fgTarget = if (MediaControlsStream.active) MediaControlsStream.notificationId else NOTIF_ID
         val key = listOf(playing, ongoing, title, inactive, store.skipMainSec, config.uiMode, resources.displayMetrics.densityDpi,
             card?.status?.tapStamp, card?.generation, card?.status?.inputUrl, mixer?.second)
@@ -596,7 +609,7 @@ class MediaControlsService : Service() {
         }
         if (!demo && shadeDismissed()) {
             if (!fromFreshPoll || !ongoing) {
-                if (controlsPresent && !ongoing) withdrawCard() else {
+                if (!ongoing && (controlsPresent || (foregroundStarted && fgId == NOTIF_ID))) withdrawCard() else {
                     clearCardActions()
                     restoreMissingStreamFallback()
                 }
@@ -614,6 +627,10 @@ class MediaControlsService : Service() {
                     setShowBadge(false)
                 },
             )
+        }
+        if (nm.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE) {
+            withdrawCard()
+            return
         }
         val cardToken = renderedCard.prepare(card)
         val mixerToken = mixerCard.prepare(mixer)
@@ -662,7 +679,13 @@ class MediaControlsService : Service() {
         // ordinary Paused renders retain the existing cohort.
         val playingCohort = if (!demo && fromFreshPoll && ongoing) PlaybackCardDismissal.newPlayingCohort() else null
         val n = Notification.Builder(this, CHANNEL_ID)
+            .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
             .setDeleteIntent(if (demo) null else PlaybackCardDismissal.pendingIntent(this, playingCohort))
+            .apply {
+                if (playingCohort != null) addExtras(android.os.Bundle().apply {
+                    putString(PlaybackCardDismissal.EXTRA_COHORT, playingCohort)
+                })
+            }
             .setSmallIcon(R.drawable.ic_stat_bingemote)
             .setContentTitle(if (inactive) "Playback remote" else title?.ifBlank { null } ?: "Playing")
             .setContentText(if (mixerToken != null) "PC volume" else "Playback remote")
@@ -690,28 +713,27 @@ class MediaControlsService : Service() {
         postProbe?.invoke(playing)
         val oldId = fgId
         val wasForeground = foregroundStarted
-        if (wasForeground && oldId == fgTarget) {
-            nm.notify(fgTarget, n)
-        } else {
-            try {
-                if (android.os.Build.VERSION.SDK_INT >= 29) {
+        val simulateSuppressed = BuildConfig.DEBUG && suppressPlayingSubmissionForTest && playingCohort != null
+        try {
+            if (!simulateSuppressed) {
+                if (wasForeground && oldId == fgTarget) nm.notify(fgTarget, n)
+                else if (android.os.Build.VERSION.SDK_INT >= 29) {
                     startForeground(fgTarget, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-                } else {
-                    startForeground(fgTarget, n)
-                }
-            } catch (_: IllegalStateException) {
-                withdrawCard()
-                return
-            } catch (_: SecurityException) {
-                withdrawCard()
-                return
+                } else startForeground(fgTarget, n)
             }
-            fgId = fgTarget
-            if (wasForeground) nm.cancel(oldId)
+        } catch (_: IllegalStateException) {
+            withdrawCard()
+            return
+        } catch (_: SecurityException) {
+            withdrawCard()
+            return
         }
+        fgId = fgTarget
+        if (wasForeground && oldId != fgTarget) nm.cancel(oldId)
         if (playingCohort != null) {
-            PlaybackCardDismissal.commitPlayingPost(this, playingCohort)
-            possibleDismissal = false
+            PlaybackCardDismissal.stagePlayingPost(this, playingCohort, fgTarget, CHANNEL_ID)
+            awaitingPlayingCohort = playingCohort
+            receiptDueAt = android.os.SystemClock.elapsedRealtime() + 3000
         }
         foregroundStarted = true
         foregroundUp = true
@@ -723,12 +745,33 @@ class MediaControlsService : Service() {
         mixerCard.commit(mixerToken, mixer)
         if (BuildConfig.DEBUG) observeRenderedPlay?.invoke(cardToken?.let { serviceIntent(ACTION_MEDIA_PLAY_PAUSE, it) })
         lastRender = key
+        checkPlayingReceipt()
+    }
+
+    @androidx.annotation.MainThread
+    @Synchronized private fun checkPlayingReceipt() {
+        mainHandler.removeCallbacks(receiptCheck)
+        val awaiting = awaitingPlayingCohort ?: return
+        if (destroyed || haltRequested) return
+        PlaybackCardDismissal.acknowledgeVisiblePost(this)
+        if (PlaybackCardDismissal.isAcknowledged(this, awaiting)) {
+            awaitingPlayingCohort = null
+            possibleDismissal = false
+        } else if (android.os.SystemClock.elapsedRealtime() < receiptDueAt) {
+            mainHandler.postDelayed(receiptCheck, 100)
+        } else {
+            // This service may have been foregrounded without a visible card. Never
+            // clear the prior swipe cohort based on that alone, and stop advertising it.
+            awaitingPlayingCohort = null
+            withdrawCard()
+        }
     }
 
     private fun shadeDismissed(): Boolean = possibleDismissal || PlaybackCardDismissal.isDismissed(this)
 
     @Synchronized private fun onConfirmedCardDismissal() {
         if (destroyed) return
+        cancelPlayingReceipt()
         possibleDismissal = true
         invalidateDismissedActions()
         // A replacement service may have already posted a paused card while the
@@ -762,7 +805,13 @@ class MediaControlsService : Service() {
 
     // Controls may temporarily disappear while a local transfer is live. Leave the
     // shared foreground ID with the stream's own Stop notification, not a placeholder.
+    private fun cancelPlayingReceipt() {
+        awaitingPlayingCohort = null
+        mainHandler.removeCallbacks(receiptCheck)
+    }
+
     private fun withdrawCard() {
+        cancelPlayingReceipt()
         // Expiry or loss can withdraw before the main render branch checks for a
         // user-cleared row. Preserve the transient fence before clearing markers.
         if (!shadeDismissed() && foregroundStarted && lastRender != null &&
@@ -828,6 +877,7 @@ class MediaControlsService : Service() {
             MediaControlsStream.detached()
         } else stopForeground(STOP_FOREGROUND_REMOVE)
         mainHandler.removeCallbacks(reevaluateFreshness)
+        cancelPlayingReceipt()
         scope.cancel()
         super.onDestroy()
         if (BuildConfig.DEBUG) { testServiceAlive = false; requestTestPoll = null; requestObservedPoll = null; observeHeldPoll = null; serviceDestroyed?.invoke() }
