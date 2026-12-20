@@ -2,6 +2,9 @@ set -euo pipefail
 mkdir -p focused-ui
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+if [[ ${GITHUB_REF_NAME:-} == rc/android-notification-v29-device ]]; then
+  exec bash scripts/post-stream-diagnostic.sh com.bingemote focused-ui
+fi
 # Clear only our own FailureDumpRule/test-failure outputs (any extension) so anything
 # pulled later belongs to THIS run; dump file names carry the test method
 # (FailureDumpRule tags with description.methodName), giving per-test attribution.

@@ -45,7 +45,7 @@ permissions:
 
 jobs:
   android:
-    if: github.event_name != 'workflow_dispatch' || inputs.only != 'pc-e2e'
+    if: ${{ (github.event_name != 'workflow_dispatch' || inputs.only != 'pc-e2e') && github.ref_name != 'rc/android-notification-v29-device' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -130,7 +130,7 @@ jobs:
 
   helper:
     # Android-only private staging must not replace an already reviewed PC asset.
-    if: github.event_name != 'workflow_dispatch' || inputs.only != 'stage' || inputs.target == 'helper'
+    if: ${{ (github.event_name != 'workflow_dispatch' || inputs.only != 'stage' || inputs.target == 'helper') && github.ref_name != 'rc/android-notification-v29-device' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -216,7 +216,7 @@ jobs:
           Write-Output "Staged asset id: $($asset.id)"
 
   helper-e2e:
-    if: github.event_name != 'workflow_dispatch' || (inputs.only != 'stage' && inputs.only != 'verify')
+    if: ${{ (github.event_name != 'workflow_dispatch' || (inputs.only != 'stage' && inputs.only != 'verify')) && github.ref_name != 'rc/android-notification-v29-device' }}
     runs-on: windows-latest
     needs: helper
     outputs:
@@ -407,7 +407,7 @@ jobs:
 
 
   scanner-test:
-    if: github.event_name != 'workflow_dispatch' || (inputs.only != 'pc-e2e' && inputs.only != 'stage' && inputs.only != 'verify')
+    if: ${{ (github.event_name != 'workflow_dispatch' || (inputs.only != 'pc-e2e' && inputs.only != 'stage' && inputs.only != 'verify')) && github.ref_name != 'rc/android-notification-v29-device' }}
     # Proves the one-off read-only PC scanner runs clean end-to-end on Windows
     # (syntax, every section, summary) and uploads its report. The runner has no
     # BingeMote, so a clean "nothing found" run is the expected result.
@@ -459,7 +459,7 @@ jobs:
           path: focused-ui/*
 
   screenshots:
-    if: github.event_name != 'workflow_dispatch' || (inputs.only != 'pc-e2e' && inputs.only != 'stage' && inputs.only != 'verify')
+    if: ${{ (github.event_name != 'workflow_dispatch' || (inputs.only != 'pc-e2e' && inputs.only != 'stage' && inputs.only != 'verify')) && github.ref_name != 'rc/android-notification-v29-device' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -494,7 +494,7 @@ jobs:
     # difference (policy diverged/never class, or a SYNC-LOG pin). Fail closed: a failed,
     # skipped or missing check stops publication. Read-only (contents:read, no secrets),
     # so it runs on EVERY dispatch: verification never needs publish=true.
-    if: always() && github.event_name == 'workflow_dispatch'
+    if: ${{ (always() && github.event_name == 'workflow_dispatch') && github.ref_name != 'rc/android-notification-v29-device' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -510,7 +510,7 @@ jobs:
     # Fail-closed: every required job must be exactly "success". failure, cancelled,
     # skipped, missing and unknown all block publication. if: always() so a failed or
     # skipped need still produces a logged table here instead of silently skipping.
-    if: always() && github.event_name == 'workflow_dispatch' && (inputs.publish == true || inputs.stage_tested_apk == true) && inputs.only == 'all'
+    if: ${{ (always() && github.event_name == 'workflow_dispatch' && (inputs.publish == true || inputs.stage_tested_apk == true) && inputs.only == 'all') && github.ref_name != 'rc/android-notification-v29-device' }}
     needs: [android, helper, helper-e2e, scanner-test, focused-ui, screenshots]
     outputs:
       tested-installer-sha256: ${{ needs.helper-e2e.outputs.tested-installer-sha256 }}
@@ -530,7 +530,7 @@ jobs:
     # publish-readiness job. Runs on every dispatch, prints each component, and fails the
     # run if a real publish dispatch would proceed on an unmet condition. No secrets,
     # contents:read, writes nothing, never publishes.
-    if: always() && github.event_name == 'workflow_dispatch'
+    if: ${{ (always() && github.event_name == 'workflow_dispatch') && github.ref_name != 'rc/android-notification-v29-device' }}
     needs: [release-gate, zsync-gate]
     runs-on: ubuntu-latest
     steps:
@@ -550,7 +550,7 @@ jobs:
     # under limited modes, independent of needs/notes assumptions. Needs release-gate,
     # which passes only when every required job is success, and zsync-gate, which passes
     # only when the shared code is in step with Zephyr.
-    if: needs.release-gate.result == 'success' && needs.zsync-gate.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all'
+    if: ${{ (needs.release-gate.result == 'success' && needs.zsync-gate.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all') && github.ref_name != 'rc/android-notification-v29-device' }}
     needs: [release-gate, zsync-gate]
     runs-on: ubuntu-latest
     permissions:
