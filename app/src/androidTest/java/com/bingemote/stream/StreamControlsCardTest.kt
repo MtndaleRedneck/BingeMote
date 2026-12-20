@@ -137,7 +137,8 @@ class StreamControlsCardTest {
             MediaControlsService.deleteDispositionForTest = { disposition.set(it); received.countDown() }
             priorDelete.send()
             assertTrue("old delete was delivered to the receiver", received.await(5, java.util.concurrent.TimeUnit.SECONDS))
-            org.junit.Assert.assertEquals("old delete must be rejected", false, disposition.get())
+            org.junit.Assert.assertEquals("old delete remains evidence about only the older card", true, disposition.get())
+            assertTrue("the actual older swipe remains recorded until newer interaction", com.bingemote.PlaybackCardDismissal.isDismissed(ctx))
             MediaControlsService.deleteDispositionForTest = null
             val cardView = card(StreamService.NOTIF_ID)!!.contentView
             val actionPoll = java.util.concurrent.CountDownLatch(1)
@@ -150,6 +151,7 @@ class StreamControlsCardTest {
                 stub.commands.any { it.contains("command=seek") }
             }
             assertTrue("real action's follow-up poll completes", actionPoll.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertFalse("newer real action supersedes the older swipe", com.bingemote.PlaybackCardDismissal.isDismissed(ctx))
             MediaControlsService.pollCommitted = null
             swipe()
             waitFor("documented user-clear delivery", 5000, { barDiag() }) { com.bingemote.PlaybackCardDismissal.isDismissed(ctx) }

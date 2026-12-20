@@ -256,6 +256,7 @@ class NotificationTapMatrixTest {
 
             // Model a nonthrowing Android submission whose candidate is not visible.
             MediaControlsService.suppressPlayingSubmissionForTest = true
+            MediaControlsService.includeQueuedControlsForTest = true
             ctx.startService(intent)
             await("replacement service ready") { MediaControlsService.requestObservedPoll != null }
             val committed = CountDownLatch(1)
@@ -269,12 +270,13 @@ class NotificationTapMatrixTest {
             MediaControlsService.deleteDispositionForTest = { disposition.set(it); received.countDown() }
             oldDelete.send()
             assertTrue("old delete reached the receiver", received.await(5, TimeUnit.SECONDS))
-            assertEquals("a silent submission cannot retire the previous delete", true, disposition.get())
+            assertEquals("a newer queued-but-unposted candidate cannot retire the prior delete", true, disposition.get())
             assertTrue(PlaybackCardDismissal.isDismissed(ctx))
             MediaControlsService.deleteDispositionForTest = null
             stop()
 
             MediaControlsService.suppressPlayingSubmissionForTest = false
+            MediaControlsService.includeQueuedControlsForTest = false
             stub.state = "paused"
             ctx.startService(intent)
             await("service ready after suppression") { MediaControlsService.requestObservedPoll != null }
@@ -283,12 +285,46 @@ class NotificationTapMatrixTest {
             stub.state = "playing"
             poll("playing-actually-posts", stub)
             awaitCard()
-            await("confirmed post clears the swipe latch") { !PlaybackCardDismissal.isDismissed(ctx) }
+            assertTrue("a submission alone is not evidence about the user's previous swipe", PlaybackCardDismissal.isDismissed(ctx))
         } finally {
             MediaControlsService.ignoreDeleteDeliveryForTest = false
             MediaControlsService.suppressPlayingSubmissionForTest = false
+            MediaControlsService.includeQueuedControlsForTest = false
             MediaControlsService.deleteDispositionForTest = null
             MediaControlsService.pollCommitted = null
+            device.pressHome(); stop(); stub.stop()
+        }
+    }
+    @Test fun delayedOldDeleteWithdrawsAReplacementPausedCard() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 34)
+        val stub = HapticTickTest.StatusStub().apply { state = "playing"; start() }
+        val intent = Intent(ctx, MediaControlsService::class.java)
+        try {
+            device.executeShellCommand("wm dismiss-keyguard")
+            HapticTickTest.seedPrefsPaired(ctx, true, stub.port)
+            ctx.startService(intent)
+            await("original service ready") { MediaControlsService.requestObservedPoll != null }
+            poll("playing before the swipe", stub)
+            awaitCard()
+            val oldDelete = activeNotification()!!.deleteIntent
+            MediaControlsService.ignoreDeleteDeliveryForTest = true
+            swipeCard("Pause")
+            awaitNoCard()
+            stop()
+            MediaControlsService.ignoreDeleteDeliveryForTest = false
+
+            stub.state = "paused"
+            ctx.startService(intent)
+            await("replacement ready") { MediaControlsService.requestObservedPoll != null }
+            poll("replacement pauses before receipt of old swipe", stub)
+            awaitCard()
+            oldDelete.send()
+            await("the old swipe was recorded") { PlaybackCardDismissal.isDismissed(ctx) }
+            awaitNoCard()
+            poll("paused cannot revive the withdrawn row", stub)
+            assertTrue(notifications().isEmpty())
+        } finally {
+            MediaControlsService.ignoreDeleteDeliveryForTest = false
             device.pressHome(); stop(); stub.stop()
         }
     }
@@ -382,11 +418,18 @@ class NotificationTapMatrixTest {
             await("delete accepted") { PlaybackCardDismissal.isDismissed(ctx) }
             poll("confirmed-playing restores during volume read", stub)
             awaitCard()
-            assertFalse("fresh Playing must clear the swipe latch", PlaybackCardDismissal.isDismissed(ctx))
+            assertTrue("a Playing submission alone does not erase the previous swipe", PlaybackCardDismissal.isDismissed(ctx))
             assertEquals("old action is still blocked in its read", 1L, completed.count)
             release.countDown()
             assertTrue("the deferred volume action finished", completed.await(5, TimeUnit.SECONDS))
             assertEquals("no volume mutation from the retired card after repost", 0, helper.volumeWrites.get())
+            val freshCompleted = CountDownLatch(1)
+            MediaControlsService.volumeCompleted = { freshCompleted.countDown() }
+            val freshRow = currentRow()
+            inst.runOnMainSync { assertTrue(freshRow.findViewById<View>(R.id.btn_vol_up).performClick()) }
+            assertTrue("an actual tap on the newer card still works", freshCompleted.await(5, TimeUnit.SECONDS))
+            assertEquals("exactly the newer tap wrote volume", 1, helper.volumeWrites.get())
+            assertFalse("newer interaction supersedes the old swipe", PlaybackCardDismissal.isDismissed(ctx))
         } finally {
             MediaControlsService.volumeCompleted = null
             release.countDown(); stop(); helper.stop(); stub.stop()
