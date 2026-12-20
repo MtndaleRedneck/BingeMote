@@ -240,6 +240,7 @@ class NotificationTapMatrixTest {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 34)
         val stub = HapticTickTest.StatusStub().apply { state = "playing"; start() }
         val intent = Intent(ctx, MediaControlsService::class.java)
+        val releaseHeld = CountDownLatch(1)
         try {
             device.executeShellCommand("wm dismiss-keyguard")
             HapticTickTest.seedPrefsPaired(ctx, true, stub.port)
@@ -268,10 +269,22 @@ class NotificationTapMatrixTest {
             val disposition = java.util.concurrent.atomic.AtomicReference<Boolean>()
             val received = CountDownLatch(1)
             MediaControlsService.deleteDispositionForTest = { disposition.set(it); received.countDown() }
+            val held = CountDownLatch(1)
+            val finished = CountDownLatch(1)
+            val staleCommit = AtomicInteger()
+            MediaControlsService.beforePollCommit = { held.countDown(); releaseHeld.await(10, TimeUnit.SECONDS) }
+            MediaControlsService.pollCommitted = { staleCommit.incrementAndGet() }
+            MediaControlsService.requestObservedPoll!! { finished.countDown() }
+            assertTrue("a new poll was held before the old delete", held.await(5, TimeUnit.SECONDS))
             oldDelete.send()
             assertTrue("old delete reached the receiver", received.await(5, TimeUnit.SECONDS))
             assertEquals("a newer queued-but-unposted candidate cannot retire the prior delete", true, disposition.get())
             assertTrue(PlaybackCardDismissal.isDismissed(ctx))
+            releaseHeld.countDown()
+            assertTrue("pre-clear poll completed after the callback", finished.await(5, TimeUnit.SECONDS))
+            assertEquals("queued-looking candidate cannot let the pre-clear sample commit", 0, staleCommit.get())
+            MediaControlsService.beforePollCommit = null
+            MediaControlsService.pollCommitted = null
             MediaControlsService.deleteDispositionForTest = null
             stop()
 
@@ -287,6 +300,8 @@ class NotificationTapMatrixTest {
             awaitCard()
             assertTrue("a submission alone is not evidence about the user's previous swipe", PlaybackCardDismissal.isDismissed(ctx))
         } finally {
+            releaseHeld.countDown()
+            MediaControlsService.beforePollCommit = null
             MediaControlsService.ignoreDeleteDeliveryForTest = false
             MediaControlsService.suppressPlayingSubmissionForTest = false
             MediaControlsService.includeQueuedControlsForTest = false

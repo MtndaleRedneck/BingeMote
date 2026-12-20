@@ -61,15 +61,13 @@ class StreamService : Service() {
     /** The MIN card, kept so it can be re-asserted when the controls card goes away mid-stream. */
     private var card: Notification? = null
     private val fallbackHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private var stopFirstActive = false
+    @Volatile private var stopFirstActive = false
+    private var stopFirstSwipeSerial: Long? = null
     private val stopFirstRetry = Runnable {
         if (canAssertCard() && stopFirstActive) assertStopInPhase()
     }
     private val stopFirstDone = Runnable {
-        if (canAssertCard() && stopFirstActive) {
-            stopFirstActive = false
-            com.bingemote.MediaControlsService.peerStopFirstFinished(notificationGeneration)
-        }
+        if (canAssertCard() && stopFirstActive) finishStopFirst()
     }
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -149,22 +147,38 @@ class StreamService : Service() {
      *  destroyed instance, never a refused one. */
     private fun canAssertCard(): Boolean = !destroyed && !fgRefused && token.isCurrent(this, stamp)
 
-    private fun onControlsDetached() {
-        if (canAssertCard() && !stopFirstActive) reassertStreamCard()
-    }
+    private fun onControlsDetached() = beginStopFirst(null)
 
     /** A genuine clear can cancel another same-key submission. Don't read the
      * merged app snapshot or infer delivery from startForeground returning.
      * One ID, three bounded assertions; controls wait until after the last one. */
-    private fun beginStopFirst() {
-        if (!canAssertCard()) return
+    private fun beginStopFirst(swipeSerial: Long?) {
+        if (!canAssertCard() || (stopFirstActive && swipeSerial == null)) return
         fallbackHandler.removeCallbacks(stopFirstRetry)
         fallbackHandler.removeCallbacks(stopFirstDone)
         stopFirstActive = true
+        stopFirstSwipeSerial = swipeSerial
         assertStopInPhase()
         fallbackHandler.postDelayed(stopFirstRetry, 900)
         fallbackHandler.postDelayed(stopFirstRetry, 1900)
         fallbackHandler.postDelayed(stopFirstDone, 2350)
+    }
+
+    private fun finishStopFirst(newerInteraction: Boolean = false) {
+        val requirePlaying = stopFirstSwipeSerial != null && !newerInteraction
+        stopFirstActive = false
+        stopFirstSwipeSerial = null
+        fallbackHandler.removeCallbacks(stopFirstRetry)
+        fallbackHandler.removeCallbacks(stopFirstDone)
+        com.bingemote.MediaControlsService.peerStopFirstFinished(notificationGeneration, requirePlaying, newerInteraction)
+    }
+
+    private fun onControlsInteracted(serial: Long) {
+        if (canAssertCard() && stopFirstActive && serial > (stopFirstSwipeSerial ?: 0L)) {
+            // A genuine later tap is positive OS display evidence. An old
+            // sequence must not send a future Stop over that interacted row.
+            finishStopFirst(newerInteraction = true)
+        }
     }
 
     private fun assertStopInPhase() {
@@ -329,8 +343,12 @@ class StreamService : Service() {
         internal fun controlsReplacementBlocked(): Boolean =
             token.current()?.let { it.canAssertCard() && it.stopFirstActive } == true
 
-        internal fun controlsSwiped(generation: String) {
-            token.current()?.takeIf { it.notificationGeneration == generation }?.beginStopFirst()
+        internal fun controlsSwiped(generation: String, serial: Long) {
+            token.current()?.takeIf { it.notificationGeneration == generation }?.beginStopFirst(serial)
+        }
+
+        internal fun controlsInteracted(generation: String, serial: Long) {
+            token.current()?.takeIf { it.notificationGeneration == generation }?.onControlsInteracted(serial)
         }
 
         /** Debug-build test seam ONLY (BuildConfig.DEBUG gate at the use): the instrumented test sets and resets it. Not production state. */

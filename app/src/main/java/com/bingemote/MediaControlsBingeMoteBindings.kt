@@ -11,7 +11,8 @@ internal object MediaControlsStream {
     fun attached() = StreamService.controlsAttached()
     fun detached() = StreamService.controlsDetached()
     fun generation() = StreamService.currentNotificationGeneration()
-    fun beginStopFirst(generation: String) = StreamService.controlsSwiped(generation)
+    fun beginStopFirst(generation: String, serial: Long) = StreamService.controlsSwiped(generation, serial)
+    fun interacted(generation: String, serial: Long) = StreamService.controlsInteracted(generation, serial)
     fun stopFirstActive() = StreamService.controlsReplacementBlocked()
 }
 

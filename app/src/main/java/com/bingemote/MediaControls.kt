@@ -117,7 +117,7 @@ class MediaControlsService : Service() {
     private data class Submission(val key: List<Any?>, val id: Int, val serial: Long, val notification: Notification)
     private var submission: Submission? = null
     private var stopFirstRecovery = false
-    private var needsPostStreamObservation = false
+    private var needsFreshFallbackObservation = false
     private var issuedDomain: List<Any?>? = null
     private val issuedFrames = LinkedHashMap<Long, IssuedFrame>()
     private var renderedSerial = 0L // latest attempted logical render, never proof of SystemUI posting
@@ -269,8 +269,7 @@ class MediaControlsService : Service() {
         if (recognized && volume) {
             val entry = mixerCard.resolve(token)
             if (entry != null && mixerStillCurrent(entry)) {
-                PlaybackCardDismissal.interacting(this, entry.serial, issuedFrames[entry.serial]?.streamGeneration)
-                pruneFramesBefore(entry.serial)
+                noteCardInteraction(entry.serial)
                 tick()
                 mixerStep(entry, if (intent?.action == ACTION_MEDIA_VOL_UP) 5 else -5)
                 return START_NOT_STICKY
@@ -278,8 +277,7 @@ class MediaControlsService : Service() {
         }
         val card = if (recognized) {
             val current = renderedCard.resolve(token)?.takeIf(::isCurrentCard) ?: return START_NOT_STICKY
-            PlaybackCardDismissal.interacting(this, current.serial, issuedFrames[current.serial]?.streamGeneration)
-            pruneFramesBefore(current.serial)
+            noteCardInteraction(current.serial)
             tick()
             commandEpoch.incrementAndGet()
             pollVersion.incrementAndGet()
@@ -437,11 +435,13 @@ class MediaControlsService : Service() {
         internal fun confirmedCardDismissal(render: PlaybackCardDismissal.DismissedRender) {
             val ctl = activeCtl
             if (ctl != null) ctl.onConfirmedCardDismissal(render)
-            else render.streamGeneration?.let(MediaControlsStream::beginStopFirst)
+            else render.streamGeneration?.let { MediaControlsStream.beginStopFirst(it, render.serial) }
         }
 
-        internal fun peerStopFirstFinished(generation: String) {
-            if (MediaControlsStream.generation() == generation) activeCtl?.onStopFirstFinished()
+        internal fun peerStopFirstFinished(generation: String, requirePlaying: Boolean, newerInteraction: Boolean) {
+            if (MediaControlsStream.generation() == generation) {
+                activeCtl?.onStopFirstFinished(requirePlaying, newerInteraction)
+            }
         }
 
         /** The stream just started serving: if this card runs on its solo id, it migrates onto
@@ -616,7 +616,7 @@ class MediaControlsService : Service() {
         val streamGeneration = MediaControlsStream.generation()
         val fgTarget = if (streamGeneration != null) MediaControlsStream.notificationId else NOTIF_ID
         if (!demo && streamGeneration != null && MediaControlsStream.stopFirstActive()) return
-        val postStreamReplacement = needsPostStreamObservation
+        val postStreamReplacement = needsFreshFallbackObservation
         if (!demo && postStreamReplacement && !fromFreshPoll) return
         val key = listOf(playing, ongoing, title, inactive, store.skipMainSec, config.uiMode, resources.displayMetrics.densityDpi,
             card?.status?.tapStamp, card?.generation, card?.status?.inputUrl, mixer?.generation)
@@ -634,7 +634,7 @@ class MediaControlsService : Service() {
             return
         }
         if (!demo && stopFirstRecovery && (!fromFreshPoll || !ongoing)) return
-        if (postStreamReplacement) needsPostStreamObservation = false
+        if (postStreamReplacement) needsFreshFallbackObservation = false
         if (!demo && (possibleDismissal || PlaybackCardDismissal.isDismissed(this))) {
             if (!ongoing) {
                 if (controlsPresent || (foregroundStarted && fgId == NOTIF_ID)) withdrawCard() else {
@@ -666,7 +666,8 @@ class MediaControlsService : Service() {
         // A matching app snapshot is only a dedupe hint, never posted evidence.
         if (!stopFirstRecovery && !incompatibleRow && controlsPresent && foregroundStarted && fgId == fgTarget &&
             key == lastRender && (demo || observedSerial == renderedSerial)) return
-        if (!demo && !stopFirstRecovery && controlsPresent && fgId == fgTarget && key == lastRender && now - lastSubmissionAt < 1500) return
+        if (!demo && !changingDomain && !stopFirstRecovery && controlsPresent && fgId == fgTarget &&
+            key == lastRender && now - lastSubmissionAt < 1500) return
         // Retrying a shed update reuses the immutable frame and its exact delete
         // and action intents. Allocate distinct frames only for real changes.
         val prior = submission?.takeIf { !demo && it.key == key && it.id == fgTarget &&
@@ -826,17 +827,19 @@ class MediaControlsService : Service() {
     @Synchronized private fun onConfirmedCardDismissal(render: PlaybackCardDismissal.DismissedRender) {
         if (destroyed) return
         val serial = render.serial
+        // Any accepted clear fences samples begun before it, even when a
+        // queued-looking newer serial leads us to retain that newer row's actions.
+        pollVersion.incrementAndGet()
         pruneFramesBefore(serial + 1)
         val streamGeneration = render.streamGeneration
-        if (streamGeneration != null) {
+        if (streamGeneration != null && streamGeneration == MediaControlsStream.generation()) {
             // A newer validated interaction on this stream is affirmative
             // evidence, unlike a queried row. Do not clobber its Paused controls.
             val laterLiveInteraction = fgId == MediaControlsStream.notificationId && playbackConnected() &&
                 PlaybackCardDismissal.interactedAfter(this, render)
             if (!laterLiveInteraction) {
                 stopFirstRecovery = true
-                pollVersion.incrementAndGet()
-                MediaControlsStream.beginStopFirst(streamGeneration)
+                MediaControlsStream.beginStopFirst(streamGeneration, serial)
             }
             return
         }
@@ -854,12 +857,21 @@ class MediaControlsService : Service() {
         if (withdraw) withdrawCard()
     }
 
-    @Synchronized private fun onStopFirstFinished() {
+    private fun noteCardInteraction(serial: Long) {
+        val generation = issuedFrames[serial]?.streamGeneration
+        PlaybackCardDismissal.interacting(this, serial, generation)
+        pruneFramesBefore(serial)
+        if (generation != null) MediaControlsStream.interacted(generation, serial)
+    }
+
+    @Synchronized private fun onStopFirstFinished(requirePlaying: Boolean, newerInteraction: Boolean) {
         if (destroyed) return
-        stopFirstRecovery = true
-        // Invalidates samples started during retries, even when their arrival is late.
+        stopFirstRecovery = requirePlaying
+        // An ordinary detach does not write or mimic durable swipe evidence, but
+        // no sample started before the end of its shared phase can restore.
+        needsFreshFallbackObservation = !newerInteraction
         pollVersion.incrementAndGet()
-        if (!(BuildConfig.DEBUG && disablePeriodicPoll)) refreshNow()
+        if (!newerInteraction && !(BuildConfig.DEBUG && disablePeriodicPoll)) refreshNow()
     }
 
     private fun pruneFramesBefore(serial: Long) {
@@ -947,7 +959,7 @@ class MediaControlsService : Service() {
         if (fgId == MediaControlsStream.notificationId || stopFirstRecovery) {
             // Never migrate cached pre-clear Playing evidence onto a solo row.
             stopFirstRecovery = false
-            needsPostStreamObservation = true
+            needsFreshFallbackObservation = true
             lastRender = null
             pollVersion.incrementAndGet()
             if (!(BuildConfig.DEBUG && disablePeriodicPoll)) refreshNow()

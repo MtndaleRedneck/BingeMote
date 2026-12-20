@@ -66,8 +66,10 @@ internal object PlaybackCardDismissal {
         val state = prefs(context)
         if (parts.size != 3 || parts[0] != state.getString(INSTALL, null)) return null
         val streamGeneration = parts[2].takeUnless { it == "solo" }
-        // A clear on retired stream A must not write evidence about live B.
-        if (streamGeneration != null && streamGeneration != MediaControlsStream.generation()) return null
+        // A retired generation cannot change a different live stream. With
+        // no stream live, record its genuine clear for ordinary solo recovery.
+        val liveGeneration = MediaControlsStream.generation()
+        if (streamGeneration != null && liveGeneration != null && streamGeneration != liveGeneration) return null
         val serial = parts[1].toLongOrNull() ?: return null
         if (serial <= state.getLong(SWIPED, 0L) || serial > state.getLong(SERIAL, 0L)) return null
         state.edit().putLong(SWIPED, serial).apply()
