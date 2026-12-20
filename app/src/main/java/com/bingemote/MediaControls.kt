@@ -87,6 +87,7 @@ private const val NOTIF_ID = 101
 private const val CHANNEL_ID = "remote_controls_v1"
 private const val EXTRA_RENDER_SERIAL = "com.bingemote.playback_shade.RENDER_SERIAL"
 private const val MAX_ISSUED_FRAMES = 96
+private const val MAX_SAMPLE_AGE_MS = 5000L
 
 private const val ACTION_MEDIA_REWIND = "com.bingemote.action.REWIND"
 private const val ACTION_MEDIA_FAST_FORWARD = "com.bingemote.action.FAST_FORWARD"
@@ -99,7 +100,7 @@ class MediaControlsService : Service() {
     private var pollJob: Job? = null
     @Volatile private var lastConnectedAt = 0L
     private fun playbackConnected(): Boolean = lastConnectedAt != 0L &&
-        android.os.SystemClock.elapsedRealtime() - lastConnectedAt <= 5000 &&
+        android.os.SystemClock.elapsedRealtime() - lastConnectedAt <= MAX_SAMPLE_AGE_MS &&
         lastStatus?.suppressPlayback != true
     private val commandEpoch = java.util.concurrent.atomic.AtomicLong()
     private val pollVersion = java.util.concurrent.atomic.AtomicLong()
@@ -176,14 +177,15 @@ class MediaControlsService : Service() {
         mainHandler.removeCallbacks(reevaluateFreshness)
         // Polls refresh this deadline without reissuing PendingIntents. Losing the
         // deadline withdraws the card even while a network operation is hung.
-        mainHandler.postDelayed(reevaluateFreshness, 5001)
+        val remaining = MAX_SAMPLE_AGE_MS + 1 - (android.os.SystemClock.elapsedRealtime() - observedAt)
+        mainHandler.postDelayed(reevaluateFreshness, remaining.coerceAtLeast(1))
     }
 
     private fun mixerStillCurrent(entry: MixerCard): Boolean = synchronized(this) {
         val store = Store(this)
         !destroyed && !haltRequested && !possibleDismissal && store.lockScreenControls && MediaControls.allowed(this) &&
             entry.serial > PlaybackCardDismissal.dismissedThrough(this) && store.pairingGeneration == entry.generation &&
-            android.os.SystemClock.elapsedRealtime() - observedAt <= 5000 &&
+            android.os.SystemClock.elapsedRealtime() - observedAt <= MAX_SAMPLE_AGE_MS &&
             lastStatus?.let { it.foreignRelay && cardPlaybackState(it) } == true
     }
 
@@ -507,12 +509,13 @@ class MediaControlsService : Service() {
             observer?.invoke()
         }
     }
-    private suspend fun recordPollFailure(epoch: Long, streamGeneration: String?, observer: (() -> Unit)?) {
+    private suspend fun recordPollFailure(epoch: Long, streamGeneration: String?, pairingGeneration: Long,
+                                          store: Store, observer: (() -> Unit)?) {
         observer?.invoke()
         kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
             synchronized(this@MediaControlsService) {
                 if (destroyed || epoch != pollVersion.get() || pendingPlayback > 0 ||
-                    streamGeneration != MediaControlsStream.generation()) return@synchronized
+                    pairingGeneration != store.pairingGeneration || streamGeneration != MediaControlsStream.generation()) return@synchronized
                 lastConnectedAt = 0L
                 observedAt = 0L
                 lastStatus = null
@@ -544,7 +547,7 @@ class MediaControlsService : Service() {
             val committedObserver = if (BuildConfig.DEBUG) pollCommitted else null
             val queryGeneration = store.pairingGeneration
             val queryStreamGeneration = MediaControlsStream.generation()
-            val playback = MediaControlsPlayback.statusQuery(store)
+            val playback = MediaControlsPlayback.statusQuery(store, queryGeneration)
             val st = try {
                 if (playback.retry) twiceIO(playback.status) else playback.status()
             } catch (e: Vlc.BadAuth) {
@@ -561,13 +564,14 @@ class MediaControlsService : Service() {
                 // if it still owns the exact pairing. No stale status is reused;
                 // we cannot recall helper work already admitted to transport.
                 val healed = playback.heal()
-                recordPollFailure(epoch, queryStreamGeneration, if (healed) null else failureObserver)
+                recordPollFailure(epoch, queryStreamGeneration, queryGeneration, store, if (healed) null else failureObserver)
                 return
             } catch (e: Exception) { if (e is CancellationException) throw e;
-                recordPollFailure(epoch, queryStreamGeneration, failureObserver)
+                recordPollFailure(epoch, queryStreamGeneration, queryGeneration, store, failureObserver)
                 return
             }
             if (epoch != pollVersion.get()) return
+            val sampledAt = android.os.SystemClock.elapsedRealtime()
             commitObserver?.invoke()
             // One monitor protects epoch validation, state mutation and the post.
             // onStartCommand takes the same monitor before its epoch bump/flip.
@@ -575,9 +579,13 @@ class MediaControlsService : Service() {
                 synchronized(this@MediaControlsService) {
                     if (destroyed || haltRequested || epoch != pollVersion.get() || pendingPlayback > 0) return@synchronized
                     if (store.pairingGeneration != queryGeneration ||
-                        queryStreamGeneration != MediaControlsStream.generation()) return@synchronized
+                        queryStreamGeneration != MediaControlsStream.generation() ||
+                        android.os.SystemClock.elapsedRealtime() - sampledAt > MAX_SAMPLE_AGE_MS) return@synchronized
                     observedGeneration = queryGeneration
-                    observedAt = android.os.SystemClock.elapsedRealtime()
+                    // Install the already-complete fresh sample and its deadline
+                    // before rendering, in the same main-loop transaction. A
+                    // pending or aged response never extends the earlier row.
+                    observedAt = sampledAt
                     scheduleFreshnessCheck()
                     lastConnectedAt = if (st.suppressPlayback || !cardPlaybackState(st)) 0L else observedAt
                     lastStatus = st
@@ -611,7 +619,7 @@ class MediaControlsService : Service() {
             stopSelf()
             return
         }
-        val fresh = observedAt != 0L && android.os.SystemClock.elapsedRealtime() - observedAt <= 5000 &&
+        val fresh = observedAt != 0L && android.os.SystemClock.elapsedRealtime() - observedAt <= MAX_SAMPLE_AGE_MS &&
             store.pairingGeneration == observedGeneration
         val status = lastStatus?.takeIf { fresh && playbackConnected() && !it.suppressPlayback && cardPlaybackState(it) }
         val record = if (status?.tapStamp != null)

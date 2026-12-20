@@ -38,7 +38,9 @@ private fun isCurrentLocked(store: Store, id: HealIdentity, expectedPassword: St
 }
 
 
-internal fun prepareVlcAdoption(store: Store, expectedRecord: String?, expectedPassword: String?, expectedToken: String?): VlcAuthRepair.Session? = synchronized(pairingLock) {
+internal fun prepareVlcAdoption(store: Store, expectedRecord: String?, expectedPassword: String?, expectedToken: String?,
+                                expectedGeneration: Long? = null): VlcAuthRepair.Session? = synchronized(pairingLock) {
+    if (expectedGeneration != null && store.pairingGeneration != expectedGeneration) return@synchronized null
     val id = captureHealIdentity(store) ?: return@synchronized null
     if ((expectedToken != null && expectedToken != id.token) ||
         (expectedRecord != null && expectedRecord != id.record) ||
@@ -58,7 +60,8 @@ internal fun prepareVlcAdoption(store: Store, expectedRecord: String?, expectedP
         override val requestId = req
 
         override fun persist(password: String) = synchronized(pairingLock) {
-            if (!isCurrentLocked(store, id, id.vlcPassword) || store.vlcAdoptRequestId != requestId) false
+            if ((expectedGeneration != null && store.pairingGeneration != expectedGeneration) ||
+                !isCurrentLocked(store, id, id.vlcPassword) || store.vlcAdoptRequestId != requestId) false
             else {
                 store.vlcPassword = password
                 if (store.commitPairing()) true else {

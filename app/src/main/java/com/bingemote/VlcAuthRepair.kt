@@ -25,6 +25,19 @@ object VlcAuthRepair {
                     ack: (String, Int, String, String) -> Boolean = HelperClient::ackVlcAdoption): Boolean =
         tryHealWithEvidence(store, adopt, ack, expectedRecord, expectedToken = expectedToken).committed
 
+    /** A notification poll may only repair the exact secure record it used.
+     * Never re-select an endpoint after the UI admitted that poll's result. */
+    internal fun healNotificationTarget(store: Store, held: VlcMovieRequest.Target, generation: Long): Boolean {
+        val record = held.record
+        return tryHealWithEvidence(
+            store,
+            adopt = { _, _, _, requestId -> HelperClient.adoptVlcPasswordHeld(record, requestId) },
+            ack = { _, _, _, requestId -> HelperClient.ackVlcAdoptionHeld(record, requestId) },
+            expectedRecord = record.encode(), expectedPassword = held.password,
+            expectedToken = record.token, expectedGeneration = generation,
+        ).committed
+    }
+
     @Synchronized
     internal fun tryHealWithEvidence(
         store: Store,
@@ -33,6 +46,7 @@ object VlcAuthRepair {
         expectedRecord: String? = null,
         expectedPassword: String? = null,
         expectedToken: String? = null,
+        expectedGeneration: Long? = null,
     ): HealEvidence {
         if (healing) return HealEvidence(null, false)
         healing = true
@@ -42,7 +56,7 @@ object VlcAuthRepair {
             return HealEvidence(null, false)
         }
         try {
-            val session = prepareVlcAdoption(store, expectedRecord, expectedPassword, expectedToken) ?: return refused()
+            val session = prepareVlcAdoption(store, expectedRecord, expectedPassword, expectedToken, expectedGeneration) ?: return refused()
             val password = adopt(session.host, session.port, session.token, session.requestId)
                 ?: return refused(if (VlcHealOutcome.grantWasSpent(HelperClient.lastAdoptNoPasswordStatus))
                     FailReason.GRANT_SPENT else FailReason.UNAVAILABLE)

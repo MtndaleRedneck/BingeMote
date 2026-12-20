@@ -52,12 +52,12 @@ internal object MediaControlsPlayback {
         Vlc.togglePause(target.host, target.port, target.password)
     }
 
-    fun statusQuery(store: Store): MediaControlsStatusQuery = MediaControlsStatusQuery(
-        retry = true,
-        status = {
-            val target = store.vlcTarget() ?: throw Vlc.Unreachable("Could not reach VLC.")
-            Vlc.status(target.host, target.port, target.password)
-        },
-        heal = { VlcAuthRepair.tryHealWithEvidence(store).committed },
-    )
+    fun statusQuery(store: Store, generation: Long): MediaControlsStatusQuery {
+        val held = store.moviePlayTarget(generation)
+        return MediaControlsStatusQuery(
+            retry = true,
+            status = { Vlc.statusHeld(held?.record ?: throw Vlc.Unreachable("Could not reach VLC.")) },
+            heal = { held != null && VlcAuthRepair.healNotificationTarget(store, held, generation) },
+        )
+    }
 }

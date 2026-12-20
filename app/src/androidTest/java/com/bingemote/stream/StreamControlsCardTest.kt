@@ -635,6 +635,56 @@ class StreamControlsCardTest {
         }
     }
 
+    @Test fun admittedBadAuthNeverRepairsReplacementPairing() {
+        checkRePairDuringRepair(duringAdopt = false)
+        checkRePairDuringRepair(duringAdopt = true)
+    }
+
+    private fun checkRePairDuringRepair(duringAdopt: Boolean) {
+        val vlc = HapticTickTest.StatusStub().apply { state = "playing"; start() }
+        val original = HapticTickTest.StatusStub(com.bingemote.AutoSetupCheckTest.HelperTls.context).apply { start() }
+        val replacement = HapticTickTest.StatusStub(com.bingemote.AutoSetupCheckTest.HelperTls.context).apply { start() }
+        val bar = Intent(ctx, MediaControlsService::class.java)
+        val held = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val completed = java.util.concurrent.CountDownLatch(1)
+        val store = Store(ctx)
+        try {
+            HapticTickTest.seedPrefsPaired(ctx, false, vlc.port)
+            HapticTickTest.pairWithHelper(store, original.port, "fixture-old")
+            MediaControlsService.disablePeriodicPoll = true
+            ctx.startService(bar)
+            waitFor("old paired controller ready", 5000, { barDiag() }) { MediaControlsService.requestObservedPoll != null }
+            vlc.failAuth = true
+            val barrier: () -> Unit = { held.countDown(); release.await(10, java.util.concurrent.TimeUnit.SECONDS) }
+            if (duringAdopt) original.beforeAdoptReply = barrier
+            else MediaControlsService.badAuthRepairAdmitted = barrier
+            MediaControlsService.requestObservedPoll!! { completed.countDown() }
+            assertTrue("old repair crossed admission", held.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            HapticTickTest.pairWithHelper(store, replacement.port, "fixture-new")
+            val generation = store.pairingGeneration
+            val newRecord = store.folderPickerRecord()?.first?.encode()
+            val newSlot = store.vlcAdoptRequestId
+            assertTrue(newRecord != null)
+            release.countDown()
+            assertTrue("old repair returned", completed.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            org.junit.Assert.assertEquals("successor generation cannot be invalidated by the old repair", generation, store.pairingGeneration)
+            assertTrue("the exact successor record is still held", newRecord == store.folderPickerRecord()?.first?.encode())
+            assertTrue("the successor password and replay slot did not change", store.vlcPassword == "fixture-new" && store.vlcAdoptRequestId == newSlot)
+            assertTrue("no adopt or ACK reaches the successor endpoint", replacement.adoptionCalls.isEmpty())
+            org.junit.Assert.assertEquals(if (duringAdopt) listOf("fetch") else emptyList<String>(), original.adoptionCalls.toList())
+        } finally {
+            release.countDown()
+            original.beforeAdoptReply = null
+            MediaControlsService.badAuthRepairAdmitted = null
+            MediaControlsService.disablePeriodicPoll = false
+            ctx.stopService(bar)
+            waitFor("controls fully stopped before the next fixture", 5000, { barDiag() }) { !MediaControlsService.testServiceAlive }
+            HapticTickTest.clearPairingAndPrefs(ctx)
+            original.stop(); replacement.stop(); vlc.stop()
+        }
+    }
+
     @Test fun oneCardNoForegroundGapAcrossTheWholeLifecycle() {
         // Post-pairing-rework the phone reaches VLC ONLY through the paired helper's /vlc/relay:
         // an unpaired seed makes every poll fail closed and the service stops itself after 5

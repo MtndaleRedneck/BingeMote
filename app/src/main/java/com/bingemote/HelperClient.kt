@@ -570,8 +570,14 @@ object HelperClient {
      *  answer, is transient. Lets callers branch wording without a second call. */
     @Volatile internal var lastAdoptNoPasswordStatus: Int? = null
 
-    fun adoptVlcPassword(host: String, port: Int, token: String, requestId: String): String? {
-        val (status, o) = postJsonWithStatus(host, port, "/vlc/adopt", token, JSONObject().put("requestId", requestId))
+    fun adoptVlcPassword(host: String, port: Int, token: String, requestId: String): String? =
+        adoptVlcPasswordAt(host, port, token, requestId, null)
+
+    internal fun adoptVlcPasswordHeld(record: PairedCredential, requestId: String): String? =
+        adoptVlcPasswordAt(record.host, record.port, record.token, requestId, record)
+
+    private fun adoptVlcPasswordAt(host: String, port: Int, token: String, requestId: String, expectedRecord: PairedCredential?): String? {
+        val (status, o) = postJsonWithStatus(host, port, "/vlc/adopt", token, JSONObject().put("requestId", requestId), expectedRecord)
         val pw = o?.optString("password", "")?.ifBlank { null }
         if (pw == null) lastAdoptNoPasswordStatus = status
         return pw
@@ -581,14 +587,19 @@ object HelperClient {
     fun ackVlcAdoption(host: String, port: Int, token: String, requestId: String): Boolean =
         postJson(host, port, "/vlc/adopt", token, JSONObject().put("requestId", requestId).put("ack", true)) != null
 
+    internal fun ackVlcAdoptionHeld(record: PairedCredential, requestId: String): Boolean =
+        postJsonWithStatus(record.host, record.port, "/vlc/adopt", record.token,
+            JSONObject().put("requestId", requestId).put("ack", true), record).second != null
+
     /** POST a JSON body with the pairing token; null on any refusal (401/404/409/410) or error. */
     private fun postJson(host: String, port: Int, path: String, token: String, body: JSONObject): JSONObject? =
         postJsonWithStatus(host, port, path, token, body).second
 
     /** Same POST, but the HTTP status travels with the body: (status, body), status 0 when no
      *  answer arrived at all, body null on any refusal or error. */
-    private fun postJsonWithStatus(host: String, port: Int, path: String, token: String, body: JSONObject): Pair<Int, JSONObject?> {
-        val c = try { secureOpen(host, port, path, token) } catch (e: Exception) { return 0 to null }
+    private fun postJsonWithStatus(host: String, port: Int, path: String, token: String, body: JSONObject,
+                                   expectedRecord: PairedCredential? = null): Pair<Int, JSONObject?> {
+        val c = try { secureOpen(host, port, path, token, expectedRecord = expectedRecord) } catch (e: Exception) { return 0 to null }
         try {
             c.connectTimeout = 4000; c.readTimeout = 4000
             c.requestMethod = "POST"; c.doOutput = true

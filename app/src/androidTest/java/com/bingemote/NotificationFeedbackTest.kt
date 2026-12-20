@@ -218,6 +218,8 @@ class HapticTickTest {
         val commands = CopyOnWriteArrayList<String>()
         /** Diagnostic only: wall-clock request/response log (ms epoch), read by tests that opt in. */
         val reqLog = CopyOnWriteArrayList<String>()
+        val adoptionCalls = CopyOnWriteArrayList<String>()
+        @Volatile var beforeAdoptReply: (() -> Unit)? = null
         fun mark(what: String) { reqLog += "${System.currentTimeMillis()} MARK $what" }
         @Volatile var state = "paused"
         @Volatile var tapStamp = STUB_TAP_STAMP
@@ -267,6 +269,22 @@ class HapticTickTest {
                                     val h = r.readLine() ?: break
                                     if (h.isEmpty()) break
                                     if (h.startsWith("Content-Length:", ignoreCase = true)) contentLength = h.substringAfter(':').trim().toIntOrNull() ?: 0
+                                }
+                                if (line.contains("/vlc/adopt")) {
+                                    val request = CharArray(contentLength)
+                                    var read = 0
+                                    while (read < request.size) {
+                                        val n = r.read(request, read, request.size - read)
+                                        if (n < 0) break
+                                        read += n
+                                    }
+                                    val ack = JSONObject(String(request, 0, read)).optBoolean("ack", false)
+                                    adoptionCalls += if (ack) "ack" else "fetch"
+                                    if (!ack) beforeAdoptReply?.invoke()
+                                    val body = if (ack) "{\"ok\":true}" else "{\"password\":\"fixture-adoption\"}"
+                                    val o = sock.getOutputStream()
+                                    o.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body".toByteArray())
+                                    o.flush(); sock.close(); return@thread
                                 }
                                 if (line.contains("/vlc/relay")) {
                                     // The fake PC helper's relay route: forward to the current plaintext VLC stub.
