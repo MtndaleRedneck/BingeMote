@@ -116,7 +116,7 @@ class StreamService : Service() {
         stopReceiverRegistered = true
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL)
             .setContentTitle("BingeMote")
-            .setContentText("Playback remote") // No remote actions until the controls service verifies a current item.
+            .setContentText(getString(com.bingemote.R.string.live_stream_notification_status))
             .setSmallIcon(com.bingemote.R.drawable.ic_stat_bingemote) // the branded status glyph, same as MediaControls
             .addAction(0, "Stop", stopIntent)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
@@ -259,6 +259,10 @@ class StreamService : Service() {
             return START_NOT_STICKY
         }
         if (server != null) return START_NOT_STICKY
+        if (com.bingemote.BuildConfig.DEBUG && beforeServerStartForTest?.invoke() == true) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         val wifiAddr = wifiAddress() ?: run { stopSelf(); return START_NOT_STICKY } // bind Wi-Fi only
         val srv = StreamServer(this, wifiAddr)
         // Movie + sidecar subtitle URIs arrive via the activity binder/intent extras
@@ -268,6 +272,7 @@ class StreamService : Service() {
         try { srv.start() } catch (e: Exception) { runCatching { srv.stop() }; stopSelf(); return START_NOT_STICKY }
         server = srv
         ev("server-built")
+        com.bingemote.MediaControlsService.peerStreamReady()
 
         val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
         wifiLock = if (Build.VERSION.SDK_INT >= 29)
@@ -342,7 +347,7 @@ class StreamService : Service() {
         // If the controls card rode the shared id, it returns to its solo id now: the controls
         // instance re-asserts its own foreground on its own id, an update it is always allowed
         // to make while it runs. Peer call resolves the CURRENT controls instance only.
-        com.bingemote.MediaControlsService.peerStreamStopped()
+        com.bingemote.MediaControlsService.peerStreamStopped(wasServing = server != null)
         super.onDestroy()
     }
 
@@ -411,6 +416,7 @@ class StreamService : Service() {
 
         /** Debug-build test seam ONLY (BuildConfig.DEBUG gate at the use): the instrumented test sets and resets it. Not production state. */
         @Volatile internal var testForegroundRefusal = false
+        @Volatile internal var beforeServerStartForTest: (() -> Boolean)? = null
         @Volatile internal var testDropStopAssertions = 0
         @Volatile internal var testStopFirstSettleMs = 450L
         /** Debug-build test seam ONLY (writes are BuildConfig.DEBUG-gated at each boundary): mirrors this

@@ -88,6 +88,7 @@ private const val CHANNEL_ID = "remote_controls_v1"
 private const val EXTRA_RENDER_SERIAL = "com.bingemote.playback_shade.RENDER_SERIAL"
 private const val MAX_ISSUED_FRAMES = 96
 private const val MAX_SAMPLE_AGE_MS = 5000L
+private const val POST_STREAM_CHECK_MS = 5000L
 
 private const val ACTION_MEDIA_REWIND = "com.bingemote.action.REWIND"
 private const val ACTION_MEDIA_FAST_FORWARD = "com.bingemote.action.FAST_FORWARD"
@@ -183,6 +184,37 @@ class MediaControlsService : Service() {
     private val mixerCard = RenderedCardActions<MixerCard>()
     private var observedAt = 0L
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    // Nonzero only while the ended stream's ID carries a real in-progress check.
+    // Main owns its lifetime. The deadline is independent of the poll mutex/network.
+    private var postStreamCheckUntil = 0L
+    private var postStreamSuccessorStarting = false // survives check expiry until successor ready/stopped
+    private val expirePostStreamCheck = Runnable {
+        synchronized(this) { endExpiredPostStreamCheck() }
+    }
+
+    private fun clearPostStreamCheck() {
+        postStreamCheckUntil = 0L
+        mainHandler.removeCallbacks(expirePostStreamCheck)
+    }
+
+    private fun postStreamCheckExpired(): Boolean = postStreamCheckUntil != 0L &&
+        android.os.SystemClock.elapsedRealtime() >= postStreamCheckUntil
+
+    // Always runs on Main under the service monitor. The scheduled cleanup is
+    // not the deadline authority: foreground/binder work can beat its callback.
+    private fun endExpiredPostStreamCheck(): Boolean {
+        if (!postStreamCheckExpired()) return false
+        withdrawCard()
+        return true
+    }
+
+    private fun admitPostStreamEffect(phase: String): Boolean {
+        if (BuildConfig.DEBUG && postStreamCheckUntil != 0L) beforePostStreamEffectForTest?.invoke(phase, postStreamCheckUntil)
+        // A successor may hold the shared foreground ID before its server
+        // exists. Do not apply an observation while that startup is provisional.
+        return !endExpiredPostStreamCheck() && !postStreamSuccessorStarting
+    }
+
     private class PendingPlaying(val commit: (preserveOnly: Boolean) -> Boolean)
     private var pendingPlaying: PendingPlaying? = null // under this service's monitor
     private val reevaluateFreshness = Runnable {
@@ -524,6 +556,8 @@ class MediaControlsService : Service() {
         /** Test seam: instrumented tests watch every real bar post (true = play glyph). */
         internal var observeRenderedPlay: ((android.app.PendingIntent?) -> Unit)? = null
         internal var postProbe: ((Boolean) -> Unit)? = null
+        internal var beforePostStreamEffectForTest: ((String, Long) -> Unit)? = null
+        internal var postStreamExpiryForTest: ((Long, Long, Boolean) -> Unit)? = null
 
         /** The live instance, if any: stream-side peer calls resolve through this so a callback
          *  meant for a destroyed instance can never reach it (cleared first in onDestroy). */
@@ -566,10 +600,12 @@ class MediaControlsService : Service() {
 
         /** The stream just stopped: if this card rode the shared id, it returns to its solo id
          *  and the leftover shared card is cancelled. No-op when no controls run. */
-        internal fun peerStreamStopped() {
+        internal fun peerStreamStopped(wasServing: Boolean) {
             val ctl = activeCtl ?: return
-            ctl.onStreamStopped()
+            ctl.onStreamStopped(wasServing)
         }
+
+        internal fun peerStreamReady() { activeCtl?.onStreamReady() }
 
         /** True while this service runs foreground (on its solo id, or on the stream's shared
          * id while a stream serves: one visible card, both services foreground). */
@@ -636,13 +672,15 @@ class MediaControlsService : Service() {
                 // effect too. No blocking transport or suspension runs here.
                 val cleared = store.runIfPairingCurrent(pairingGeneration) {
                     if (BuildConfig.DEBUG) beforeLockedNegativeRenderForTest?.invoke()
+                    if (!admitPostStreamEffect("negative")) return@runIfPairingCurrent false
+                    val checking = postStreamCheckUntil != 0L
                     lastConnectedAt = 0L
                     observedAt = 0L
                     lastStatus = null
                     lastPlaying = false
                     pendingPlaying = null
-                    renderCurrent()
-                    true
+                    if (checking) withdrawCard() else renderCurrent()
+                    !checking || epoch == pollVersion.get()
                 } == true
                 if (cleared && BuildConfig.DEBUG) pollFailureAppliedForTest?.invoke()
             }
@@ -659,7 +697,7 @@ class MediaControlsService : Service() {
                 return
             }
             val epoch = synchronized(this@MediaControlsService) {
-                if (destroyed || haltRequested) return
+                if (destroyed || haltRequested || postStreamCheckExpired() || postStreamSuccessorStarting) return
                 if (pendingPlayback > 0) {
                     if (BuildConfig.DEBUG) pendingPollSkipped?.invoke()
                     return
@@ -679,7 +717,8 @@ class MediaControlsService : Service() {
                 val admitRepair = kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
                     synchronized(this@MediaControlsService) {
                         !destroyed && !haltRequested && epoch == pollVersion.get() && pendingPlayback == 0 &&
-                            queryGeneration == store.pairingGeneration && queryStreamGeneration == MediaControlsStream.generation()
+                            queryGeneration == store.pairingGeneration && queryStreamGeneration == MediaControlsStream.generation() &&
+                            admitPostStreamEffect("auth")
                     }
                 }
                 if (!admitRepair) return
@@ -719,6 +758,8 @@ class MediaControlsService : Service() {
                             commandEpoch.get() == episode.epoch && playbackConnected() &&
                             android.os.SystemClock.elapsedRealtime() <= deadline
                     }
+                    if (!admitPostStreamEffect("positive")) return@runIfPairingCurrent false
+                    val checking = postStreamCheckUntil != 0L
                     awaitingVlcResume = null
                     observedGeneration = queryGeneration
                     observedAt = sampledAt
@@ -727,7 +768,15 @@ class MediaControlsService : Service() {
                     lastPlaying = st.playing && !st.suppressPlayback
                     scheduleFreshnessCheck()
                     if (!preserveOnly) renderCurrent(fromFreshPoll = true, confirmingResume = confirmingResume)
-                    true
+                    // A fresh result ends this particular check exactly once. A
+                    // successful solo submission already consumed it. EVERY
+                    // other render exit (dismissal, no eligible card, suppression)
+                    // withdraws before any observer can report it as applied.
+                    if (checking && postStreamCheckUntil != 0L) {
+                        if (BuildConfig.DEBUG) beforePostStreamEffectForTest?.invoke("render-exit", postStreamCheckUntil)
+                        withdrawCard()
+                    }
+                    !checking || epoch == pollVersion.get()
                 } == true
                 if (!installed) return@commit false
                 committedObserver?.invoke()
@@ -783,6 +832,8 @@ class MediaControlsService : Service() {
             stopSelf()
             return
         }
+        // A routine redraw or the old expiry timer cannot replace the check.
+        if (postStreamCheckUntil != 0L && (endExpiredPostStreamCheck() || !fromFreshPoll || demo)) return
         val fresh = observedAt != 0L && android.os.SystemClock.elapsedRealtime() - observedAt <= MAX_SAMPLE_AGE_MS &&
             store.pairingGeneration == observedGeneration
         val status = lastStatus?.takeIf { fresh && playbackConnected() && !it.suppressPlayback && cardPlaybackState(it) }
@@ -918,11 +969,6 @@ class MediaControlsService : Service() {
         val publishedMixer = mixer?.copy(serial = serial)
         val cardToken = renderedCard.prepare(publishedCard)
         val mixerToken = mixerCard.prepare(publishedMixer)
-        val openApp = android.app.PendingIntent.getActivity(
-            this, 1, Intent(this, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
-        )
         fun serviceIntent(action: String, token: String?) = android.app.PendingIntent.getService(
             this, action.hashCode(), Intent(this, MediaControlsService::class.java).setAction(action).apply {
                 if (token != null) data = android.net.Uri.fromParts("playback-card", token, null)
@@ -965,7 +1011,7 @@ class MediaControlsService : Service() {
             .setSmallIcon(R.drawable.ic_stat_bingemote)
             .setContentTitle(if (inactive) "Playback remote" else title?.ifBlank { null } ?: "Playing")
             .setContentText(if (mixerToken != null) "PC volume" else "Playback remote")
-            .setContentIntent(openApp)
+            .setContentIntent(openAppIntent())
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOnlyAlertOnce(true)
             .setOngoing(ongoing)
@@ -1010,17 +1056,32 @@ class MediaControlsService : Service() {
         lastRender = key
     }
 
+    private fun openAppIntent() = android.app.PendingIntent.getActivity(
+        this, 1, Intent(this, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE,
+    )
+
     private fun submit(nm: NotificationManager, n: Notification, targetId: Int, fromFreshPoll: Boolean,
                        ongoing: Boolean, forceForegroundUpdate: Boolean): Boolean {
         val oldId = fgId
         val wasForeground = foregroundStarted
         val simulateSuppressed = BuildConfig.DEBUG && suppressPlayingSubmissionForTest && fromFreshPoll && ongoing
+        // A deliberately shed test update must not consume a live handoff, nor
+        // change the foreground ID when the platform received no replacement.
+        if (simulateSuppressed && postStreamCheckUntil != 0L) return false
         try {
             if (!simulateSuppressed) {
-                if (wasForeground && oldId == targetId && !forceForegroundUpdate) nm.notify(targetId, n)
-                else if (android.os.Build.VERSION.SDK_INT >= 29) {
+                if (wasForeground && oldId == targetId && !forceForegroundUpdate) {
+                    if (!admitPostStreamEffect("submit")) return false
+                    nm.notify(targetId, n)
+                } else if (android.os.Build.VERSION.SDK_INT >= 29) {
+                    if (!admitPostStreamEffect("submit")) return false
                     startForeground(targetId, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
-                } else startForeground(targetId, n)
+                } else {
+                    if (!admitPostStreamEffect("submit")) return false
+                    startForeground(targetId, n)
+                }
             }
         } catch (_: IllegalStateException) {
             withdrawCard()
@@ -1040,7 +1101,10 @@ class MediaControlsService : Service() {
             // This is local shared ownership, not an OS display receipt.
             if (renderSerial > 0L) sharedControlsLease = SharedControlsLease(generation, renderSerial)
         }
-        if (wasForeground && oldId != targetId) nm.cancel(oldId)
+        if (wasForeground && oldId != targetId) {
+            clearPostStreamCheck()
+            nm.cancel(oldId)
+        }
         foregroundStarted = true
         foregroundUp = true
         if (fgId == MediaControlsStream.notificationId) MediaControlsStream.attached()
@@ -1165,6 +1229,23 @@ class MediaControlsService : Service() {
     // Controls may temporarily disappear while a local transfer is live. Leave the
     // shared foreground ID with the stream's own Stop notification, not a placeholder.
     private fun withdrawCard() {
+        val checking = postStreamCheckUntil != 0L
+        var expiredEpochBefore: Long? = null
+        if (checking) {
+            if (BuildConfig.DEBUG && !postStreamCheckExpired()) beforePostStreamEffectForTest?.invoke("withdraw", postStreamCheckUntil)
+            // Every exit, including a fresh reply that ends in no render,
+            // performs the same expiry rollback before discarding the deadline.
+            if (postStreamCheckExpired()) {
+                if (BuildConfig.DEBUG) expiredEpochBefore = pollVersion.get()
+                pollVersion.incrementAndGet()
+                needsFreshFallbackObservation = true
+                lastConnectedAt = 0L
+                observedAt = 0L
+                lastStatus = null
+                lastPlaying = false
+            }
+        }
+        clearPostStreamCheck()
         // Expiry or loss can withdraw before the main render branch checks for a
         // user-cleared row. Preserve the transient fence before clearing markers.
         if (!possibleDismissal && foregroundStarted && lastRender != null &&
@@ -1174,13 +1255,18 @@ class MediaControlsService : Service() {
         }
         clearCardActions()
         mainHandler.removeCallbacks(reevaluateFreshness)
+        if (BuildConfig.DEBUG && expiredEpochBefore != null) postStreamExpiryForTest?.invoke(
+            expiredEpochBefore, pollVersion.get(), observedAt == 0L && lastConnectedAt == 0L && lastStatus == null &&
+                !lastPlaying && pendingPlaying == null && postStreamCheckUntil == 0L && !mainHandler.hasCallbacks(reevaluateFreshness),
+        )
         val hadCard = lastRender != null
         val retiredLease = retireSharedControlsLease()
         lastRender = null
         renderedSerial = 0L
         attemptedPlayingSerial = 0L
         stopFirstRecovery = false
-        if (foregroundStarted && fgId == MediaControlsStream.notificationId && MediaControlsStream.active) {
+        if (foregroundStarted && fgId == MediaControlsStream.notificationId && MediaControlsStream.active &&
+            (!checking || MediaControlsStream.generation() != null)) {
             if (!retiredLease && hadCard) heldStreamGeneration?.let(MediaControlsStream::detached)
             return
         }
@@ -1193,22 +1279,85 @@ class MediaControlsService : Service() {
     }
 
     @Synchronized private fun migrateToSharedId() {
-        if (foregroundStarted && fgId == NOTIF_ID) renderCurrent()
+        if (postStreamCheckUntil != 0L) {
+            // The provisional successor holds the same ID, but does not get a
+            // new check budget unless it really starts a server and later ends.
+            postStreamSuccessorStarting = true
+            pollVersion.incrementAndGet()
+        } else if (foregroundStarted && fgId == NOTIF_ID) renderCurrent()
+    }
+
+    @Synchronized private fun onStreamReady() {
+        postStreamSuccessorStarting = false
+        if (destroyed || !foregroundStarted || fgId != MediaControlsStream.notificationId) return
+        if (postStreamCheckUntil != 0L) {
+            if (!endExpiredPostStreamCheck()) clearPostStreamCheck()
+            pollVersion.incrementAndGet()
+        }
+        if (needsFreshFallbackObservation && !(BuildConfig.DEBUG && disablePeriodicPoll)) refreshNow()
     }
 
     @Synchronized private fun clearTaskRemovalRetention() {
         if (!destroyed) keptForStreamAfterTaskRemoval = false
     }
 
-    @Synchronized private fun onStreamStopped() {
-        if (destroyed) return
+    private fun showPostStreamCheck(): Boolean {
+        val store = Store(this)
+        val nm = getSystemService(NotificationManager::class.java)
+        if (!store.lockScreenControls || !MediaControls.allowed(this) || !MediaControlsPlayback.configured(store) ||
+            (nm.getNotificationChannel(CHANNEL_ID)?.importance ?: NotificationManager.IMPORTANCE_NONE) == NotificationManager.IMPORTANCE_NONE) {
+            withdrawCard()
+            return false
+        }
+        val check = Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_bingemote)
+            .setContentTitle(getString(R.string.pc_playback_check_title))
+            .setContentText(getString(R.string.pc_playback_check_text))
+            .setContentIntent(openAppIntent())
+            .setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE)
+            .setOnlyAlertOnce(true)
+            .build()
+        // Update the existing foreground ID, not a second notification.
+        // The pending check is neither a media render nor a shared lease.
+        return submit(nm, check, fgId, fromFreshPoll = false, ongoing = false, forceForegroundUpdate = true)
+    }
+
+    @Synchronized private fun onStreamStopped(wasServing: Boolean) {
+        if (destroyed || MediaControlsStream.active) return
+        postStreamSuccessorStarting = false
         if (keptForStreamAfterTaskRemoval) { stopSelf(); return }
+        if (!wasServing) {
+            // A refused or pre-server start may have temporarily posted on 4101.
+            // At most restore the old check for its original remaining window.
+            if (postStreamCheckUntil != 0L) {
+                pollVersion.incrementAndGet()
+                if (!endExpiredPostStreamCheck() && showPostStreamCheck() && !(BuildConfig.DEBUG && disablePeriodicPoll)) refreshNow()
+            } else if (foregroundStarted && fgId == MediaControlsStream.notificationId) withdrawCard()
+            return
+        }
         if (fgId == MediaControlsStream.notificationId || stopFirstRecovery) {
-            // Never migrate cached pre-clear Playing evidence onto a solo row.
+            // Never migrate cached pre-stop Playing or retain a dead Stop action.
             stopFirstRecovery = false
             needsFreshFallbackObservation = true
             lastRender = null
             pollVersion.incrementAndGet()
+            commandEpoch.incrementAndGet()
+            clearCardActions()
+            sharedControlsLease = null
+            renderedSerial = 0L
+            attemptedPlayingSerial = 0L
+            lastConnectedAt = 0L
+            observedAt = 0L
+            lastStatus = null
+            lastPlaying = false
+            mainHandler.removeCallbacks(reevaluateFreshness)
+            if (foregroundStarted && fgId == MediaControlsStream.notificationId) {
+                postStreamCheckUntil = android.os.SystemClock.elapsedRealtime() + POST_STREAM_CHECK_MS
+                if (!showPostStreamCheck()) return
+                if (endExpiredPostStreamCheck()) return
+                val remaining = postStreamCheckUntil - android.os.SystemClock.elapsedRealtime()
+                mainHandler.postDelayed(expirePostStreamCheck, remaining.coerceAtLeast(1L))
+            }
             if (!(BuildConfig.DEBUG && disablePeriodicPoll)) refreshNow()
         }
     }
@@ -1244,6 +1393,7 @@ class MediaControlsService : Service() {
             heldStreamGeneration?.let(MediaControlsStream::ownerRelinquished)
         } else stopForeground(STOP_FOREGROUND_REMOVE)
         mainHandler.removeCallbacks(reevaluateFreshness)
+        clearPostStreamCheck()
         scope.cancel()
         super.onDestroy()
         if (BuildConfig.DEBUG) { testServiceAlive = false; requestTestPoll = null; requestObservedPoll = null; observeHeldPoll = null; serviceDestroyed?.invoke() }
