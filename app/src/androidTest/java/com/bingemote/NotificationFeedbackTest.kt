@@ -176,10 +176,11 @@ class HapticTickTest {
          *  real. Only the red suites use this; the 34 green seedPrefs callers are
          *  untouched on purpose - a pairing record changes rendered paired/unpaired
          *  UI state. */
-        internal fun seedPrefsPaired(ctx: Context, haptics: Boolean, port: Int) {
+        internal fun seedPrefsPaired(ctx: Context, haptics: Boolean, port: Int,
+            helperPort: Int = sharedTlsHelper.port) {
             MediaControlsService.testVisibleDiscovery = true
             seedPrefs(ctx, haptics, port)
-            pairWithHelper(Store(ctx), sharedTlsHelper.port, "x")
+            pairWithHelper(Store(ctx), helperPort, "x")
         }
 
         /** Pairing residue is process- and disk-wide: a record left by one class

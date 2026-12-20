@@ -208,9 +208,9 @@ class NotificationTapMatrixTest {
             device.openNotification()
             stub.state = "playing"
             poll("restore-playing", stub)
-            // Custom cards don't render EXTRA_TITLE as selectable text. Locate
-            // the actual row from its Pause glyph, then tap its visible header
-            // text away from action buttons and the expand affordance.
+            // Tap actual custom body space beside the first action, below
+            // the platform header. Android 14 routes header hits to expand,
+            // not to the row's body click listener.
             val row = ShadeFixture.row(device, "Pause")
             val point = ShadeFixture.bodyPoint(row)
             assertFalse("notification tap, not a prior activity launch, must reopen", mainResumed())
@@ -239,6 +239,9 @@ class NotificationTapMatrixTest {
     private fun checkOptimisticHandoff(changeItem: Boolean, afterConfirmation: Boolean = false,
         expirePredecessor: Boolean = false, reconcilePausedFirst: Boolean = false, supersede: Boolean = false) {
         val stub = HapticTickTest.StatusStub().apply { state = "paused"; start() }
+        // Record the explicit intent where it is sent: the TLS helper's
+        // item-control handler. The plaintext VLC stub only sees a toggle.
+        val wire = HapticTickTest.StatusStub(AutoSetupCheckTest.HelperTls.context).apply { start() }
         val issued = java.util.concurrent.atomic.AtomicReference<android.app.PendingIntent>()
         val firstMutationReached = CountDownLatch(1)
         val releaseReply = CountDownLatch(1)
@@ -251,7 +254,7 @@ class NotificationTapMatrixTest {
         val releaseCarriedWire = CountDownLatch(1)
         try {
             device.executeShellCommand("wm dismiss-keyguard")
-            HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
+            HapticTickTest.seedPrefsPaired(ctx, false, stub.port, helperPort = wire.port)
             MediaControlsService.observeRenderedPlay = { if (it != null) issued.set(it) }
             ctx.startService(Intent(ctx, MediaControlsService::class.java))
             await("discovery ready before first toggle") { MediaControlsService.requestObservedPoll != null }
@@ -269,6 +272,7 @@ class NotificationTapMatrixTest {
             assertTrue("first toggle reached VLC before its reply", firstMutationReached.await(5, TimeUnit.SECONDS))
             assertEquals("first toggle changed VLC to Playing", "playing", stub.state)
             assertEquals(1, stub.commands.count { it.contains("pl_pause") })
+            assertEquals("the first real item-control request was a resume", listOf("resume"), wire.itemPauseIntents.toList())
             await("an optimistic action distinct from old Play was issued") { issued.get() != null && issued.get() != initial }
             val pauseVisible = device.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.desc("Pause")), 800)
             assertTrue("the earlier optimistic Pause reaches real SystemUI", pauseVisible)
@@ -289,6 +293,7 @@ class NotificationTapMatrixTest {
             MediaControlsService.pollCommitted = { verifiedAfterFirst.countDown() }
             fun replaceItem() {
                 stub.tapStamp = "f".repeat(64)
+                wire.tapStamp = stub.tapStamp
                 stub.filename = "successor.mkv"
             }
             if (changeItem && !afterConfirmation) replaceItem()
@@ -311,7 +316,7 @@ class NotificationTapMatrixTest {
                 clickRetainedPause()
                 assertTrue("old Pause reaches ordinary admission immediately after Paused", stalePauseResolved.await(4, TimeUnit.SECONDS))
                 assertEquals("the ordinary path also rejects the consumed Pause", false, acceptedWhilePaused.get())
-                assertEquals(listOf("resume"), stub.itemPauseIntents.toList())
+                assertEquals(listOf("resume"), wire.itemPauseIntents.toList())
                 assertEquals("independent resume stayed Playing", "playing", stub.state)
                 MediaControlsService.playbackResolutionForTest = null
                 val unrelatedPlayingCommitted = CountDownLatch(1)
@@ -365,10 +370,10 @@ class NotificationTapMatrixTest {
                     assertTrue("later Play admitted while carried Pause is held", newerAccepted.await(4, TimeUnit.SECONDS))
                     assertTrue("later Play worker came to the fence", newerWorker.await(4, TimeUnit.SECONDS))
                     assertEquals("no later wire command overtakes the carried Pause at the fence",
-                        listOf("resume"), stub.itemPauseIntents.toList())
+                        listOf("resume"), wire.itemPauseIntents.toList())
                     releaseCarriedWire.countDown()
-                    await("the newer resume reaches the wire, not the superseded pause") { stub.itemPauseIntents.size >= 2 }
-                    assertEquals(listOf("resume", "resume"), stub.itemPauseIntents.toList())
+                    await("the newer resume reaches the wire, not the superseded pause") { wire.itemPauseIntents.size >= 2 }
+                    assertEquals(listOf("resume", "resume"), wire.itemPauseIntents.toList())
                 } else {
                     await("exact second wire toggle") { stub.commands.count { it.contains("pl_pause") } == 2 }
                     assertEquals("paused", stub.state)
@@ -388,6 +393,7 @@ class NotificationTapMatrixTest {
             MediaControlsService.suppressPlayingSubmissionForTest = false
             device.pressHome()
             stop()
+            wire.stop()
             stub.stop()
         }
     }

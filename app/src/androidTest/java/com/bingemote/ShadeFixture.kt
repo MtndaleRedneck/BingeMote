@@ -19,7 +19,21 @@ internal object ShadeFixture {
     private fun header(row: UiObject2): UiObject2 = row.findObject(By.res("android", "app_name_text"))
         ?: error("Notification app-name header not found in the actual row")
 
-    fun bodyPoint(row: UiObject2): Point = header(row).visibleCenter
+    fun bodyPoint(row: UiObject2): Point {
+        val rowBounds = row.visibleBounds
+        val leftAction = checkNotNull(row.findObject(By.descStartsWith("Back "))) {
+            "The first visible action is required to locate actual body padding"
+        }.visibleBounds
+        val x = (rowBounds.left + leftAction.left) / 2
+        val y = leftAction.centerY()
+        // Same vertical band as the controls, but strictly outside their hit
+        // rectangles and below Android's header/expand touch area.
+        check(x > rowBounds.left + 2 && x < leftAction.left - 2 &&
+            y > header(row).visibleBounds.bottom && y < rowBounds.bottom) {
+            "No safe body padding: row=$rowBounds firstAction=$leftAction"
+        }
+        return Point(x, y)
+    }
 
     fun swipeLeft(device: UiDevice, glyph: String) {
         val row = row(device, glyph)
