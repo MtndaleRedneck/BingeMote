@@ -5,7 +5,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.pm.ServiceInfo
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.IntentFilter
 import android.content.Intent
 import android.os.IBinder
 import kotlinx.coroutines.CoroutineScope
@@ -85,6 +87,9 @@ object MediaControls {
  * notification permission on Android 13+. Samsung rendering remains unproven. */
 private const val NOTIF_ID = 101
 private const val CHANNEL_ID = "remote_controls_v1"
+private const val ACTION_CARD_DISMISSED = "com.bingemote.action.PLAYBACK_CARD_DISMISSED"
+internal const val SHADE_PREFS = "playback_shade"
+private const val DISMISSED_KEY = "dismissed_until_playing"
 
 private const val ACTION_MEDIA_REWIND = "com.bingemote.action.REWIND"
 private const val ACTION_MEDIA_FAST_FORWARD = "com.bingemote.action.FAST_FORWARD"
@@ -108,7 +113,25 @@ class MediaControlsService : Service() {
     // Main-thread lifecycle flag: a Recents-removed task has only borrowed these controls for its live stream.
     private var keptForStreamAfterTaskRemoval = false
     private var lastRender: List<Any?>? = null
-    private var dismissed = false
+    // A manual swipe outlives this service instance, including teardown after a
+    // failed/stopped poll. Store only one local bit; no PC, title, item or account data.
+    private val shadePrefs by lazy { getSharedPreferences(SHADE_PREFS, MODE_PRIVATE) }
+    private var dismissed: Boolean
+        get() = shadePrefs.getBoolean(DISMISSED_KEY, false)
+        set(value) {
+            if (dismissed != value) shadePrefs.edit().putBoolean(DISMISSED_KEY, value).apply()
+        }
+    private var dismissalUri: android.net.Uri? = null
+    private val dismissalReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            synchronized(this@MediaControlsService) {
+                if (destroyed || intent.action != ACTION_CARD_DISMISSED || dismissalUri == null || intent.data != dismissalUri) return
+                dismissed = true
+                clearCardActions()
+                restoreMissingStreamFallback()
+            }
+        }
+    }
     /** The notification id THIS instance currently holds foreground on: the solo id alone,
      *  the stream's shared id while a stream serves. Never changes without an immediate
      *  startForeground re-assert on the new id, so foreground state is never dropped. */
@@ -118,6 +141,9 @@ class MediaControlsService : Service() {
     override fun onCreate() {
         super.onCreate()
         activeCtl = this
+        androidx.core.content.ContextCompat.registerReceiver(this, dismissalReceiver,
+            IntentFilter(ACTION_CARD_DISMISSED).apply { addDataScheme("playback-dismiss") },
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         if (BuildConfig.DEBUG) { testServiceAlive = true; requestTestPoll = { refreshNow() }; requestObservedPoll = { observer -> scope.launch { pollOnce(observer) } }; observeHeldPoll = { observer -> activePollObserver = observer } }
         // A prior version's session is released when its process is replaced.
         // No new session is created here, so the row cannot supply a media token.
@@ -574,12 +600,12 @@ class MediaControlsService : Service() {
             it.id == fgId && it.notification.channelId == CHANNEL_ID
         }
         if (!demo && foregroundStarted && lastRender != null && !controlsPresent) dismissed = true
-        if (dismissed) {
+        if (dismissed && !demo) {
             // Even when a title, ID, glyph, or app-open sync changes the render key,
             // Android 14+ manual swipe only retries on a successful playing poll.
             if (!fromFreshPoll || !ongoing) {
-                renderedCard.commit(null, null)
-                mixerCard.commit(null, null)
+                clearCardActions()
+                restoreMissingStreamFallback()
                 return
             }
             dismissed = false
@@ -636,7 +662,13 @@ class MediaControlsService : Service() {
             val token = if (independentVolume && mixerToken != null) mixerToken else cardToken
             if (token != null) row.setOnClickPendingIntent(ids[i], serviceIntent(actions[i], token))
         }
+        val deleteUri = if (demo) null else android.net.Uri.fromParts("playback-dismiss", java.util.UUID.randomUUID().toString(), null)
+        val deleteIntent = deleteUri?.let { uri ->
+            android.app.PendingIntent.getBroadcast(this, 0,
+                Intent(ACTION_CARD_DISMISSED).setPackage(packageName).setData(uri), android.app.PendingIntent.FLAG_IMMUTABLE)
+        }
         val n = Notification.Builder(this, CHANNEL_ID)
+            .setDeleteIntent(deleteIntent)
             .setSmallIcon(R.drawable.ic_stat_bingemote)
             .setContentTitle(if (inactive) "Playback remote" else title?.ifBlank { null } ?: "Playing")
             .setContentText(if (mixerToken != null) "PC volume" else "Playback remote")
@@ -689,10 +721,25 @@ class MediaControlsService : Service() {
             // Pure observability on the stream side; the shared card is already posted above.
             MediaControlsStream.attached()
         }
+        dismissalUri = deleteUri
         renderedCard.commit(cardToken, card)
         mixerCard.commit(mixerToken, mixer)
         if (BuildConfig.DEBUG) observeRenderedPlay?.invoke(cardToken?.let { serviceIntent(ACTION_MEDIA_PLAY_PAUSE, it) })
         lastRender = key
+    }
+
+    private fun clearCardActions() {
+        dismissalUri = null
+        renderedCard.commit(null, null)
+        mixerCard.commit(null, null)
+    }
+
+    /** Missing shared controls must not leave a live stream without its own Stop card.
+     *  The stream can reassert only its own already-foreground notification. */
+    private fun restoreMissingStreamFallback() {
+        if (!MediaControlsStream.active || fgId != MediaControlsStream.notificationId) return
+        val nm = getSystemService(NotificationManager::class.java)
+        if (nm.activeNotifications.none { it.id == fgId }) MediaControlsStream.detached()
     }
 
     // Controls may temporarily disappear while a local transfer is live. Leave the
@@ -701,8 +748,7 @@ class MediaControlsService : Service() {
         if (lastRender != null && getSystemService(NotificationManager::class.java).activeNotifications.none {
                 it.id == fgId && it.notification.channelId == CHANNEL_ID
             }) dismissed = true
-        renderedCard.commit(null, null)
-        mixerCard.commit(null, null)
+        clearCardActions()
         mainHandler.removeCallbacks(reevaluateFreshness)
         val hadCard = lastRender != null
         lastRender = null
@@ -749,6 +795,7 @@ class MediaControlsService : Service() {
         }
         // Unregister FIRST: after this line no stream-side peer call can reach this instance.
         if (activeCtl === this) activeCtl = null
+        unregisterReceiver(dismissalReceiver)
         foregroundUp = false
         val keepStreamCard = fgId == MediaControlsStream.notificationId && MediaControlsStream.active
         // Do not cancel a different service's live foreground notification. The stream

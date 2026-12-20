@@ -75,15 +75,20 @@ class StreamServiceLifecycleTest {
         oldStop.send()
         assertTrue("service still running after Stop", waitUntil(10000) { !serviceRunning() })
         val replacement = runBlocking { StreamCoordinator.bind(context) }
-        try {
-            val replacementStop = currentStopAction()
-            assertNotEquals("replacement reused an old Stop action", oldStop, replacementStop)
-            oldStop.send()
-            Thread.sleep(600)
-            assertTrue("retired Stop ended a replacement stream", serviceRunning() && StreamService.serving)
-            replacementStop.send()
-        } finally { StreamCoordinator.release(context, replacement) }
+        val replacementStop = try { currentStopAction() } finally { StreamCoordinator.release(context, replacement) }
+        // A BIND_AUTO_CREATE client must not mask an erroneously delivered stopSelf.
+        assertTrue("replacement should continue without a binding", serviceRunning() && StreamService.serving)
+        assertNotEquals("replacement reused an old Stop action", oldStop, replacementStop)
+        oldStop.send()
+        Thread.sleep(600)
+        assertTrue("retired Stop ended an unbound replacement stream", serviceRunning() && StreamService.serving)
+        replacementStop.send()
         assertTrue("current Stop failed after replacement", waitUntil(10000) { !serviceRunning() })
+        val promotions = StreamService.testEvents.count { it == "card-asserted" }
+        oldStop.send()
+        Thread.sleep(600)
+        assertFalse("retired Stop started a service with no live instance", serviceRunning())
+        assertEquals("retired Stop promoted a transient instance", promotions, StreamService.testEvents.count { it == "card-asserted" })
     }
 }
 

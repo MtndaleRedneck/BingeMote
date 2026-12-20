@@ -83,6 +83,52 @@ class StreamControlsCardTest {
         return n.contentView != null || (n.actions?.size ?: 0) >= 5
     }
 
+    @Test fun aSwipedSharedCardRestoresOnlyTheStreamStopWhenPaused() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 34)
+        val stub = HapticTickTest.StatusStub().apply { state = "playing"; start() }
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val device = androidx.test.uiautomator.UiDevice.getInstance(inst)
+        val bar = Intent(ctx, MediaControlsService::class.java)
+        val stream = Intent(ctx, StreamService::class.java)
+        var bound: StreamCoordinator.Bound? = null
+        try {
+            device.executeShellCommand("wm dismiss-keyguard")
+            HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
+            MediaControlsService.disablePeriodicPoll = true
+            bound = runBlocking { StreamCoordinator.bind(ctx) }
+            ctx.startService(bar)
+            waitFor("controls ready", 5000, { barDiag() }) { MediaControlsService.requestObservedPoll != null }
+            fun poll() {
+                val done = java.util.concurrent.CountDownLatch(1)
+                MediaControlsService.requestObservedPoll!! { done.countDown() }
+                assertTrue("poll finishes", done.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            }
+            poll()
+            waitFor("playing controls on shared ID", 5000, { barDiag() }) { controlsCardOn(StreamService.NOTIF_ID) }
+            device.openNotification()
+            val pause = device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.desc("Pause")), 5000)
+                ?: error("Pause button was not on the shared card")
+            val y = pause.visibleCenter.y
+            assertTrue(device.swipe(device.displayWidth * 8 / 10, y, device.displayWidth / 20, y, 10))
+            stub.state = "paused"
+            poll()
+            poll()
+            waitFor("only the real Stop card after swipe", 8000, { barDiag() }) {
+                val n = card(StreamService.NOTIF_ID)
+                n != null && n.contentView == null && n.actions?.any { it.title.toString() == "Stop" } == true && !ids().contains(101)
+            }
+            assertTrue("paused polls cannot strand the stream", StreamService.serving && StreamService.testForegroundActive)
+        } finally {
+            device.pressHome()
+            MediaControlsService.disablePeriodicPoll = false
+            ctx.stopService(bar)
+            runCatching { bound?.let { StreamCoordinator.release(ctx, it) } }
+            ctx.stopService(stream)
+            HapticTickTest.clearPairingAndPrefs(ctx)
+            stub.stop()
+        }
+    }
+
     @Test fun oneCardNoForegroundGapAcrossTheWholeLifecycle() {
         // Post-pairing-rework the phone reaches VLC ONLY through the paired helper's /vlc/relay:
         // an unpaired seed makes every poll fail closed and the service stops itself after 5

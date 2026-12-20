@@ -14,6 +14,7 @@ object FixtureTeardown {
      *  pairing residue is process- and disk-wide, so forget through the production path too.) */
     fun cleanup(ctx: android.content.Context) {
         MediaControlsService.testVisibleDiscovery = false
+        ctx.getSharedPreferences(SHADE_PREFS, android.content.Context.MODE_PRIVATE).edit().clear().commit()
         SecurePairSave.forget(Store(ctx).securePairStore)
         ctx.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).edit().clear().commit()
         ctx.getSharedPreferences("secrets", android.content.Context.MODE_PRIVATE).edit().clear().commit()

@@ -160,6 +160,12 @@ class NotificationTapMatrixTest {
             stub.state = "paused"
             poll("paused-after-swiping-playing", stub)
             assertTrue("changed render key must not repost a dismissed card", notifications().isEmpty())
+            // Recreate the service; its first PAUSED poll must still honor the swipe.
+            stop()
+            ctx.startService(Intent(ctx, MediaControlsService::class.java))
+            await("replacement discovery service ready") { MediaControlsService.requestObservedPoll != null }
+            poll("paused-after-service-restart", stub)
+            assertTrue("a replacement service reposted paused controls", notifications().isEmpty())
             stub.state = "playing"
             poll("restore-playing", stub)
             awaitCard()
