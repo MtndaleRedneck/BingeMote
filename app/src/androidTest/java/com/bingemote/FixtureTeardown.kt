@@ -13,6 +13,7 @@ object FixtureTeardown {
      *  into the next. (The VLC fixtures pair through the real secure save path;
      *  pairing residue is process- and disk-wide, so forget through the production path too.) */
     fun cleanup(ctx: android.content.Context) {
+        MediaControlsService.testVisibleDiscovery = false
         SecurePairSave.forget(Store(ctx).securePairStore)
         ctx.getSharedPreferences("settings", android.content.Context.MODE_PRIVATE).edit().clear().commit()
         ctx.getSharedPreferences("secrets", android.content.Context.MODE_PRIVATE).edit().clear().commit()

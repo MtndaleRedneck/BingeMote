@@ -64,28 +64,38 @@ class HapticTickTest {
         clearPairingAndPrefs(ctx)
     }
 
-    @Test fun actionFiresTick() {
-        ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction(ACTION_VOL_UP))
+    private fun withVolumeAction(haptics: Boolean, block: () -> Unit) {
+        val stub = StatusStub(); stub.start()
+        try {
+            seedPrefsPaired(ctx, haptics, stub.port)
+            ctx.startService(Intent(ctx, MediaControlsService::class.java))
+            val nm = ctx.getSystemService(android.app.NotificationManager::class.java)
+            waitFor("rendered volume action", 8000) { nm.activeNotifications.any { it.id == 101 && it.notification.contentView != null } }
+            val row = nm.activeNotifications.first { it.id == 101 }.notification.contentView
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                val view = row.apply(ctx, android.widget.FrameLayout(ctx))
+                assertTrue(view.findViewById<android.view.View>(R.id.btn_vol_up).performClick())
+            }
+            block()
+        } finally { awaitServiceDestroyed(ctx); stub.stop() }
+    }
+
+    @Test fun actionFiresTick() = withVolumeAction(true) {
         waitFor("tick on action", 5000) { hits.get() >= 1 }
         Thread.sleep(500)
         assertEquals("exactly one tick per press", 1, hits.get())
     }
 
-    @Test fun appSettingOffSuppressesTick() {
-        seedPrefsPaired(ctx, haptics = false, port = deadPort())
-        ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction(ACTION_VOL_UP))
-        Thread.sleep(3000)
+    @Test fun appSettingOffSuppressesTick() = withVolumeAction(false) {
+        Thread.sleep(1000)
         assertEquals(0, hits.get())
     }
 
     @Test fun systemSwitchOffSuppressesTick() {
         device.executeShellCommand("settings put system haptic_feedback_enabled 0")
-        try {
-            ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction(ACTION_VOL_UP))
-            Thread.sleep(3000)
+        withVolumeAction(true) {
+            Thread.sleep(1000)
             assertEquals(0, hits.get())
-        } finally {
-            device.executeShellCommand("settings put system haptic_feedback_enabled 1")
         }
     }
 
@@ -167,6 +177,7 @@ class HapticTickTest {
          *  untouched on purpose - a pairing record changes rendered paired/unpaired
          *  UI state. */
         internal fun seedPrefsPaired(ctx: Context, haptics: Boolean, port: Int) {
+            MediaControlsService.testVisibleDiscovery = true
             seedPrefs(ctx, haptics, port)
             pairWithHelper(Store(ctx), sharedTlsHelper.port, "x")
         }

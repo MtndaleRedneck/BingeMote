@@ -201,12 +201,14 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         MediaControls.permissionRequest = { notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
         super.onStart()
+        MediaControls.activityStarted(this)
         if (::remote.isInitialized && store.setupDone) remote.start()
         MediaControlsService.activityTaskOpened()
         MediaControls.sync(this, store)
     }
 
     override fun onStop() {
+        MediaControls.activityStopped(this)
         if (::remote.isInitialized) remote.stop()
         if (::remote.isInitialized) remote.releaseOwnedMouseButtons()
         super.onStop()

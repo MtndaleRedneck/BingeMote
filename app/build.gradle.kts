@@ -13,8 +13,8 @@ android {
         applicationId = "com.bingemote"
         minSdk = 31
         targetSdk = 34
-        versionCode = 68
-        versionName = "1.28.1"
+        versionCode = 69
+        versionName = "1.28.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

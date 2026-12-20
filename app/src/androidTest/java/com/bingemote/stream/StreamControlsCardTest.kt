@@ -112,6 +112,20 @@ class StreamControlsCardTest {
             assertTrue("foreground held under the controls", StreamService.testForegroundActive)
             assertTrue("server still up under the controls", bound.server.baseUrl.startsWith("https://"))
 
+            // Losing remote playback is not losing the phone's live transfer.
+            stub.state = "stopped"
+            waitFor("only the real stream card after playback stops", 12_000, { barDiag() }) {
+                val n = card(StreamService.NOTIF_ID)
+                n != null && n.contentView == null && n.actions?.any { it.title.toString() == "Stop" } == true
+            }
+            assertTrue("stream is still foreground during the drop", StreamService.testForegroundActive)
+            assertTrue("stream server remains available", StreamService.serving)
+            stub.state = "playing"
+            waitFor("fresh playback reattaches the controls", 12_000, { barDiag() }) {
+                controlsCardOn(StreamService.NOTIF_ID)
+            }
+            StreamService.testEvents.removeAll { it == "card-reasserted" }
+
             // 3. Controls detach mid-stream: the stream card returns on the shared id.
             // Continuous watch covering the actual detach transition: started BEFORE the detach
             // request, sampling until the re-assert event lands (timeout 15s). Any miss of the
@@ -167,6 +181,24 @@ class StreamControlsCardTest {
             org.junit.Assert.assertEquals("stale callback after destroy is a no-op", before,
                 StreamService.testEvents.count { it == "card-reasserted" })
             assertFalse("no card after stale callback", ids().contains(StreamService.NOTIF_ID))
+            bound = runBlocking { StreamCoordinator.bind(ctx) }
+            waitFor("controls migrate onto a restarted stream", 15_000, { barDiag() }) {
+                controlsCardOn(StreamService.NOTIF_ID) && !ids().contains(101)
+            }
+            InstrumentationRegistry.getInstrumentation().runOnMainSync { MediaControlsService.testRemoveTask() }
+            waitFor("controls remain actionable after task removal", 10_000, { barDiag() }) {
+                controlsCardOn(StreamService.NOTIF_ID) && StreamService.testForegroundActive
+            }
+            assertTrue("phone is still serving", StreamService.serving)
+            stub.state = "stopped"
+            waitFor("real Stop action remains after task removal and loss of playback", 12_000, { barDiag() }) {
+                card(StreamService.NOTIF_ID)?.actions?.any { it.title.toString() == "Stop" } == true
+            }
+            card(StreamService.NOTIF_ID)!!.actions.first { it.title.toString() == "Stop" }.actionIntent.send()
+            waitFor("Stop ends the stream without restoring a solo card", 12_000, { barDiag() }) {
+                !StreamService.serving && !ids().contains(101) && !ids().contains(StreamService.NOTIF_ID)
+            }
+
         } finally {
             runCatching { bound?.let { StreamCoordinator.release(ctx, it) } }
             ctx.stopService(bar)
