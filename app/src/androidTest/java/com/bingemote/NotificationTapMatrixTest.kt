@@ -295,6 +295,40 @@ class NotificationTapMatrixTest {
             device.pressHome(); stop(); stub.stop()
         }
     }
+    @Test fun silentlyShedUpdateKeepsTheEarlierVisibleRowsActionsLive() {
+        val stub = HapticTickTest.StatusStub().apply { state = "playing"; start() }
+        val intent = Intent(ctx, MediaControlsService::class.java)
+        val posts = AtomicInteger()
+        try {
+            HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
+            Store(ctx).skipMainSec = 5
+            ctx.startService(intent)
+            await("service ready") { MediaControlsService.requestObservedPoll != null }
+            poll("original controls", stub)
+            awaitCard()
+            val oldDelete = activeNotification()!!.deleteIntent
+            MediaControlsService.postProbe = { posts.incrementAndGet() }
+            MediaControlsService.suppressPlayingSubmissionForTest = true
+            Store(ctx).skipMainSec = 10
+            poll("changed update shed", stub)
+            assertEquals("new desired render was submitted", 1, posts.get())
+            Thread.sleep(1600) // elapsed resend threshold, not a delivery or command proof
+            poll("healthy heartbeat with retained old row", stub)
+            assertEquals("retained old row must not dedupe the newer update", 2, posts.get())
+            assertEquals(oldDelete, activeNotification()!!.deleteIntent)
+            device.openNotification()
+            val oldButton = device.wait(androidx.test.uiautomator.Until.findObject(
+                androidx.test.uiautomator.By.desc("Forward 5 seconds")), 5000)
+                ?: error("the original button is not displayed in SystemUI")
+            val center = oldButton.visibleCenter
+            assertTrue(device.click(center.x, center.y))
+            await("visible original seek dispatched") { stub.commands.any { it.contains("command=seek") } }
+        } finally {
+            MediaControlsService.postProbe = null
+            MediaControlsService.suppressPlayingSubmissionForTest = false
+            device.pressHome(); stop(); stub.stop()
+        }
+    }
     @Test fun delayedOldDeleteWithdrawsAReplacementPausedCard() {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 34)
         val stub = HapticTickTest.StatusStub().apply { state = "playing"; start() }

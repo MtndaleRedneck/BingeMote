@@ -22,4 +22,17 @@ class RenderedCardActionsTest {
         deliver(current)
         assertEquals(2, sent.size)
     }
+
+    @Test fun submittedUpdateDoesNotReplaceEligiblePriorActions() {
+        val gate = RenderedCardActions<String>()
+        val first = gate.prepare("first")
+        val later = gate.prepare("later")
+        gate.retain(first, "first")
+        gate.retain(later, "later")
+        assertEquals("first", gate.resolve(first))
+        assertEquals("later", gate.resolve(later))
+        gate.commit(null, null)
+        assertNull(gate.resolve(first))
+        assertNull(gate.resolve(later))
+    }
 }

@@ -48,15 +48,15 @@ internal object PlaybackCardDismissal {
     }
 
     /** An explicit delete itself is posted evidence for that render, not evidence
-     *  about any other render. Ignore older/duplicate signals already superseded. */
+     *  about any other render. A newer interaction can resolve Paused suppression
+     *  without allowing a delayed older swipe to revive older in-flight actions. */
     @MainThread fun accept(context: Context, data: Uri?): Long? {
         if (data?.scheme != SCHEME) return null
         val parts = data.schemeSpecificPart?.split('/', limit = 2) ?: return null
         val state = prefs(context)
         if (parts.size != 2 || parts[0] != state.getString(INSTALL, null)) return null
         val serial = parts[1].toLongOrNull() ?: return null
-        if (serial <= state.getLong(SWIPED, 0L) || serial > state.getLong(SERIAL, 0L) ||
-            serial < state.getLong(INTERACTED, 0L)) return null
+        if (serial <= state.getLong(SWIPED, 0L) || serial > state.getLong(SERIAL, 0L)) return null
         state.edit().putLong(SWIPED, serial).apply()
         return serial
     }

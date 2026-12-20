@@ -1,12 +1,16 @@
 package com.bingemote
 
-/** The identifier is unique to one posted card (including across service restarts). It is
- * not a request id: repeated intentional taps of the same still-current seek button work. */
+/** An issued row may remain in SystemUI if Android silently sheds a newer update.
+ * All retained tokens still need the service's item/generation/freshness check. */
 internal class RenderedCardActions<T> {
-    private var active: Pair<String, T>? = null
+    private val active = LinkedHashMap<String, T>()
     fun prepare(value: T?): String? = if (value == null) null else java.util.UUID.randomUUID().toString()
     fun commit(token: String?, value: T?) {
-        active = if (token != null && value != null) token to value else null
+        active.clear()
+        retain(token, value)
     }
-    fun resolve(token: String?): T? = active?.takeIf { it.first == token }?.second
+    fun retain(token: String?, value: T?) {
+        if (token != null && value != null) active[token] = value
+    }
+    fun resolve(token: String?): T? = active[token]
 }

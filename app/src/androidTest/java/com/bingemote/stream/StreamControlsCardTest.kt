@@ -153,7 +153,18 @@ class StreamControlsCardTest {
             assertTrue("real action's follow-up poll completes", actionPoll.await(5, java.util.concurrent.TimeUnit.SECONDS))
             assertFalse("newer real action supersedes the older swipe", com.bingemote.PlaybackCardDismissal.isDismissed(ctx))
             MediaControlsService.pollCommitted = null
+            // Android can still display the current row when a changed renderer
+            // update is submitted but never posts. Swipe the real retained row.
+            val retainedDelete = card(StreamService.NOTIF_ID)!!.deleteIntent
+            MediaControlsService.suppressPlayingSubmissionForTest = true
+            Store(ctx).skipMainSec = 20
+            poll()
+            assertTrue("SystemUI still holds the earlier shared row", retainedDelete == card(StreamService.NOTIF_ID)!!.deleteIntent)
             swipe()
+            waitFor("active stream Stop is restored before any repair poll", 8000, { barDiag() }) {
+                card(StreamService.NOTIF_ID)?.actions?.any { it.title.toString() == "Stop" } == true && !controlsCardOn(StreamService.NOTIF_ID)
+            }
+            MediaControlsService.suppressPlayingSubmissionForTest = false
             waitFor("documented user-clear delivery", 5000, { barDiag() }) { com.bingemote.PlaybackCardDismissal.isDismissed(ctx) }
             stub.state = "paused"
             repeat(2) { i ->
@@ -167,6 +178,7 @@ class StreamControlsCardTest {
         } finally {
             device.pressHome()
             MediaControlsService.ignoreDeleteDeliveryForTest = false
+            MediaControlsService.suppressPlayingSubmissionForTest = false
             MediaControlsService.deleteDispositionForTest = null
             MediaControlsService.pollCommitted = null
             MediaControlsService.disablePeriodicPoll = false

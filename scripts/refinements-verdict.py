@@ -15,6 +15,7 @@ MATRIX_ALIASES = {
     "playingCardRestoresAfterRemovalButPausedDoesNot": "matrix_playing_restore",
     "delayedDeleteEvidenceSurvivesServiceTeardown": "matrix_swipe_teardown",
     "silentPlayingPostSuppressionDoesNotRetireTheOldDelete": "matrix_silent_suppression",
+    "silentlyShedUpdateKeepsTheEarlierVisibleRowsActionsLive": "matrix_retained_render",
     "delayedOldDeleteWithdrawsAReplacementPausedCard": "matrix_delayed_old_delete",
     "normalServiceShutdownDoesNotConcealPausedPlaybackAfterRestart": "matrix_normal_shutdown",
     "cardExpiresDuringAStalledPoll": "matrix_expiry",

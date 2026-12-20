@@ -59,6 +59,20 @@ class StreamService : Service() {
     @Volatile private var destroyed = false
     /** The MIN card, kept so it can be re-asserted when the controls card goes away mid-stream. */
     private var card: Notification? = null
+    private val fallbackHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var fallbackChecks = 0
+    private val fallbackRetry = object : Runnable {
+        override fun run() {
+            if (destroyed || fgRefused || !token.isCurrent(this@StreamService, stamp)) return
+            // App queries can see a queued row, so a matching snapshot is only a
+            // reason to skip this retry, not to cancel the later bounded check.
+            val nm = getSystemService(NotificationManager::class.java)
+            if (nm.activeNotifications.none { it.id == NOTIF_ID && it.notification.channelId == CHANNEL }) {
+                reassertStreamCard()
+            }
+            if (--fallbackChecks > 0) fallbackHandler.postDelayed(this, 2000)
+        }
+    }
     private var wifiLock: WifiManager.WifiLock? = null
     private var wakeLock: PowerManager.WakeLock? = null
     @Volatile private var watchdogStop = false
@@ -126,6 +140,8 @@ class StreamService : Service() {
      *  the visible content on the shared id while it runs; this service keeps holding foreground
      *  on that id untouched. */
     private fun onControlsAttached() {
+        fallbackHandler.removeCallbacks(fallbackRetry)
+        fallbackChecks = 0
         ev("controls-attached")
     }
 
@@ -135,8 +151,14 @@ class StreamService : Service() {
      *  cannot hit the background-start restriction. Guards: only the live generation, never a
      *  destroyed instance, never a refused one. */
     private fun onControlsDetached() {
-        if (destroyed || fgRefused) return
-        if (!token.isCurrent(this, stamp)) return
+        if (destroyed || fgRefused || !token.isCurrent(this, stamp)) return
+        reassertStreamCard()
+        fallbackHandler.removeCallbacks(fallbackRetry)
+        fallbackChecks = 2
+        fallbackHandler.postDelayed(fallbackRetry, 1000)
+    }
+
+    private fun reassertStreamCard() {
         val n = card ?: return
         try {
             startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -226,6 +248,7 @@ class StreamService : Service() {
         // Invalidate FIRST: after these two lines no peer callback can reach this instance,
         // and a queued stale runnable is provably a no-op (ServingTokenTest).
         destroyed = true
+        fallbackHandler.removeCallbacks(fallbackRetry)
         token.release(this, stamp)
         if (stopReceiverRegistered) unregisterReceiver(stopReceiver)
         if (com.bingemote.BuildConfig.DEBUG) testForegroundActive = false
