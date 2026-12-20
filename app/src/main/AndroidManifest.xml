@@ -44,6 +44,8 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <receiver android:name=".PlaybackCardDismissReceiver" android:exported="false" />
+
         <service
             android:name=".MediaControlsService"
             android:exported="false"

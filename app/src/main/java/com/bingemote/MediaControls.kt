@@ -5,9 +5,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
 import android.content.pm.ServiceInfo
-import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.IntentFilter
 import android.content.Intent
 import android.os.IBinder
 import kotlinx.coroutines.CoroutineScope
@@ -87,9 +85,6 @@ object MediaControls {
  * notification permission on Android 13+. Samsung rendering remains unproven. */
 private const val NOTIF_ID = 101
 private const val CHANNEL_ID = "remote_controls_v1"
-private const val ACTION_CARD_DISMISSED = "com.bingemote.action.PLAYBACK_CARD_DISMISSED"
-internal const val SHADE_PREFS = "playback_shade"
-private const val DISMISSED_KEY = "dismissed_until_playing"
 
 private const val ACTION_MEDIA_REWIND = "com.bingemote.action.REWIND"
 private const val ACTION_MEDIA_FAST_FORWARD = "com.bingemote.action.FAST_FORWARD"
@@ -113,24 +108,8 @@ class MediaControlsService : Service() {
     // Main-thread lifecycle flag: a Recents-removed task has only borrowed these controls for its live stream.
     private var keptForStreamAfterTaskRemoval = false
     private var lastRender: List<Any?>? = null
-    // A manual swipe outlives this service instance, including teardown after a
-    // failed/stopped poll. Store only one local bit; no PC, title, item or account data.
-    private val shadePrefs by lazy { getSharedPreferences(SHADE_PREFS, MODE_PRIVATE) }
-    private var dismissed: Boolean
-        get() = shadePrefs.getBoolean(DISMISSED_KEY, false)
-        set(value) {
-            if (dismissed != value) shadePrefs.edit().putBoolean(DISMISSED_KEY, value).apply()
-        }
-    private var dismissalUri: android.net.Uri? = null
-    private val dismissalReceiver = object : BroadcastReceiver() {
-        override fun onReceive(context: Context, intent: Intent) {
-            synchronized(this@MediaControlsService) {
-                if (destroyed || intent.action != ACTION_CARD_DISMISSED || dismissalUri == null || intent.data != dismissalUri) return
-                if (BuildConfig.DEBUG && ignoreDeleteDeliveryForTest) return
-                recordDismissal()
-            }
-        }
-    }
+    private var possibleDismissal = false
+    private var actionLifetime = 0L
     /** The notification id THIS instance currently holds foreground on: the solo id alone,
      *  the stream's shared id while a stream serves. Never changes without an immediate
      *  startForeground re-assert on the new id, so foreground state is never dropped. */
@@ -140,9 +119,6 @@ class MediaControlsService : Service() {
     override fun onCreate() {
         super.onCreate()
         activeCtl = this
-        androidx.core.content.ContextCompat.registerReceiver(this, dismissalReceiver,
-            IntentFilter(ACTION_CARD_DISMISSED).apply { addDataScheme("playback-dismiss") },
-            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
         if (BuildConfig.DEBUG) { testServiceAlive = true; requestTestPoll = { refreshNow() }; requestObservedPoll = { observer -> scope.launch { pollOnce(observer) } }; observeHeldPoll = { observer -> activePollObserver = observer } }
         // A prior version's session is released when its process is replaced.
         // No new session is created here, so the row cannot supply a media token.
@@ -153,11 +129,15 @@ class MediaControlsService : Service() {
      * unmute only if it was muted); otherwise drive VLC volume, capped at 100%. */
     @Volatile private var lastStatus: VlcStatus? = null
     private fun volumeBy(card: RenderedCard, delta: Int) {
+        val acceptedLifetime = actionLifetime
+        fun stillCurrent(): Boolean = synchronized(this) {
+            acceptedLifetime == actionLifetime && isCurrentCard(card)
+        }
         val job = scope.launch {
             try {
-                if (!isCurrentCard(card)) return@launch
+                if (!stillCurrent()) return@launch
                 val record = card.record ?: return@launch
-                if (MediaControlsPlayback.volumeBy(record, delta) { isCurrentCard(card) }) refreshNow()
+                if (MediaControlsPlayback.volumeBy(record, delta, ::stillCurrent)) refreshNow()
             } catch (e: Exception) { if (e is CancellationException) throw e }
         }
         if (BuildConfig.DEBUG) job.invokeOnCompletion { volumeCompleted?.invoke() }
@@ -185,21 +165,25 @@ class MediaControlsService : Service() {
 
     private fun mixerStillCurrent(entry: Pair<PairedCredential, Long>): Boolean = synchronized(this) {
         val store = Store(this)
-        !destroyed && !haltRequested && !dismissed && store.lockScreenControls && MediaControls.allowed(this) &&
+        !destroyed && !haltRequested && !shadeDismissed() && store.lockScreenControls && MediaControls.allowed(this) &&
             store.pairingGeneration == entry.second &&
             android.os.SystemClock.elapsedRealtime() - observedAt <= 5000 &&
             lastStatus?.let { it.foreignRelay && cardPlaybackState(it) } == true
     }
 
     private fun mixerStep(entry: Pair<PairedCredential, Long>, delta: Int) {
+        val acceptedLifetime = actionLifetime
+        fun stillCurrent(): Boolean = synchronized(this) {
+            acceptedLifetime == actionLifetime && mixerStillCurrent(entry)
+        }
         scope.launch {
             try {
-                if (!mixerStillCurrent(entry)) return@launch
+                if (!stillCurrent()) return@launch
                 val pairing = entry.first
                 val volume = HelperClient.volumeGet(pairing.host, pairing.port, pairing.token, pairing)
-                if (!mixerStillCurrent(entry)) return@launch
+                if (!stillCurrent()) return@launch
                 HelperClient.volumeSet(pairing.host, pairing.port, pairing.token, (volume.volume + delta).coerceIn(0, 100), pairing)
-                if (volume.mute && mixerStillCurrent(entry))
+                if (volume.mute && stillCurrent())
                     HelperClient.volumeMute(pairing.host, pairing.port, pairing.token, false, pairing)
             } catch (e: Exception) { if (e is CancellationException) throw e }
         }
@@ -208,7 +192,7 @@ class MediaControlsService : Service() {
 
     private fun isCurrentCard(card: RenderedCard): Boolean = synchronized(this) {
         val store = Store(this)
-        if (destroyed || haltRequested || dismissed || !foregroundStarted || !playbackConnected() || !store.lockScreenControls ||
+        if (destroyed || haltRequested || shadeDismissed() || !foregroundStarted || !playbackConnected() || !store.lockScreenControls ||
             !MediaControls.allowed(this) || store.pairingGeneration != card.generation) return false
         card.status.tapStamp != null && lastStatus?.tapStamp == card.status.tapStamp
     }
@@ -424,6 +408,7 @@ class MediaControlsService : Service() {
         }
         @Volatile internal var testVisibleDiscovery = false
         @Volatile internal var ignoreDeleteDeliveryForTest = false
+        internal fun confirmedCardDismissal() { activeCtl?.onConfirmedCardDismissal() }
 
         /** The stream just started serving: if this card runs on its solo id, it migrates onto
          *  the stream's shared id so exactly one card shows. No-op when no controls run. */
@@ -601,21 +586,22 @@ class MediaControlsService : Service() {
         val controlsPresent = lastRender != null && nm.activeNotifications.any {
             it.id == fgId && it.notification.channelId == CHANNEL_ID
         }
-        if (!demo && !dismissed && foregroundStarted && lastRender != null && !controlsPresent) {
-            // This same render may contain a Playing response sampled BEFORE the swipe.
-            // Treat it as the first observation of dismissal, never as permission to restore.
-            recordDismissal()
+        if (!demo && !shadeDismissed() && foregroundStarted && lastRender != null && !controlsPresent) {
+            // Absence can be noticed before delete delivery. Discard this potentially
+            // pre-swipe observation without recording durable evidence of a user swipe.
+            possibleDismissal = true
+            invalidateDismissedActions()
             return
         }
-        if (dismissed && !demo) {
-            // Even when a title, ID, glyph, or app-open sync changes the render key,
-            // Android 14+ manual swipe only retries on a successful playing poll.
+        if (!demo && shadeDismissed()) {
             if (!fromFreshPoll || !ongoing) {
                 clearCardActions()
                 restoreMissingStreamFallback()
                 return
             }
-            dismissed = false
+            possibleDismissal = false
+            PlaybackCardDismissal.rearm(this)
+            lastRender = null // replace invalidated action tokens even if the visual key is unchanged
         }
         if (controlsPresent && foregroundStarted && fgId == fgTarget && key == lastRender) return
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
@@ -669,13 +655,8 @@ class MediaControlsService : Service() {
             val token = if (independentVolume && mixerToken != null) mixerToken else cardToken
             if (token != null) row.setOnClickPendingIntent(ids[i], serviceIntent(actions[i], token))
         }
-        val deleteUri = if (demo) null else android.net.Uri.fromParts("playback-dismiss", java.util.UUID.randomUUID().toString(), null)
-        val deleteIntent = deleteUri?.let { uri ->
-            android.app.PendingIntent.getBroadcast(this, 0,
-                Intent(ACTION_CARD_DISMISSED).setPackage(packageName).setData(uri), android.app.PendingIntent.FLAG_IMMUTABLE)
-        }
         val n = Notification.Builder(this, CHANNEL_ID)
-            .setDeleteIntent(deleteIntent)
+            .setDeleteIntent(if (demo) null else PlaybackCardDismissal.pendingIntent(this))
             .setSmallIcon(R.drawable.ic_stat_bingemote)
             .setContentTitle(if (inactive) "Playback remote" else title?.ifBlank { null } ?: "Playing")
             .setContentText(if (mixerToken != null) "PC volume" else "Playback remote")
@@ -728,34 +709,35 @@ class MediaControlsService : Service() {
             // Pure observability on the stream side; the shared card is already posted above.
             MediaControlsStream.attached()
         }
-        dismissalUri = deleteUri
         renderedCard.commit(cardToken, card)
         mixerCard.commit(mixerToken, mixer)
         if (BuildConfig.DEBUG) observeRenderedPlay?.invoke(cardToken?.let { serviceIntent(ACTION_MEDIA_PLAY_PAUSE, it) })
         lastRender = key
     }
 
-    private fun recordDismissal() {
-        if (!dismissed) {
-            dismissed = true
-            // A poll or command already in flight must not clear the user's swipe.
-            pollVersion.incrementAndGet()
-            commandEpoch.incrementAndGet()
-        }
+    private fun shadeDismissed(): Boolean = possibleDismissal || PlaybackCardDismissal.isDismissed(this)
+
+    @Synchronized private fun onConfirmedCardDismissal() {
+        if (destroyed) return
+        possibleDismissal = true
+        invalidateDismissedActions()
+        // A replacement service may have already posted a paused card while the
+        // explicit delete signal was queued. Remove it without inventing a swipe.
+        val nm = getSystemService(NotificationManager::class.java)
+        if (lastStatus?.playing != true && nm.activeNotifications.any {
+                it.id == fgId && it.notification.channelId == CHANNEL_ID
+            }) withdrawCard()
+    }
+
+    private fun invalidateDismissedActions() {
+        pollVersion.incrementAndGet()
+        commandEpoch.incrementAndGet()
         clearCardActions()
         restoreMissingStreamFallback()
     }
 
-    /** Capture a swipe even when Android tears down the instance before delivery
-     *  of its delete PendingIntent. Never persist the debug screenshot card. */
-    private fun rememberMissingCardAtTeardown() {
-        if (dismissed || dismissalUri == null || lastRender == null || !foregroundStarted) return
-        val nm = getSystemService(NotificationManager::class.java)
-        if (nm.activeNotifications.none { it.id == fgId && it.notification.channelId == CHANNEL_ID }) recordDismissal()
-    }
-
     private fun clearCardActions() {
-        dismissalUri = null
+        actionLifetime++
         renderedCard.commit(null, null)
         mixerCard.commit(null, null)
     }
@@ -771,7 +753,6 @@ class MediaControlsService : Service() {
     // Controls may temporarily disappear while a local transfer is live. Leave the
     // shared foreground ID with the stream's own Stop notification, not a placeholder.
     private fun withdrawCard() {
-        rememberMissingCardAtTeardown()
         clearCardActions()
         mainHandler.removeCallbacks(reevaluateFreshness)
         val hadCard = lastRender != null
@@ -801,7 +782,6 @@ class MediaControlsService : Service() {
     }
 
     @Synchronized override fun onTaskRemoved(rootIntent: Intent?) {
-        rememberMissingCardAtTeardown()
         val store = Store(this)
         keptForStreamAfterTaskRemoval = MediaControlsStream.active && foregroundStarted &&
             fgId == MediaControlsStream.notificationId && store.lockScreenControls &&
@@ -814,14 +794,12 @@ class MediaControlsService : Service() {
 
     override fun onDestroy() {
         synchronized(this) {
-            rememberMissingCardAtTeardown()
             destroyed = true
             pollVersion.incrementAndGet()
             commandEpoch.incrementAndGet()
         }
         // Unregister FIRST: after this line no stream-side peer call can reach this instance.
         if (activeCtl === this) activeCtl = null
-        unregisterReceiver(dismissalReceiver)
         foregroundUp = false
         val keepStreamCard = fgId == MediaControlsStream.notificationId && MediaControlsStream.active
         // Do not cancel a different service's live foreground notification. The stream

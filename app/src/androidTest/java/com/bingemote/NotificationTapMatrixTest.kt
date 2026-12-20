@@ -154,6 +154,8 @@ class NotificationTapMatrixTest {
             assertTrue(activeNotification()!!.flags and android.app.Notification.FLAG_ONGOING_EVENT != 0)
             assertEquals(ctx.packageName, activeNotification()!!.contentIntent.creatorPackage)
             assertTrue(activeNotification()!!.contentIntent.isActivity)
+            MediaControlsService.ignoreDeleteDeliveryForTest = true
+            val deleteIntent = activeNotification()!!.deleteIntent
             MediaControlsService.beforePollCommit = { sampled.countDown(); releaseSample.await(10, TimeUnit.SECONDS) }
             MediaControlsService.requestObservedPoll!! { sampleComplete.countDown() }
             assertTrue("old Playing was sampled before the swipe", sampled.await(5, TimeUnit.SECONDS))
@@ -162,7 +164,10 @@ class NotificationTapMatrixTest {
             MediaControlsService.beforePollCommit = null
             releaseSample.countDown()
             assertTrue("held poll completed", sampleComplete.await(5, TimeUnit.SECONDS))
-            assertTrue("the sample taken before the swipe cannot restore", notifications().isEmpty())
+            assertTrue("render-first detection cannot use a pre-swipe Playing sample", notifications().isEmpty())
+            MediaControlsService.ignoreDeleteDeliveryForTest = false
+            deleteIntent.send()
+            await("confirmed delete persisted") { PlaybackCardDismissal.isDismissed(ctx) }
             // An external app open invokes MainActivity.onStart and its actionless sync.
             ctx.startActivity(Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             await("app opened to exercise sync") { device.currentPackageName == ctx.packageName }
@@ -186,12 +191,13 @@ class NotificationTapMatrixTest {
             body.click()
             await("rendered notification opens this app") { device.currentPackageName == ctx.packageName }
         } finally {
+            MediaControlsService.ignoreDeleteDeliveryForTest = false
             MediaControlsService.beforePollCommit = null
             releaseSample.countDown()
             device.pressHome(); stop(); stub.stop()
         }
     }
-    @Test fun serviceTeardownRecordsSwipedCardEvenWithoutDeleteDelivery() {
+    @Test fun delayedDeleteEvidenceSurvivesServiceTeardown() {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 34)
         val stub = HapticTickTest.StatusStub().apply { state = "playing"; start() }
         val intent = Intent(ctx, MediaControlsService::class.java)
@@ -203,11 +209,16 @@ class NotificationTapMatrixTest {
             poll("playing", stub)
             awaitCard()
             MediaControlsService.ignoreDeleteDeliveryForTest = true
+            val deleteIntent = activeNotification()!!.deleteIntent
             swipeCard("Pause")
             awaitNoCard()
-            // No app sync or poll intervenes; only the teardown can persist the swipe.
+            // No old-instance callback, sync or poll may persist this swipe.
             stop()
+            assertFalse("absence alone must not persist a dismissal", PlaybackCardDismissal.isDismissed(ctx))
             MediaControlsService.ignoreDeleteDeliveryForTest = false
+            deleteIntent.send()
+            await("delete delivered with no service alive") { PlaybackCardDismissal.isDismissed(ctx) }
+            assertFalse("delete must not start controls service", MediaControlsService.testServiceAlive)
             stub.state = "paused"
             ctx.startService(intent)
             await("replacement discovery service ready") { MediaControlsService.requestObservedPoll != null }
@@ -220,6 +231,28 @@ class NotificationTapMatrixTest {
             MediaControlsService.ignoreDeleteDeliveryForTest = false
             device.pressHome(); stop(); stub.stop()
         }
+    }
+    @Test fun normalServiceShutdownDoesNotConcealPausedPlaybackAfterRestart() {
+        val stub = HapticTickTest.StatusStub().apply { state = "paused"; start() }
+        val store = Store(ctx)
+        val intent = Intent(ctx, MediaControlsService::class.java)
+        try {
+            HapticTickTest.seedPrefsPaired(ctx, true, stub.port)
+            ctx.startService(intent)
+            await("service ready") { MediaControlsService.requestObservedPoll != null }
+            poll("initial-paused", stub)
+            awaitCard()
+            store.lockScreenControls = false
+            MediaControls.sync(ctx, store)
+            await("normal shutdown") { !MediaControlsService.testServiceAlive }
+            awaitNoCard()
+            assertFalse(PlaybackCardDismissal.isDismissed(ctx))
+            store.lockScreenControls = true
+            MediaControls.sync(ctx, store)
+            await("replacement service ready") { MediaControlsService.requestObservedPoll != null }
+            poll("first-paused-after-normal-shutdown", stub)
+            awaitCard()
+        } finally { stop(); stub.stop() }
     }
     @Test fun connectedAllFiveAcknowledgeOnce() = matrix()
     // Even a held action from a previously visible card must not work after loss.
@@ -265,9 +298,9 @@ class NotificationTapMatrixTest {
         }
     }
 
-    @Test fun volumeDoesNotWriteAfterPlaybackEvidenceIsLostDuringItsRead() {
+    @Test fun oldVolumeReadCannotWriteAfterDismissalAndPlayingRepost() {
         val helper = HapticTickTest.StatusStub(AutoSetupCheckTest.HelperTls.context).apply { start() }
-        val stub = HapticTickTest.StatusStub().apply { start() }
+        val stub = HapticTickTest.StatusStub().apply { state = "playing"; start() }
         val held = CountDownLatch(1)
         val release = CountDownLatch(1)
         val completed = CountDownLatch(1)
@@ -279,15 +312,21 @@ class NotificationTapMatrixTest {
             await("service ready") { MediaControlsService.requestObservedPoll != null }
             poll("connected", stub)
             val row = currentRow()
+            val deleteIntent = activeNotification()!!.deleteIntent
             MediaControlsService.volumeCompleted = { completed.countDown() }
             inst.runOnMainSync { assertTrue(row.findViewById<View>(R.id.btn_vol_up).performClick()) }
             assertTrue("volume read did not reach the paired PC", held.await(5, TimeUnit.SECONDS))
-            stub.state = "stopped"
-            poll("stopped during volume read", stub)
-            awaitNoCard()
+            // Dispatch the actual posted delete intent without a slow UI gesture,
+            // so the held HTTP read is still live when the next real poll commits.
+            deleteIntent.send()
+            await("delete accepted") { PlaybackCardDismissal.isDismissed(ctx) }
+            poll("confirmed-playing restores during volume read", stub)
+            awaitCard()
+            assertFalse("fresh Playing must clear the swipe latch", PlaybackCardDismissal.isDismissed(ctx))
+            assertEquals("old action is still blocked in its read", 1L, completed.count)
             release.countDown()
             assertTrue("the deferred volume action finished", completed.await(5, TimeUnit.SECONDS))
-            assertEquals("no volume mutation after card withdrawal", 0, helper.volumeWrites.get())
+            assertEquals("no volume mutation from the retired card after repost", 0, helper.volumeWrites.get())
         } finally {
             MediaControlsService.volumeCompleted = null
             release.countDown(); stop(); helper.stop(); stub.stop()

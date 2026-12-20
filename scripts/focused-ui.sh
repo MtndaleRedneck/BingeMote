@@ -139,7 +139,7 @@ echo "FOCUSED-UI GATE PASS: OK ($EXPECTED_TESTS tests)$([ "$FLAKE_RETRIED" -eq 1
 
 # Release regression coverage for the actual shade, owned/mixer actions, stream
 # fallback and retired Stop. Run separately: these have no flake allowance.
-for entry in com.bingemote.NotificationTapMatrixTest:11 com.bingemote.OwnershipNotificationTest:2 com.bingemote.stream.StreamControlsCardTest:2 com.bingemote.stream.StreamServiceLifecycleTest:1; do
+for entry in com.bingemote.NotificationTapMatrixTest:12 com.bingemote.OwnershipNotificationTest:2 com.bingemote.stream.StreamControlsCardTest:2 com.bingemote.stream.StreamServiceLifecycleTest:1; do
   class=${entry%:*}
   want=${entry##*:}
   report="focused-ui/${class##*.}.txt"

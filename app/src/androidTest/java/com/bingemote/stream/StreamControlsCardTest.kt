@@ -100,8 +100,13 @@ class StreamControlsCardTest {
             waitFor("controls ready", 5000, { barDiag() }) { MediaControlsService.requestObservedPoll != null }
             fun poll() {
                 val done = java.util.concurrent.CountDownLatch(1)
-                MediaControlsService.requestObservedPoll!! { done.countDown() }
-                assertTrue("poll finishes", done.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                val committed = java.util.concurrent.CountDownLatch(1)
+                MediaControlsService.pollCommitted = { committed.countDown() }
+                try {
+                    MediaControlsService.requestObservedPoll!! { done.countDown() }
+                    assertTrue("poll finishes", done.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                    assertTrue("successful status reaches the renderer", committed.await(1, java.util.concurrent.TimeUnit.SECONDS))
+                } finally { MediaControlsService.pollCommitted = null }
             }
             poll()
             waitFor("playing controls on shared ID", 5000, { barDiag() }) { controlsCardOn(StreamService.NOTIF_ID) }
@@ -110,6 +115,7 @@ class StreamControlsCardTest {
                 ?: error("Pause button was not on the shared card")
             val y = pause.visibleCenter.y
             assertTrue(device.swipe(device.displayWidth * 8 / 10, y, device.displayWidth / 20, y, 10))
+            waitFor("documented user-clear delivery", 5000, { barDiag() }) { com.bingemote.PlaybackCardDismissal.isDismissed(ctx) }
             stub.state = "paused"
             repeat(2) { i ->
                 poll()
