@@ -81,7 +81,7 @@ jobs:
       # signed-binary uploads stay on the real public-release path (only == 'all')
       # only. Hidden builds stage to the private TestLab draft below instead.
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all'
+        if: github.ref_name != 'rc/android-notification-v30-verify' && (github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all')
         with:
           name: BingeMote-Android-apk
           path: BingeMote-Android-*.apk
@@ -90,7 +90,7 @@ jobs:
       # repo's draft release (collaborator-only visibility), never to a public
       # artifact. Prints the sha256 of the staged bytes for the review brief.
       - name: Stage the signed APK to the private TestLab draft
-        if: github.event_name == 'workflow_dispatch' && (inputs.only == 'stage' || (inputs.only == 'all' && inputs.publish == false && inputs.stage_tested_apk == true))
+        if: github.ref_name != 'rc/android-notification-v30-verify' && (github.event_name == 'workflow_dispatch' && (inputs.only == 'stage' || (inputs.only == 'all' && inputs.publish == false && inputs.stage_tested_apk == true)))
         env:
           TESTLAB_PAT: ${{ secrets.TESTLAB_PAT }}
         run: |
@@ -157,7 +157,7 @@ jobs:
         # publicly downloadable, and withheld builds must never publish (run
         # 45029656665's helper job exposed the installer until deleted).
         # only == 'all' too: hidden builds stage privately below, never here.
-        if: github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper'
+        if: github.ref_name != 'rc/android-notification-v30-verify' && (github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper')
         with:
           name: BingeMote-PC-raw
           path: helper/out/BingeMote.exe
@@ -172,7 +172,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         # Publish-path only (see BingeMote-PC-raw gate above).
-        if: github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper'
+        if: github.ref_name != 'rc/android-notification-v30-verify' && (github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper')
         with:
           name: BingeMote-PC
           path: BingeMote-PC-*.exe
@@ -285,14 +285,14 @@ jobs:
 
       # The real PC release path verifies the same installer the release job downloads.
       - name: Download this run's production PC installer
-        if: github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper'
+        if: github.ref_name != 'rc/android-notification-v30-verify' && (github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper')
         uses: actions/download-artifact@v4
         with:
           name: BingeMote-PC
           path: helper/Shipping
 
       - name: Download exact prior PC installer for the secure-pair upgrade leg
-        if: github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper'
+        if: github.ref_name != 'rc/android-notification-v30-verify' && (github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper')
         run: |
           New-Item -ItemType Directory -Force helper/Prior | Out-Null
           Invoke-WebRequest 'https://github.com/MtndaleRedneck/BingeMote/releases/download/pc-v1.20.1/BingeMote-PC-1.20.1.exe' -OutFile helper/Prior/BingeMote-PC-1.20.1.exe
@@ -500,7 +500,7 @@ jobs:
       - uses: actions/checkout@v4
         with: { path: bm, fetch-depth: 0 }
       - uses: actions/checkout@v4
-        with: { repository: '${{ github.repository_owner }}/Zephyr', path: zp, fetch-depth: 0 }
+        with: { repository: '${{ github.repository_owner }}/Zephyr', ref: '20beb37f2b8c5fa33bde7dc67efd8f5ea0c017c3', path: zp, fetch-depth: 0 }
       - name: Shared-code release check (fail closed)
         env:
           ZSYNC_TARGET: ${{ inputs.target == 'app' && 'app' || 'pc' }}
@@ -510,7 +510,7 @@ jobs:
     # Fail-closed: every required job must be exactly "success". failure, cancelled,
     # skipped, missing and unknown all block publication. if: always() so a failed or
     # skipped need still produces a logged table here instead of silently skipping.
-    if: always() && github.event_name == 'workflow_dispatch' && (inputs.publish == true || inputs.stage_tested_apk == true) && inputs.only == 'all'
+    if: github.ref_name != 'rc/android-notification-v30-verify' && (always() && github.event_name == 'workflow_dispatch' && (inputs.publish == true || inputs.stage_tested_apk == true) && inputs.only == 'all')
     needs: [android, helper, helper-e2e, scanner-test, focused-ui, screenshots]
     outputs:
       tested-installer-sha256: ${{ needs.helper-e2e.outputs.tested-installer-sha256 }}
@@ -550,7 +550,7 @@ jobs:
     # under limited modes, independent of needs/notes assumptions. Needs release-gate,
     # which passes only when every required job is success, and zsync-gate, which passes
     # only when the shared code is in step with Zephyr.
-    if: needs.release-gate.result == 'success' && needs.zsync-gate.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all'
+    if: github.ref_name != 'rc/android-notification-v30-verify' && (needs.release-gate.result == 'success' && needs.zsync-gate.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all')
     needs: [release-gate, zsync-gate]
     runs-on: ubuntu-latest
     permissions:
@@ -653,3 +653,60 @@ jobs:
           else
             gh release create "$TAG" "artifacts/BingeMote-PC-$V.exe" --target "$(git rev-parse HEAD)" --title "BingeMote PC v$V" --notes-file /tmp/notes.md --latest=false
           fi
+
+  signed-current-upgrade-verification:
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref_name == 'rc/android-notification-v30-verify' && github.actor == github.repository_owner && inputs.publish == false && inputs.stage_tested_apk == false && inputs.restage == false && inputs.target == 'app' && inputs.only == 'all' }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      APP_ID: 'com.bingemote'
+      OLD_CODE: '68'
+      NEW_CODE: '69'
+      NEW_NAME: '1.28.2'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Bind the exact app source and test overlay
+        run: test "$(git rev-parse HEAD^)" = bf9e43259a5842a501ca1f7621cf4eac0ec3164d
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@d9c87d481d55275bb5441eef3fe0e46805f9ef70
+      - name: Verify current production predecessor and build local signed candidate
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: 'bingemote'
+        run: |
+          set -euo pipefail
+          umask 077
+          export PROOF_DIR="$RUNNER_TEMP/upgrade-proof"
+          printf 'PROOF_DIR=%s\n' "$PROOF_DIR" >> "$GITHUB_ENV"
+          mkdir -p "$PROOF_DIR"
+          test -n "$KEYSTORE_B64" && test -n "$KEYSTORE_PASSWORD" && test -n "$KEY_ALIAS"
+          trap 'rm -f "$RUNNER_TEMP/proof.keystore"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/proof.keystore"
+          export KEYSTORE_FILE="$RUNNER_TEMP/proof.keystore"
+          ./gradlew --no-daemon assembleRelease
+          APKS=(app/build/outputs/apk/release/*.apk)
+          [ "${#APKS[@]}" = 1 ]
+          cp "${APKS[0]}" "$PROOF_DIR/candidate.apk"
+          curl --fail --silent --show-error --location --output "$PROOF_DIR/old.apk" 'https://github.com/MtndaleRedneck/BingeMote/releases/download/android-v1.28.1/BingeMote-Android-1.28.1.apk'
+          printf '%s  %s\n' '1aa3b7a649a8cc0ee500e8762ae2410a8403656a2631e9f594e060664181997c' "$PROOF_DIR/old.apk" | sha256sum -c
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: bash scripts/current-signed-upgrade-smoke.sh
