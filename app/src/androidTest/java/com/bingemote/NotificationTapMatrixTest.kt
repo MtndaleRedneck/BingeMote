@@ -164,6 +164,7 @@ class NotificationTapMatrixTest {
             // Let the old freshness timer withdraw first while both the delete
             // callback and pre-swipe Playing sample are still withheld.
             await("expired foreground controls", 8000) { !MediaControlsService.foregroundUp }
+            assertEquals("the pre-swipe response is still held at expiry", 1L, sampleComplete.count)
             MediaControlsService.beforePollCommit = null
             releaseSample.countDown()
             assertTrue("held poll completed", sampleComplete.await(5, TimeUnit.SECONDS))

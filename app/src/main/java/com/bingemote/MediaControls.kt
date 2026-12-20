@@ -408,6 +408,7 @@ class MediaControlsService : Service() {
         }
         @Volatile internal var testVisibleDiscovery = false
         @Volatile internal var ignoreDeleteDeliveryForTest = false
+        @Volatile internal var deleteDispositionForTest: ((Boolean) -> Unit)? = null
         internal fun confirmedCardDismissal() { activeCtl?.onConfirmedCardDismissal() }
 
         /** The stream just started serving: if this card runs on its solo id, it migrates onto
@@ -601,9 +602,8 @@ class MediaControlsService : Service() {
                 }
                 return
             }
-            possibleDismissal = false
-            PlaybackCardDismissal.rearm(this)
-            lastRender = null // replace invalidated action tokens even if the visual key is unchanged
+            // Replace invalidated action tokens even if the visual key is unchanged.
+            lastRender = null
         }
         if (controlsPresent && foregroundStarted && fgId == fgTarget && key == lastRender) return
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
@@ -657,8 +657,12 @@ class MediaControlsService : Service() {
             val token = if (independentVolume && mixerToken != null) mixerToken else cardToken
             if (token != null) row.setOnClickPendingIntent(ids[i], serviceIntent(actions[i], token))
         }
+        // A confirmed new Playing POST, including the first one on another service
+        // instance, must use new delete evidence. Unchanged poll heartbeats and
+        // ordinary Paused renders retain the existing cohort.
+        val playingCohort = if (!demo && fromFreshPoll && ongoing) PlaybackCardDismissal.newPlayingCohort() else null
         val n = Notification.Builder(this, CHANNEL_ID)
-            .setDeleteIntent(if (demo) null else PlaybackCardDismissal.pendingIntent(this))
+            .setDeleteIntent(if (demo) null else PlaybackCardDismissal.pendingIntent(this, playingCohort))
             .setSmallIcon(R.drawable.ic_stat_bingemote)
             .setContentTitle(if (inactive) "Playback remote" else title?.ifBlank { null } ?: "Playing")
             .setContentText(if (mixerToken != null) "PC volume" else "Playback remote")
@@ -704,6 +708,10 @@ class MediaControlsService : Service() {
             }
             fgId = fgTarget
             if (wasForeground) nm.cancel(oldId)
+        }
+        if (playingCohort != null) {
+            PlaybackCardDismissal.commitPlayingPost(this, playingCohort)
+            possibleDismissal = false
         }
         foregroundStarted = true
         foregroundUp = true

@@ -17,17 +17,21 @@ internal object PlaybackCardDismissal {
     private fun prefs(context: Context) = context.getSharedPreferences(SHADE_PREFS, Context.MODE_PRIVATE)
     fun isDismissed(context: Context): Boolean = prefs(context).getBoolean(KEY, false)
 
-    fun pendingIntent(context: Context): PendingIntent {
+    fun pendingIntent(context: Context, freshPlayingCohort: String?): PendingIntent {
         val state = prefs(context)
-        val cohort = state.getString(COHORT, null) ?: newCohort().also { state.edit().putString(COHORT, it).apply() }
+        val cohort = freshPlayingCohort ?: state.getString(COHORT, null)
+            ?: newPlayingCohort().also { state.edit().putString(COHORT, it).apply() }
         return PendingIntent.getBroadcast(context, 0,
             Intent(context, PlaybackCardDismissReceiver::class.java).setData(Uri.fromParts(SCHEME, cohort, null)),
             PendingIntent.FLAG_IMMUTABLE)
     }
 
-    /** Retire the accepted delete signal only on a new verified Playing render. */
-    fun rearm(context: Context) {
-        prefs(context).edit().putBoolean(KEY, false).putString(COHORT, newCohort()).apply()
+    fun newPlayingCohort() = java.util.UUID.randomUUID().toString()
+
+    /** Retire earlier delete signals after a new verified Playing post succeeds.
+     *  Also applies to the first Playing post on a replacement service. */
+    fun commitPlayingPost(context: Context, cohort: String) {
+        prefs(context).edit().putBoolean(KEY, false).putString(COHORT, cohort).apply()
     }
 
     fun accept(context: Context, data: Uri?): Boolean {
@@ -37,7 +41,6 @@ internal object PlaybackCardDismissal {
         return true
     }
 
-    private fun newCohort() = java.util.UUID.randomUUID().toString()
 }
 
 /** An explicit, non-exported notification callback may run after service teardown.
@@ -45,6 +48,8 @@ internal object PlaybackCardDismissal {
 class PlaybackCardDismissReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (BuildConfig.DEBUG && MediaControlsService.ignoreDeleteDeliveryForTest) return
-        if (PlaybackCardDismissal.accept(context, intent.data)) MediaControlsService.confirmedCardDismissal()
+        val accepted = PlaybackCardDismissal.accept(context, intent.data)
+        if (accepted) MediaControlsService.confirmedCardDismissal()
+        if (BuildConfig.DEBUG) MediaControlsService.deleteDispositionForTest?.invoke(accepted)
     }
 }

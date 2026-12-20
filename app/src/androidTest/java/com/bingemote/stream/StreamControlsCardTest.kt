@@ -121,14 +121,36 @@ class StreamControlsCardTest {
             }
             swipe()
             waitFor("original controls are absent", 5000, { barDiag() }) { !controlsCardOn(StreamService.NOTIF_ID) }
-            poll() // Detect disappearance, never use this sample for restore.
-            poll() // A subsequent confirmed Playing result restores with a new delete cohort.
+            // Recreate immediately, with no old-instance Playing repair poll and no
+            // delivered user delete yet. A new valid Playing post retires prior evidence.
+            ctx.stopService(bar)
+            waitFor("old controls ended", 5000, { barDiag() }) { !MediaControlsService.testServiceAlive }
+            assertFalse(com.bingemote.PlaybackCardDismissal.isDismissed(ctx))
+            ctx.startService(bar)
+            waitFor("replacement controls ready", 5000, { barDiag() }) { MediaControlsService.requestObservedPoll != null }
+            poll()
             waitFor("new shared controls on Playing", 5000, { barDiag() }) { controlsCardOn(StreamService.NOTIF_ID) }
             assertTrue("new card has a distinct delete intent", priorDelete != card(StreamService.NOTIF_ID)!!.deleteIntent)
             MediaControlsService.ignoreDeleteDeliveryForTest = false
+            val disposition = java.util.concurrent.atomic.AtomicReference<Boolean>()
+            val received = java.util.concurrent.CountDownLatch(1)
+            MediaControlsService.deleteDispositionForTest = { disposition.set(it); received.countDown() }
             priorDelete.send()
-            poll()
-            assertTrue("prior delete did not retire the replacement", controlsCardOn(StreamService.NOTIF_ID))
+            assertTrue("old delete was delivered to the receiver", received.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            org.junit.Assert.assertEquals("old delete must be rejected", false, disposition.get())
+            MediaControlsService.deleteDispositionForTest = null
+            val cardView = card(StreamService.NOTIF_ID)!!.contentView
+            val actionPoll = java.util.concurrent.CountDownLatch(1)
+            MediaControlsService.pollCommitted = { actionPoll.countDown() }
+            inst.runOnMainSync {
+                val row = cardView.apply(ctx, android.widget.FrameLayout(ctx))
+                assertTrue(row.findViewById<android.view.View>(com.bingemote.R.id.btn_forward).performClick())
+            }
+            waitFor("new button works before a repair poll", 5000, { barDiag() }) {
+                stub.commands.any { it.contains("command=seek") }
+            }
+            assertTrue("real action's follow-up poll completes", actionPoll.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            MediaControlsService.pollCommitted = null
             swipe()
             waitFor("documented user-clear delivery", 5000, { barDiag() }) { com.bingemote.PlaybackCardDismissal.isDismissed(ctx) }
             stub.state = "paused"
@@ -143,6 +165,8 @@ class StreamControlsCardTest {
         } finally {
             device.pressHome()
             MediaControlsService.ignoreDeleteDeliveryForTest = false
+            MediaControlsService.deleteDispositionForTest = null
+            MediaControlsService.pollCommitted = null
             MediaControlsService.disablePeriodicPoll = false
             ctx.stopService(bar)
             runCatching { bound?.let { StreamCoordinator.release(ctx, it) } }
