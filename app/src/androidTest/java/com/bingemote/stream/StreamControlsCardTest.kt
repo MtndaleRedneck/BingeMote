@@ -9,6 +9,7 @@ import com.bingemote.FailureDumpRule
 import com.bingemote.HapticTickTest
 import com.bingemote.MediaControlsService
 import com.bingemote.Store
+import com.bingemote.ShadeFixture
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -116,10 +117,7 @@ class StreamControlsCardTest {
             val replayPrior = com.bingemote.PlaybackCardDismissal.holdNaturalForTest(ctx, priorDelete)
             fun swipe() {
                 device.openNotification()
-                val pause = device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.desc("Pause")), 5000)
-                ?: error("Pause button was not on the shared card")
-                val y = pause.visibleCenter.y
-                assertTrue(device.swipe(device.displayWidth * 8 / 10, y, device.displayWidth / 20, y, 10))
+                ShadeFixture.swipeLeft(device, "Pause")
             }
             swipe()
             waitFor("original controls are absent", 5000, { barDiag() }) { !controlsCardOn(StreamService.NOTIF_ID) }
@@ -181,9 +179,16 @@ class StreamControlsCardTest {
             val retainedDelete = card(StreamService.NOTIF_ID)!!.deleteIntent
             MediaControlsService.suppressPlayingSubmissionForTest = true
             Store(ctx).skipMainSec = 20
+            device.openNotification()
             poll()
-            assertTrue("SystemUI still holds the earlier shared row", retainedDelete == card(StreamService.NOTIF_ID)!!.deleteIntent)
-            swipe()
+            assertTrue("Android snapshot still holds the earlier shared row", retainedDelete == card(StreamService.NOTIF_ID)!!.deleteIntent)
+            val naturalDelete = java.util.concurrent.CountDownLatch(1)
+            MediaControlsService.deleteDispositionForTest = { if (it) naturalDelete.countDown() }
+            ShadeFixture.swipeLeft(device, "Pause")
+            assertTrue("retained controls disappear from the actual shade", device.wait(
+                androidx.test.uiautomator.Until.gone(androidx.test.uiautomator.By.desc("Pause")), 2500))
+            assertTrue("physical swipe delivers the authentic retained-row clear", naturalDelete.await(3, java.util.concurrent.TimeUnit.SECONDS))
+            MediaControlsService.deleteDispositionForTest = null
             waitFor("active stream Stop is restored before any repair poll", 8000, { barDiag() }) {
                 card(StreamService.NOTIF_ID)?.actions?.any { it.title.toString() == "Stop" } == true && !controlsCardOn(StreamService.NOTIF_ID)
             }
@@ -299,9 +304,16 @@ class StreamControlsCardTest {
             waitFor("ordinary detach has finished before later tap fixture", 5000, { barDiag() }) { !StreamService.controlsReplacementBlocked() }
             poll()
             shown("Pause")
+            val precedingPlaying = card(StreamService.NOTIF_ID)!!.deleteIntent
             stub.state = "paused"
             poll()
-            val ready = shown("Forward ${Store(ctx).skipMainSec} seconds")
+            val actualPaused = ShadeFixture.row(device, "Play")
+            waitFor("Paused row has its own issued delete action", 2500, { barDiag() }) {
+                card(StreamService.NOTIF_ID)?.let { it.contentView != null && it.deleteIntent != precedingPlaying } == true
+            }
+            val seekButton = actualPaused.findObject(androidx.test.uiautomator.By.desc("Forward ${Store(ctx).skipMainSec} seconds"))
+                ?: error("Paused row does not contain its Forward button")
+            val ready = seekButton.visibleCenter
             val beforeSeek = stub.commands.count { it.contains("command=seek") }
             val raceAccepted = java.util.concurrent.CountDownLatch(1)
             MediaControlsService.deleteDispositionForTest = { if (it) raceAccepted.countDown() }
@@ -310,7 +322,7 @@ class StreamControlsCardTest {
             raceDelete.send()
             assertTrue("older clear starts a phase", raceAccepted.await(5, java.util.concurrent.TimeUnit.SECONDS))
             assertTrue("Stop retry is armed before the later tap", StreamService.controlsReplacementBlocked())
-            ready.click()
+            assertTrue("physical Forward tap on the previously identified Paused row", device.click(ready.x, ready.y))
             waitFor("newer visible tap reaches the exact item and cancels pending Stop", 5000, { barDiag() }) {
                 stub.commands.count { it.contains("command=seek") } > beforeSeek && !StreamService.controlsReplacementBlocked()
             }
@@ -384,8 +396,10 @@ class StreamControlsCardTest {
             StreamCoordinator.release(ctx, bound)
             bound = null
             ctx.stopService(stream)
-            waitFor("no live stream and no shared card", 5000, { barDiag() }) {
-                !StreamService.serving && !ids().contains(StreamService.NOTIF_ID)
+            waitFor("ended stream has no Stop or cached controls, allows only the approved check", 4000, { barDiag() }) {
+                !StreamService.serving && card(StreamService.NOTIF_ID)?.let { n ->
+                    n.extras.getCharSequence(android.app.Notification.EXTRA_TITLE) == "Checking PC playback" && n.actions.isNullOrEmpty()
+                } != false
             }
             inst.runOnMainSync { MediaControlsService.renderActionlessForTest() }
             assertFalse("cached Playing cannot migrate after stream stop", ids().contains(101))
@@ -439,6 +453,10 @@ class StreamControlsCardTest {
             waitFor("Paused controls on shared ID", 5000, { barDiag() }) { controlsCardOn(StreamService.NOTIF_ID) }
             val beforeClear = com.bingemote.PlaybackCardDismissal.dismissedThrough(ctx)
             com.bingemote.PlaybackCardDismissal.holdNaturalForTest(ctx, card(StreamService.NOTIF_ID)!!.deleteIntent)
+            // Disappearance (including expiry during the UI wait) can spend
+            // attempt 1 before any test-triggered follow-up poll starts.
+            StreamService.testEvents.removeAll { it == "stop-first-attempt" }
+            StreamService.testDropStopAssertions = 12
             device.openNotification()
             val play = device.findObject(androidx.test.uiautomator.UiSelector().description("Play"))
             assertTrue(play.waitForExists(5000))
@@ -449,8 +467,6 @@ class StreamControlsCardTest {
             waitFor("row absent", 5000, { barDiag() }) { !controlsCardOn(StreamService.NOTIF_ID) }
             org.junit.Assert.assertEquals("no clear credited before explicit replay or recovery", beforeClear,
                 com.bingemote.PlaybackCardDismissal.dismissedThrough(ctx))
-            StreamService.testDropStopAssertions = 12
-            StreamService.testEvents.removeAll { it == "stop-first-attempt" }
             poll()
             waitFor("ordinary unanswered phase finished", 8000, { barDiag() }) {
                 !StreamService.controlsReplacementBlocked() && StreamService.testEvents.count { it == "stop-first-attempt" } == 3
@@ -965,11 +981,11 @@ class StreamControlsCardTest {
             MediaControlsService.deleteDispositionForTest = { if (it) delivered.countDown() }
             StreamService.testEvents.removeAll { it == "stop-first-attempt" || it == "owner-exit-queued" }
             device.openNotification()
-            val pause = device.findObject(androidx.test.uiautomator.UiSelector().description("Pause"))
-            assertTrue(pause.waitForExists(5000))
-            val y = pause.bounds.centerY()
-            assertTrue(device.swipe(device.displayWidth * 8 / 10, y, device.displayWidth / 20, y, 10))
-            assertTrue("SystemUI delivered the leased row's authentic clear", delivered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            poll() // refresh the actual existing row before spending time on a gesture
+            ShadeFixture.swipeLeft(device, "Pause")
+            assertTrue("leased controls disappear from the actual shade", device.wait(
+                androidx.test.uiautomator.Until.gone(androidx.test.uiautomator.By.desc("Pause")), 2500))
+            assertTrue("SystemUI delivered the leased row's authentic clear", delivered.await(3, java.util.concurrent.TimeUnit.SECONDS))
             waitFor("last allowed assertion has run but phase is settling", 8000, { barDiag() }) {
                 StreamService.controlsReplacementBlocked() && StreamService.testEvents.count { it == "stop-first-attempt" } == 3
             }

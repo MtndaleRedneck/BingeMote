@@ -6,6 +6,8 @@ import android.content.Intent
 import android.view.View
 import android.widget.FrameLayout
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
 import androidx.test.uiautomator.UiDevice
 import org.junit.After
 import org.junit.Before
@@ -77,6 +79,13 @@ class NotificationTapMatrixTest {
         await("rendered controls card posted") { activeNotification()?.contentView != null }
     }
     private fun awaitNoCard() = await("no playback notification", timeoutMs = 8000) { notifications().isEmpty() }
+    private fun mainResumed(): Boolean {
+        var resumed = false
+        inst.runOnMainSync {
+            resumed = ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED).any { it is MainActivity }
+        }
+        return resumed
+    }
     private fun currentRow(): View {
         awaitCard()
         val n = activeNotification()!!
@@ -115,21 +124,28 @@ class NotificationTapMatrixTest {
     }
     @Test fun startupAndStoppedPollDoNotPostUntilPlaybackIsVerified() {
         val stub = HapticTickTest.StatusStub(); stub.start()
+        val posts = AtomicInteger()
         try {
+            // Establish that the previous fixture's notification has left
+            // Android before treating any row as this instance's startup state.
+            awaitNoCard()
+            MediaControlsService.postProbe = { posts.incrementAndGet() }
             HapticTickTest.seedPrefsPaired(ctx, true, stub.port)
             ctx.startService(Intent(ctx, MediaControlsService::class.java))
             await("service ready startup") { MediaControlsService.requestObservedPoll != null }
-            assertTrue(notifications().isEmpty())
+            assertTrue("new service must start with no notification", notifications().isEmpty())
+            assertEquals("new service made no render before verified playback", 0, posts.get())
             stub.state = "stopped"
             poll("stopped", stub)
-            assertTrue(notifications().isEmpty())
+            assertTrue("first stopped sample cannot publish", notifications().isEmpty())
+            assertEquals("stopped sample made no render", 0, posts.get())
             stub.state = "paused"
             assertEquals("haptics without a card", 0, hits.get())
             val beforeCommands = stub.commands.size
             poll("startup", stub)
             awaitCard()
             assertEquals("no commands before the first connected poll", beforeCommands, stub.commands.size)
-        } finally { stop(); stub.stop() }
+        } finally { MediaControlsService.postProbe = null; stop(); stub.stop() }
     }
     private fun swipeCard(button: String) {
             device.openNotification()
@@ -172,28 +188,34 @@ class NotificationTapMatrixTest {
             await("confirmed delete persisted") { PlaybackCardDismissal.isDismissed(ctx) }
             // The activity can be resumed behind a still-focused shade. Close
             // that overlay before separately exercising an external app open.
+            device.pressBack() // close the still-focused shade first
             device.pressHome()
-            ctx.startActivity(Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            await("app opened to exercise sync") { device.currentPackageName == ctx.packageName }
+            await("no resumed activity before independent app launch") { !mainResumed() }
+            val activity = android.content.ComponentName(ctx, MainActivity::class.java).flattenToString()
+            val launch = device.executeShellCommand("am start -W -n $activity")
+            assertFalse("independent launcher failed: $launch", launch.contains("Error:"))
+            await("independent external launch resumed MainActivity") { mainResumed() }
             inst.waitForIdleSync()
             assertTrue("sync must not repost cached Playing", notifications().isEmpty())
             device.pressHome()
+            await("external launch left the front before testing the notification body") { !mainResumed() }
             stub.state = "paused"
             poll("paused-after-swipe", stub)
             assertTrue("paused after swipe must not repost", notifications().isEmpty())
             Store(ctx).skipMainSec = 10
             poll("paused-with-other-render-key", stub)
             assertTrue("changed key cannot repost paused controls", notifications().isEmpty())
+            device.openNotification()
             stub.state = "playing"
             poll("restore-playing", stub)
-            awaitCard()
-            val title = activeNotification()!!.extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString()
-            device.pressHome()
-            device.openNotification()
-            val body = device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.text(title)), 5000)
-                ?: error("rendered notification title is not visible")
-            body.click()
-            await("rendered notification opens this app") { device.currentPackageName == ctx.packageName }
+            // Custom cards don't render EXTRA_TITLE as selectable text. Locate
+            // the actual row from its Pause glyph, then tap its visible header
+            // text away from action buttons and the expand affordance.
+            val row = ShadeFixture.row(device, "Pause")
+            val point = ShadeFixture.bodyPoint(row)
+            assertFalse("notification tap, not a prior activity launch, must reopen", mainResumed())
+            assertTrue("physical tap on the actual notification body", device.click(point.x, point.y))
+            await("rendered notification body resumed MainActivity") { mainResumed() }
         } finally {
             MediaControlsService.beforePollCommit = null
             releaseSample.countDown()
