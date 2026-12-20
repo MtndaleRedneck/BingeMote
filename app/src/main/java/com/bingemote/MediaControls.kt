@@ -129,8 +129,8 @@ class MediaControlsService : Service() {
      *  startForeground re-assert on the new id, so foreground state is never dropped. */
     @Volatile private var fgId = NOTIF_ID
     private var heldStreamGeneration: String? = null
-    private data class SharedPlayingLease(val generation: String, val serial: Long)
-    private var sharedPlayingLease: SharedPlayingLease? = null
+    private data class SharedControlsLease(val generation: String, val serial: Long)
+    private var sharedControlsLease: SharedControlsLease? = null
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -911,12 +911,13 @@ class MediaControlsService : Service() {
         fgId = targetId
         heldStreamGeneration = if (targetId == MediaControlsStream.notificationId) MediaControlsStream.generation() else null
         val generation = heldStreamGeneration
-        if (generation == null || sharedPlayingLease?.generation != generation) sharedPlayingLease = null
-        if (!simulateSuppressed && generation != null && fromFreshPoll && ongoing) {
+        if (generation == null || sharedControlsLease?.generation != generation) sharedControlsLease = null
+        if (!simulateSuppressed && generation != null) {
             val renderSerial = n.extras.getLong(EXTRA_RENDER_SERIAL, 0L)
-            // A complete Playing decision took this service's local shared
-            // render lease. This is not a SystemUI delivery receipt.
-            if (renderSerial > 0L) sharedPlayingLease = SharedPlayingLease(generation, renderSerial)
+            // A non-demo serial is only rendered for a verified actionable
+            // card: Playing, allowed Paused, or eligible independent mixer.
+            // This is local shared ownership, not an OS display receipt.
+            if (renderSerial > 0L) sharedControlsLease = SharedControlsLease(generation, renderSerial)
         }
         if (wasForeground && oldId != targetId) nm.cancel(oldId)
         foregroundStarted = true
@@ -928,6 +929,11 @@ class MediaControlsService : Service() {
     @Synchronized private fun onConfirmedCardDismissal(render: PlaybackCardDismissal.DismissedRender) {
         if (destroyed) return
         val serial = render.serial
+        if (sharedControlsLease?.let { it.serial == serial && it.generation == render.streamGeneration } == true) {
+            // Its authenticated clear already owns recovery. Subsequent
+            // ordinary withdrawal is not a second exit of this same row.
+            sharedControlsLease = null
+        }
         // Any accepted clear fences samples begun before it, even when a
         // queued-looking newer serial leads us to retain that newer row's actions.
         pollVersion.incrementAndGet()
@@ -1031,14 +1037,14 @@ class MediaControlsService : Service() {
         clearCardActions()
         mainHandler.removeCallbacks(reevaluateFreshness)
         val hadCard = lastRender != null
-        val retiredLease = sharedPlayingLease
-        sharedPlayingLease = null
+        val retiredLease = sharedControlsLease
+        sharedControlsLease = null
         lastRender = null
         renderedSerial = 0L
         attemptedPlayingSerial = 0L
         stopFirstRecovery = false
         if (foregroundStarted && fgId == MediaControlsStream.notificationId && MediaControlsStream.active) {
-            if (retiredLease != null) MediaControlsStream.playingLeaseEnded(retiredLease.generation, retiredLease.serial)
+            if (retiredLease != null) MediaControlsStream.controlsLeaseEnded(retiredLease.generation, retiredLease.serial)
             else if (hadCard) heldStreamGeneration?.let(MediaControlsStream::detached)
             return
         }

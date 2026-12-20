@@ -66,7 +66,7 @@ class StreamService : Service() {
     private var stopFirstRequiresPlaying = false
     private var stopFirstAttemptsLeft = 0
     private var ownerExitPending = false
-    private var lastEndedPlayingLease = 0L
+    private var lastEndedControlsLease = 0L
     private val stopBudget = com.bingemote.SharedStopBudget()
     private val stopFirstRetry = Runnable {
         if (canAssertCard() && stopFirstActive) assertStopInPhase()
@@ -154,9 +154,9 @@ class StreamService : Service() {
 
     private fun onControlsDetached(ownershipEnded: Boolean) = beginStopFirst(null, ownershipEnded)
 
-    private fun onPlayingLeaseEnded(serial: Long) {
-        if (!canAssertCard() || serial <= lastEndedPlayingLease) return
-        lastEndedPlayingLease = serial
+    private fun onControlsLeaseEnded(serial: Long) {
+        if (!canAssertCard() || serial <= lastEndedControlsLease) return
+        lastEndedControlsLease = serial
         // A local lease surrendered once is a distinct owner transition,
         // not repeated reconciliation of the same unanswered absence.
         beginStopFirst(null, ownershipEnded = true)
@@ -386,8 +386,8 @@ class StreamService : Service() {
             token.current()?.takeIf { it.notificationGeneration == generation }?.onControlsDetached(ownershipEnded = true)
         }
 
-        internal fun controlsPlayingLeaseEnded(generation: String, serial: Long) {
-            token.current()?.takeIf { it.notificationGeneration == generation }?.onPlayingLeaseEnded(serial)
+        internal fun sharedControlsLeaseEnded(generation: String, serial: Long) {
+            token.current()?.takeIf { it.notificationGeneration == generation }?.onControlsLeaseEnded(serial)
         }
 
         internal fun currentNotificationGeneration(): String? =

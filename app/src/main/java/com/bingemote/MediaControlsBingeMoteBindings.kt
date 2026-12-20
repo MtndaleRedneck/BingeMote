@@ -11,7 +11,7 @@ internal object MediaControlsStream {
     fun attached() = StreamService.controlsAttached()
     fun detached(generation: String) = StreamService.controlsDetached(generation)
     fun ownerRelinquished(generation: String) = StreamService.controlsOwnerRelinquished(generation)
-    fun playingLeaseEnded(generation: String, serial: Long) = StreamService.controlsPlayingLeaseEnded(generation, serial)
+    fun controlsLeaseEnded(generation: String, serial: Long) = StreamService.sharedControlsLeaseEnded(generation, serial)
     fun generation() = StreamService.currentNotificationGeneration()
     fun beginStopFirst(generation: String, serial: Long) = StreamService.controlsSwiped(generation, serial)
     fun interacted(generation: String, serial: Long) = StreamService.controlsInteracted(generation, serial)

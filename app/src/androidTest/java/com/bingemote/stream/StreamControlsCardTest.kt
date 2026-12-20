@@ -835,7 +835,12 @@ class StreamControlsCardTest {
         }
     }
 
-    @Test fun sameItemVisiblePlayingRestorationCanLoseControlsAndRestoreStopAgain() {
+    @Test fun sameItemVisiblePlayingOrPausedRestorationCanLoseControlsAndRestoreStopAgain() {
+        checkSharedRestoreThenLose("playing")
+        checkSharedRestoreThenLose("paused")
+    }
+
+    private fun checkSharedRestoreThenLose(restoredState: String) {
         val stub = HapticTickTest.StatusStub().apply { state = "playing"; start() }
         val inst = InstrumentationRegistry.getInstrumentation()
         val device = androidx.test.uiautomator.UiDevice.getInstance(inst)
@@ -847,12 +852,12 @@ class StreamControlsCardTest {
             MediaControlsService.requestObservedPoll!! { done.countDown() }
             assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS))
         }
-        fun expectVisibleControls() {
+        fun expectVisibleControls(label: String) {
             device.openNotification()
-            assertTrue("system shade actually shows Pause", device.findObject(androidx.test.uiautomator.UiSelector().description("Pause")).waitForExists(5000))
+            assertTrue("system shade actually shows $label", device.findObject(androidx.test.uiautomator.UiSelector().description(label)).waitForExists(5000))
             device.pressHome()
         }
-        fun expectStop() {
+        fun expectStop(tap: Boolean = false) {
             waitFor("real Stop after loss of controls", 8000, { barDiag() }) {
                 !StreamService.controlsReplacementBlocked() &&
                     card(StreamService.NOTIF_ID)?.actions?.any { it.title.toString() == "Stop" } == true &&
@@ -869,6 +874,12 @@ class StreamControlsCardTest {
             }
             assertTrue("Stop is visible in the actual shade", stop.waitForExists(5000))
             assertFalse(ids().contains(101))
+            if (tap) {
+                bound?.let { StreamCoordinator.release(ctx, it) }
+                bound = null
+                stop.click()
+                waitFor("visible Stop ended the actual shared stream", 8000, { barDiag() }) { !StreamService.serving }
+            }
             device.pressHome()
         }
         try {
@@ -878,7 +889,7 @@ class StreamControlsCardTest {
             ctx.startService(bar)
             waitFor("controls discovery ready", 5000, { barDiag() }) { MediaControlsService.requestObservedPoll != null }
             poll()
-            expectVisibleControls()
+            expectVisibleControls("Pause")
             val first = card(StreamService.NOTIF_ID)!!.deleteIntent
             val before = StreamService.testEvents.count { it == "stop-first-attempt" }
             stub.failStatus = true
@@ -886,11 +897,12 @@ class StreamControlsCardTest {
             expectStop()
             org.junit.Assert.assertEquals(before + 3, StreamService.testEvents.count { it == "stop-first-attempt" })
 
-            // Same playback item and no button press, no owner recreation or
-            // Paused->Playing edge. A successful render starts a new local lease.
+            // Same item, no button press and no owner recreation. Ordinary
+            // fallback permits both a verified Playing and a Paused replacement.
             stub.failStatus = false
+            stub.state = restoredState
             poll()
-            expectVisibleControls()
+            expectVisibleControls(if (restoredState == "playing") "Pause" else "Play")
             assertTrue("actual restored controls own a new render", card(StreamService.NOTIF_ID)?.deleteIntent != first)
             assertTrue(MediaControlsService.testServiceAlive)
             stub.failStatus = true
@@ -900,8 +912,67 @@ class StreamControlsCardTest {
             repeat(2) { poll() }
             org.junit.Assert.assertEquals("unanswered repeated polls do not spend another phase", before + 6,
                 StreamService.testEvents.count { it == "stop-first-attempt" })
+            expectStop(tap = true)
         } finally {
             device.pressHome()
+            MediaControlsService.disablePeriodicPoll = false
+            ctx.stopService(bar)
+            bound?.let { StreamCoordinator.release(ctx, it) }
+            ctx.stopService(stream)
+            waitFor("first variant fully retired before the next", 5000, { barDiag() }) {
+                !StreamService.serving && !MediaControlsService.testServiceAlive
+            }
+            HapticTickTest.clearPairingAndPrefs(ctx)
+            stub.stop()
+        }
+    }
+
+    @Test fun exactSharedClearRetiresTheLeaseBeforeAnyLaterNegative() {
+        org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 34)
+        val stub = HapticTickTest.StatusStub().apply { state = "playing"; start() }
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val device = androidx.test.uiautomator.UiDevice.getInstance(inst)
+        val bar = Intent(ctx, MediaControlsService::class.java)
+        val stream = Intent(ctx, StreamService::class.java)
+        var bound: StreamCoordinator.Bound? = null
+        fun poll() {
+            val done = java.util.concurrent.CountDownLatch(1)
+            MediaControlsService.requestObservedPoll!! { done.countDown() }
+            assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        }
+        try {
+            device.executeShellCommand("wm dismiss-keyguard")
+            HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
+            MediaControlsService.disablePeriodicPoll = true
+            StreamService.testStopFirstSettleMs = 2600L
+            bound = runBlocking { StreamCoordinator.bind(ctx) }
+            ctx.startService(bar)
+            waitFor("controls ready", 5000, { barDiag() }) { MediaControlsService.requestObservedPoll != null }
+            poll()
+            val delivered = java.util.concurrent.CountDownLatch(1)
+            MediaControlsService.deleteDispositionForTest = { if (it) delivered.countDown() }
+            StreamService.testEvents.removeAll { it == "stop-first-attempt" || it == "owner-exit-queued" }
+            device.openNotification()
+            val pause = device.findObject(androidx.test.uiautomator.UiSelector().description("Pause"))
+            assertTrue(pause.waitForExists(5000))
+            val y = pause.bounds.centerY()
+            assertTrue(device.swipe(device.displayWidth * 8 / 10, y, device.displayWidth / 20, y, 10))
+            assertTrue("SystemUI delivered the leased row's authentic clear", delivered.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            waitFor("last allowed assertion has run but phase is settling", 8000, { barDiag() }) {
+                StreamService.controlsReplacementBlocked() && StreamService.testEvents.count { it == "stop-first-attempt" } == 3
+            }
+            stub.failStatus = true
+            poll()
+            assertFalse("negative cannot retire the already-cleared lease a second time", StreamService.testEvents.contains("owner-exit-queued"))
+            waitFor("same clear phase finishes without another phase", 8000, { barDiag() }) {
+                !StreamService.controlsReplacementBlocked() && card(StreamService.NOTIF_ID)?.actions?.any { it.title.toString() == "Stop" } == true
+            }
+            poll()
+            org.junit.Assert.assertEquals(3, StreamService.testEvents.count { it == "stop-first-attempt" })
+        } finally {
+            device.pressHome()
+            StreamService.testStopFirstSettleMs = 450L
+            MediaControlsService.deleteDispositionForTest = null
             MediaControlsService.disablePeriodicPoll = false
             ctx.stopService(bar)
             bound?.let { StreamCoordinator.release(ctx, it) }
