@@ -12,5 +12,6 @@ internal class RenderedCardActions<T> {
     fun retain(token: String?, value: T?) {
         if (token != null && value != null) active[token] = value
     }
+    fun removeWhere(ineligible: (T) -> Boolean) { active.entries.removeAll { ineligible(it.value) } }
     fun resolve(token: String?): T? = active[token]
 }

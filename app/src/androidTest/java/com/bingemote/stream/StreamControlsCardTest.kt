@@ -136,12 +136,18 @@ class StreamControlsCardTest {
             val disposition = java.util.concurrent.atomic.AtomicReference<Boolean>()
             val received = java.util.concurrent.CountDownLatch(1)
             MediaControlsService.deleteDispositionForTest = { disposition.set(it); received.countDown() }
+            val retainedNewerView = card(StreamService.NOTIF_ID)!!.contentView
+            MediaControlsService.includeQueuedControlsForTest = true
             priorDelete.send()
             assertTrue("old delete was delivered to the receiver", received.await(5, java.util.concurrent.TimeUnit.SECONDS))
             org.junit.Assert.assertEquals("old delete remains evidence about only the older card", true, disposition.get())
             assertTrue("the actual older swipe remains recorded until newer interaction", com.bingemote.PlaybackCardDismissal.isDismissed(ctx))
             MediaControlsService.deleteDispositionForTest = null
-            val cardView = card(StreamService.NOTIF_ID)!!.contentView
+            MediaControlsService.includeQueuedControlsForTest = false
+            waitFor("shared Stop is asserted even with a queued-looking row", 8000, { barDiag() }) {
+                card(StreamService.NOTIF_ID)?.actions?.any { it.title.toString() == "Stop" } == true
+            }
+            val cardView = retainedNewerView
             val actionPoll = java.util.concurrent.CountDownLatch(1)
             MediaControlsService.pollCommitted = { actionPoll.countDown() }
             inst.runOnMainSync {
@@ -176,9 +182,22 @@ class StreamControlsCardTest {
                 }
                 assertTrue("paused polls cannot strand the stream", StreamService.serving && StreamService.testForegroundActive)
             }
+            device.openNotification()
+            val stop = device.findObject(androidx.test.uiautomator.UiSelector().text("Stop"))
+            if (!stop.waitForExists(1500)) {
+                val name = ctx.applicationInfo.loadLabel(ctx.packageManager).toString()
+                val title = device.findObject(androidx.test.uiautomator.UiSelector().text(name))
+                assertTrue("foreground stream card appears in SystemUI", title.waitForExists(5000))
+                val b = title.bounds
+                assertTrue(device.swipe(b.centerX(), b.centerY(), b.centerX(), b.centerY() + 250, 12))
+            }
+            assertTrue("visible SystemUI Stop button", stop.waitForExists(5000))
+            stop.click()
+            waitFor("visible Stop ends the actual stream", 5000, { barDiag() }) { !StreamService.serving }
         } finally {
             device.pressHome()
             MediaControlsService.ignoreDeleteDeliveryForTest = false
+            MediaControlsService.includeQueuedControlsForTest = false
             MediaControlsService.suppressPlayingSubmissionForTest = false
             MediaControlsService.deleteDispositionForTest = null
             MediaControlsService.pollCommitted = null

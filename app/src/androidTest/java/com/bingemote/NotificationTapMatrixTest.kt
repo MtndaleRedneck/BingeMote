@@ -329,6 +329,52 @@ class NotificationTapMatrixTest {
             device.pressHome(); stop(); stub.stop()
         }
     }
+    @Test fun backgroundItemChangeReplacesAnIncompatibleRowWithoutStoppingDiscovery() {
+        val stub = HapticTickTest.StatusStub().apply { state = "playing"; start() }
+        try {
+            HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
+            ctx.startService(Intent(ctx, MediaControlsService::class.java))
+            await("service ready") { MediaControlsService.requestObservedPoll != null }
+            poll("initial item", stub)
+            awaitCard()
+            device.pressHome()
+            MediaControlsService.testVisibleDiscovery = false
+            await("genuine background") { !MediaControls.canDiscover() }
+            val first = activeNotification()!!.deleteIntent
+            stub.tapStamp = "f".repeat(64)
+            stub.filename = "replacement.mkv"
+            poll("replacement item", stub)
+            await("fresh replacement remains foreground while backgrounded") {
+                activeNotification()?.let { it.deleteIntent != first && it.contentView != null } == true
+            }
+            assertTrue(MediaControlsService.testServiceAlive)
+        } finally { stop(); stub.stop() }
+    }
+
+    @Test fun capPreservesTheCompatibleRetainedRowAndItsAction() {
+        val stub = HapticTickTest.StatusStub().apply { state = "playing"; start() }
+        try {
+            HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
+            Store(ctx).skipMainSec = 5
+            ctx.startService(Intent(ctx, MediaControlsService::class.java))
+            await("service ready") { MediaControlsService.requestObservedPoll != null }
+            poll("original row", stub)
+            val row = currentRow()
+            val originalDelete = activeNotification()!!.deleteIntent
+            MediaControlsService.issuedFrameLimitForTest = 1
+            MediaControlsService.testVisibleDiscovery = false
+            Store(ctx).skipMainSec = 10
+            poll("changed desired row at cap", stub)
+            assertEquals(originalDelete, activeNotification()!!.deleteIntent)
+            assertTrue(MediaControlsService.testServiceAlive)
+            inst.runOnMainSync { assertTrue(row.findViewById<View>(R.id.btn_forward).performClick()) }
+            await("compatible retained row remains actionable") { stub.commands.any { it.contains("command=seek") } }
+        } finally {
+            MediaControlsService.issuedFrameLimitForTest = 96
+            stop(); stub.stop()
+        }
+    }
+
     @Test fun delayedOldDeleteWithdrawsAReplacementPausedCard() {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 34)
         val stub = HapticTickTest.StatusStub().apply { state = "playing"; start() }

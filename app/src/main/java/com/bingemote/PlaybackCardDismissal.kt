@@ -28,14 +28,15 @@ internal object PlaybackCardDismissal {
     }
 
     data class DeleteAction(val serial: Long, val intent: PendingIntent)
+    data class DismissedRender(val serial: Long, val shared: Boolean)
 
     /** Called on the same application main looper as onReceive() and interacting(). */
-    @MainThread fun newAction(context: Context): DeleteAction {
+    @MainThread fun newAction(context: Context, shared: Boolean): DeleteAction {
         val state = prefs(context)
         val installation = state.getString(INSTALL, null) ?: java.util.UUID.randomUUID().toString()
         val serial = state.getLong(SERIAL, 0L) + 1L
         state.edit().putString(INSTALL, installation).putLong(SERIAL, serial).apply()
-        val data = Uri.fromParts(SCHEME, "$installation/$serial", null)
+        val data = Uri.fromParts(SCHEME, "$installation/$serial/${if (shared) 1 else 0}", null)
         val intent = PendingIntent.getBroadcast(context, 0,
             Intent(context, PlaybackCardDismissReceiver::class.java).setData(data), PendingIntent.FLAG_IMMUTABLE)
         return DeleteAction(serial, intent)
@@ -50,15 +51,16 @@ internal object PlaybackCardDismissal {
     /** An explicit delete itself is posted evidence for that render, not evidence
      *  about any other render. A newer interaction can resolve Paused suppression
      *  without allowing a delayed older swipe to revive older in-flight actions. */
-    @MainThread fun accept(context: Context, data: Uri?): Long? {
+    @MainThread fun accept(context: Context, data: Uri?): DismissedRender? {
         if (data?.scheme != SCHEME) return null
-        val parts = data.schemeSpecificPart?.split('/', limit = 2) ?: return null
+        val parts = data.schemeSpecificPart?.split('/', limit = 3) ?: return null
         val state = prefs(context)
-        if (parts.size != 2 || parts[0] != state.getString(INSTALL, null)) return null
+        if (parts.size !in 2..3 || parts[0] != state.getString(INSTALL, null)) return null
+        val shared = when (parts.getOrNull(2)) { "1" -> true; "0", null -> false; else -> return null }
         val serial = parts[1].toLongOrNull() ?: return null
         if (serial <= state.getLong(SWIPED, 0L) || serial > state.getLong(SERIAL, 0L)) return null
         state.edit().putLong(SWIPED, serial).apply()
-        return serial
+        return DismissedRender(serial, shared)
     }
 }
 
@@ -66,8 +68,8 @@ internal object PlaybackCardDismissal {
 class PlaybackCardDismissReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (BuildConfig.DEBUG && MediaControlsService.ignoreDeleteDeliveryForTest) return
-        val serial = PlaybackCardDismissal.accept(context, intent.data)
-        if (serial != null) MediaControlsService.confirmedCardDismissal(serial)
-        if (BuildConfig.DEBUG) MediaControlsService.deleteDispositionForTest?.invoke(serial != null)
+        val render = PlaybackCardDismissal.accept(context, intent.data)
+        if (render != null) MediaControlsService.confirmedCardDismissal(render)
+        if (BuildConfig.DEBUG) MediaControlsService.deleteDispositionForTest?.invoke(render != null)
     }
 }

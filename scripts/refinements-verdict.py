@@ -16,6 +16,8 @@ MATRIX_ALIASES = {
     "delayedDeleteEvidenceSurvivesServiceTeardown": "matrix_swipe_teardown",
     "silentPlayingPostSuppressionDoesNotRetireTheOldDelete": "matrix_silent_suppression",
     "silentlyShedUpdateKeepsTheEarlierVisibleRowsActionsLive": "matrix_retained_render",
+    "backgroundItemChangeReplacesAnIncompatibleRowWithoutStoppingDiscovery": "matrix_background_replacement",
+    "capPreservesTheCompatibleRetainedRowAndItsAction": "matrix_cap_preserves_actions",
     "delayedOldDeleteWithdrawsAReplacementPausedCard": "matrix_delayed_old_delete",
     "normalServiceShutdownDoesNotConcealPausedPlaybackAfterRestart": "matrix_normal_shutdown",
     "cardExpiresDuringAStalledPoll": "matrix_expiry",

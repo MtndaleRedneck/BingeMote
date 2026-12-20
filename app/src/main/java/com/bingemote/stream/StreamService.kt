@@ -118,6 +118,7 @@ class StreamService : Service() {
             .setContentText("Playback remote") // No remote actions until the controls service verifies a current item.
             .setSmallIcon(com.bingemote.R.drawable.ic_stat_bingemote) // the branded status glyph, same as MediaControls
             .addAction(0, "Stop", stopIntent)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setOngoing(true)
             .build()
         card = notification
@@ -307,11 +308,6 @@ class StreamService : Service() {
             svc.onControlsDetached()
         }
 
-        /** A swipe may also cancel a queued row with the same id. Never treat a
-         *  sampled row or attempted controls update as a receipt for this check. */
-        internal fun reconcileControlsClear() {
-            token.current()?.armFallbackCheck()
-        }
         /** Debug-build test seam ONLY (BuildConfig.DEBUG gate at the use): the instrumented test sets and resets it. Not production state. */
         @Volatile internal var testForegroundRefusal = false
         /** Debug-build test seam ONLY (writes are BuildConfig.DEBUG-gated at each boundary): mirrors this

@@ -220,6 +220,8 @@ class HapticTickTest {
         val reqLog = CopyOnWriteArrayList<String>()
         fun mark(what: String) { reqLog += "${System.currentTimeMillis()} MARK $what" }
         @Volatile var state = "paused"
+        @Volatile var tapStamp = STUB_TAP_STAMP
+        @Volatile var filename = "demo.mkv"
         @Volatile var commandDelayMs = 0L
         @Volatile var statusDelayMs = 0L
         /** Next N commands are NOT applied and answer 500 after their delay. */
@@ -301,7 +303,7 @@ class HapticTickTest {
                                         j == null -> icReply(400, "{\"error\":\"bad relay request\"}")
                                         stamp.length != 64 || stamp.any { it !in '0'..'9' && it !in 'a'..'f' } ->
                                             icReply(409, "{\"error\":\"playback item required\"}")
-                                        stamp != STUB_TAP_STAMP ->
+                                        stamp != tapStamp ->
                                             icReply(409, "{\"error\":\"playback item required\"}")
                                         query == "command=pl_pause" && intent != "pause" && intent != "resume" ->
                                             icReply(400, "{\"error\":\"invalid playback intent\"}")
@@ -387,7 +389,7 @@ class HapticTickTest {
                                         // with the same delay as a status page so poll timing stays faithful.
                                         if (statusDelayMs > 0) Thread.sleep(statusDelayMs)
                                         val pb = if (state == "stopped") "{}" else
-                                            """{"uri":"$STUB_ITEM_URI","itemId":$STUB_ITEM_ID,"tapStamp":"$STUB_TAP_STAMP"}"""
+                                            """{"uri":"$STUB_ITEM_URI","itemId":$STUB_ITEM_ID,"tapStamp":"$tapStamp"}"""
                                         reqLog += "${System.currentTimeMillis()} RESP 200 playlist"
                                         val out = sock.getOutputStream()
                                         out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${pb.toByteArray().size}\r\nConnection: close\r\n\r\n$pb".toByteArray())
@@ -400,7 +402,7 @@ class HapticTickTest {
                                 if (!line.contains("command=")) beforeStatusResponse?.invoke()
                                 reqLog += "${System.currentTimeMillis()} RESP 200 snap=$snap"
                                 val plid = if (snap == "stopped") "" else ",\"currentplid\":$STUB_ITEM_ID"
-                                val body = """{"time":30,"length":3600,"volume":128,"state":"$snap"$plid,"information":{"category":{"meta":{"filename":"demo.mkv"}}}}"""
+                                val body = """{"time":30,"length":3600,"volume":128,"state":"$snap"$plid,"information":{"category":{"meta":{"filename":"$filename"}}}}"""
                                 val out = sock.getOutputStream()
                                 out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body".toByteArray())
                                 out.flush(); sock.close()
