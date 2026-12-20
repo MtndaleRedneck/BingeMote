@@ -11,7 +11,11 @@ TESTS = {
 }
 MATRIX_CLASS = "com.bingemote.NotificationTapMatrixTest"
 MATRIX_ALIASES = {
-    "startupBareUntilFirstConnectedPoll": "matrix_startup",
+    "startupAndStoppedPollDoNotPostUntilPlaybackIsVerified": "matrix_startup",
+    "playingCardRestoresAfterRemovalButPausedDoesNot": "matrix_playing_restore",
+    "cardExpiresDuringAStalledPoll": "matrix_expiry",
+    "volumeDoesNotWriteAfterPlaybackEvidenceIsLostDuringItsRead": "matrix_volume_expiry",
+    "coldBackgroundActionDoesNotStartControls": "matrix_cold_action",
     "connectedAllFiveAcknowledgeOnce": "matrix_connected",
     "lostConnectionWithdrawsCardAndLeaksNothing": "matrix_lost_connection",
     "appOffSuppressesAllFive": "matrix_app_off",

@@ -5,7 +5,9 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.IntentFilter
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
@@ -46,6 +48,13 @@ class StreamService : Service() {
     @Volatile private var fgRefused = false
     /** This instance's generation stamp, claimed first in onCreate and released first in onDestroy. */
     private var stamp = 0L
+    private val stopUri = android.net.Uri.fromParts("stream-session", java.util.UUID.randomUUID().toString(), null)
+    private var stopReceiverRegistered = false
+    private val stopReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == ACTION_STOP && intent.data == stopUri && !destroyed && token.isCurrent(this@StreamService, stamp)) stopSelf()
+        }
+    }
     /** Set at the very start of onDestroy: peer re-assert calls landing after this are no-ops. */
     @Volatile private var destroyed = false
     /** The MIN card, kept so it can be re-asserted when the controls card goes away mid-stream. */
@@ -82,11 +91,14 @@ class StreamService : Service() {
                 enableVibration(false)
             }
         )
-        val stopIntent = PendingIntent.getService(
-            this, 0,
-            Intent(this, StreamService::class.java).setAction(ACTION_STOP),
-            PendingIntent.FLAG_IMMUTABLE
-        )
+        // A notification's Stop can only reach its live service instance. A held
+        // Stop from an old card cannot start a service or end a replacement stream.
+        val stopIntent = PendingIntent.getBroadcast(this, 0,
+            Intent(ACTION_STOP).setPackage(packageName).setData(stopUri), PendingIntent.FLAG_IMMUTABLE)
+        androidx.core.content.ContextCompat.registerReceiver(this, stopReceiver,
+            IntentFilter(ACTION_STOP).apply { addDataScheme("stream-session") },
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED)
+        stopReceiverRegistered = true
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL)
             .setContentTitle("BingeMote")
             .setContentText("Playback remote") // No remote actions until the controls service verifies a current item.
@@ -142,10 +154,13 @@ class StreamService : Service() {
         if (intent == null) { stopSelf(); return START_NOT_STICKY }
         // Refused foreground start: never build the server, locks or watchdog for this instance.
         if (fgRefused) { ev("start-guard-refused"); stopSelf(); return START_NOT_STICKY }
-        if (intent.action == ACTION_STOP || server != null) {
-            if (intent.action == ACTION_STOP) stopSelf()
+        // Ignore service intents from an obsolete notification. If it cold-started
+        // this component, give it no server, locks or playback.
+        if (intent.action == ACTION_STOP) {
+            if (server == null) stopSelf()
             return START_NOT_STICKY
         }
+        if (server != null) return START_NOT_STICKY
         val wifiAddr = wifiAddress() ?: run { stopSelf(); return START_NOT_STICKY } // bind Wi-Fi only
         val srv = StreamServer(this, wifiAddr)
         // Movie + sidecar subtitle URIs arrive via the activity binder/intent extras
@@ -212,6 +227,7 @@ class StreamService : Service() {
         // and a queued stale runnable is provably a no-op (ServingTokenTest).
         destroyed = true
         token.release(this, stamp)
+        if (stopReceiverRegistered) unregisterReceiver(stopReceiver)
         if (com.bingemote.BuildConfig.DEBUG) testForegroundActive = false
         serving = false
         watchdogStop = true

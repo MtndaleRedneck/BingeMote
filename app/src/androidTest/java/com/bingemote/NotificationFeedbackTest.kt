@@ -49,7 +49,7 @@ class HapticTickTest {
     @Before fun setUp() {
         awaitServiceDestroyed(ctx)
         device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        device.executeShellCommand("pm grant com.bingemote android.permission.POST_NOTIFICATIONS")
+        device.executeShellCommand("pm grant ${ctx.packageName} android.permission.POST_NOTIFICATIONS")
         device.executeShellCommand("settings put system haptic_feedback_enabled 1")
         originalTick = MediaControlsService.performTick
         MediaControlsService.performTick = { hits.incrementAndGet() }
@@ -225,6 +225,8 @@ class HapticTickTest {
         /** Next N commands are NOT applied and answer 500 after their delay. */
         @Volatile var failCommands = 0
         @Volatile var failStatus = false
+        @Volatile var beforeVolumeResponse: (() -> Unit)? = null
+        val volumeWrites = AtomicInteger()
         /** Answer the status endpoint 401 (VLC refuses the password). */
         @Volatile var failAuth = false
         /** Opt-in: never answer GET /movies/list - hold the socket with no bytes and no close,
@@ -333,7 +335,9 @@ class HapticTickTest {
                                 } else {
                                     // Helper endpoints when a test pairs this stub as the PC helper:
                                     // a real volume answer keeps helperDown out of the VLC-closed case.
+                                    if (line.contains("/volume/set")) volumeWrites.incrementAndGet()
                                     if (line.contains("/volume/get")) {
+                                        beforeVolumeResponse?.invoke()
                                         val vb = """{"volume":50,"mute":false}"""
                                         val out = sock.getOutputStream()
                                         out.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${vb.toByteArray().size}\r\nConnection: close\r\n\r\n$vb".toByteArray())
@@ -445,7 +449,7 @@ class ImmediateFlipTest {
     @Before fun setUp() {
         awaitServiceDestroyed(ctx)
         device = UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
-        device.executeShellCommand("pm grant com.bingemote android.permission.POST_NOTIFICATIONS")
+        device.executeShellCommand("pm grant ${ctx.packageName} android.permission.POST_NOTIFICATIONS")
         posts.clear()
         renderedPlayPause.set(null)
         HapticTickTest.clearPairingAndPrefs(ctx)
@@ -557,8 +561,8 @@ class ImmediateFlipTest {
             HapticTickTest.seedPrefsPaired(ctx, haptics = false, port = stub.port)
             ctx.startService(Intent(ctx, MediaControlsService::class.java))
             val connectedBy = System.currentTimeMillis() + 8000
-            while (posts.count { !it.playing } < 2 && System.currentTimeMillis() < connectedBy) Thread.sleep(50)
-            assertTrue("initial successful status not posted", posts.count { !it.playing } >= 2)
+            while (posts.none { !it.playing } && System.currentTimeMillis() < connectedBy) Thread.sleep(50)
+            assertTrue("initial successful status not posted", posts.any { !it.playing })
             stub.statusDelayMs = 2000
             Thread.sleep(1500) // next poll is in flight with snapshot paused
             tapPlayPause()
@@ -578,8 +582,8 @@ class ImmediateFlipTest {
             HapticTickTest.seedPrefsPaired(ctx, haptics = false, port = stub.port)
             ctx.startService(Intent(ctx, MediaControlsService::class.java))
             val readyBy = System.currentTimeMillis() + 8000
-            while (posts.count { !it.playing } < 2 && System.currentTimeMillis() < readyBy) Thread.sleep(30)
-            assertTrue("initial connection missing", posts.count { !it.playing } >= 2)
+            while (posts.none { !it.playing } && System.currentTimeMillis() < readyBy) Thread.sleep(30)
+            assertTrue("initial connection missing", posts.any { !it.playing })
             MediaControlsService.beforePollCommit = {
                 MediaControlsService.observeHeldPoll?.invoke { completed.countDown() }
                 reached.countDown()
@@ -611,8 +615,8 @@ class ImmediateFlipTest {
             HapticTickTest.seedPrefsPaired(ctx, haptics = false, port = stub.port)
             ctx.startService(Intent(ctx, MediaControlsService::class.java))
             val readyBy = System.currentTimeMillis() + 8000
-            while (posts.count { !it.playing } < 2 && System.currentTimeMillis() < readyBy) Thread.sleep(30)
-            assertTrue("initial connection missing", posts.count { !it.playing } >= 2)
+            while (posts.none { !it.playing } && System.currentTimeMillis() < readyBy) Thread.sleep(30)
+            assertTrue("initial connection missing", posts.any { !it.playing })
             MediaControlsService.beforePlaybackDelivery = {
                 reached.countDown()
                 assertTrue("delivery barrier timed out", release.await(8, java.util.concurrent.TimeUnit.SECONDS))
@@ -648,8 +652,8 @@ class ImmediateFlipTest {
             HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
             ctx.startService(Intent(ctx, MediaControlsService::class.java))
             val readyBy = System.currentTimeMillis() + 8000
-            while (posts.count { !it.playing } < 2 && System.currentTimeMillis() < readyBy) Thread.sleep(30)
-            assertTrue(posts.count { !it.playing } >= 2)
+            while (posts.none { !it.playing } && System.currentTimeMillis() < readyBy) Thread.sleep(30)
+            assertTrue(posts.any { !it.playing })
             // Fully deterministic scenario (review-driven): no periodic polls from
             // here on. A recovery poll committing before tap #2 would re-establish
             // connectivity and MASK a broken epoch guard.
@@ -741,8 +745,8 @@ class ImmediateFlipTest {
             HapticTickTest.seedPrefsPaired(ctx, haptics = false, port = stub.port)
             ctx.startService(Intent(ctx, MediaControlsService::class.java))
             val readyBy = System.currentTimeMillis() + 8000
-            while (posts.count { !it.playing } < 2 && System.currentTimeMillis() < readyBy) Thread.sleep(30)
-            assertTrue(posts.count { !it.playing } >= 2)
+            while (posts.none { !it.playing } && System.currentTimeMillis() < readyBy) Thread.sleep(30)
+            assertTrue(posts.any { !it.playing })
             MediaControlsService.beforePlaybackDelivery = {
                 if (deliveries.incrementAndGet() == 1) {
                     firstHeld.countDown()
@@ -791,8 +795,8 @@ class ImmediateFlipTest {
             HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
             ctx.startService(Intent(ctx, MediaControlsService::class.java))
             val readyBy = System.currentTimeMillis() + 8000
-            while (posts.count { !it.playing } < 2 && System.currentTimeMillis() < readyBy) Thread.sleep(30)
-            assertTrue(posts.count { !it.playing } >= 2)
+            while (posts.none { !it.playing } && System.currentTimeMillis() < readyBy) Thread.sleep(30)
+            assertTrue(posts.any { !it.playing })
             MediaControlsService.throwPlaybackPost = throwPost
             MediaControlsService.cancelBeforePlaybackStart = !throwPost
             val postedFailure = java.util.concurrent.CountDownLatch(1)
@@ -850,7 +854,7 @@ class ImmediateFlipTest {
                 PreconditionDiag.capture("flip-observed-poll", "observed poll", t0c,
                     "alive=${MediaControlsService.testServiceAlive} observerSet=${MediaControlsService.requestObservedPoll != null} testPollSet=${MediaControlsService.requestTestPoll != null} heldSet=${MediaControlsService.observeHeldPoll != null}")
             assertTrue(connectedOk)
-            assertTrue(posts.count { !it.playing } >= 2)
+            assertTrue(posts.any { !it.playing })
             stub.beforeStatusResponse = {
                 held.countDown()
                 assertTrue(release.await(8, java.util.concurrent.TimeUnit.SECONDS))
@@ -880,8 +884,8 @@ class ImmediateFlipTest {
             HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
             ctx.startService(Intent(ctx, MediaControlsService::class.java))
             val readyBy = System.currentTimeMillis() + 8000
-            while (posts.count { !it.playing } < 2 && System.currentTimeMillis() < readyBy) Thread.sleep(30)
-            assertTrue(posts.count { !it.playing } >= 2)
+            while (posts.none { !it.playing } && System.currentTimeMillis() < readyBy) Thread.sleep(30)
+            assertTrue(posts.any { !it.playing })
             stub.beforeCommandResponse = {
                 held.countDown()
                 assertTrue(release.await(8, java.util.concurrent.TimeUnit.SECONDS))

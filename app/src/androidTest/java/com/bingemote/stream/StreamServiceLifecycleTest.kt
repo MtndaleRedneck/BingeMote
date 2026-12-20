@@ -46,8 +46,21 @@ class StreamServiceLifecycleTest {
         return try { c.responseCode } finally { c.disconnect() }
     }
 
+    private fun currentStopAction(): android.app.PendingIntent {
+        val nm = context.getSystemService(android.app.NotificationManager::class.java)
+        var action: android.app.PendingIntent? = null
+        assertTrue("stream Stop notification did not appear", waitUntil(8000) {
+            action = nm.activeNotifications.firstOrNull { it.id == StreamService.NOTIF_ID }
+                ?.notification?.actions?.firstOrNull { it.title.toString() == "Stop" }?.actionIntent
+            action != null
+        })
+        return checkNotNull(action)
+    }
+
     @Test fun coldStartServesRefusesWrongTokenAndStopActionEndsIt() {
-        context.startService(Intent(context, StreamService::class.java).setAction(StreamService.ACTION_STOP))
+        androidx.test.uiautomator.UiDevice.getInstance(InstrumentationRegistry.getInstrumentation())
+            .executeShellCommand("pm grant ${context.packageName} android.permission.POST_NOTIFICATIONS")
+        context.stopService(Intent(context, StreamService::class.java))
         assertTrue("service still running before the test", waitUntil(8000) { !serviceRunning() })
         val bound = runBlocking { StreamCoordinator.bind(context) }
         try {
@@ -58,9 +71,19 @@ class StreamServiceLifecycleTest {
             assertEquals("no token must be refused", 403, status("$root/x"))
             assertEquals("right token, unknown id", 404, status("$base/99"))
         } finally { StreamCoordinator.release(context, bound) }
-        // The notification's Stop action is this exact intent.
-        context.startService(Intent(context, StreamService::class.java).setAction(StreamService.ACTION_STOP))
+        val oldStop = currentStopAction()
+        oldStop.send()
         assertTrue("service still running after Stop", waitUntil(10000) { !serviceRunning() })
+        val replacement = runBlocking { StreamCoordinator.bind(context) }
+        try {
+            val replacementStop = currentStopAction()
+            assertNotEquals("replacement reused an old Stop action", oldStop, replacementStop)
+            oldStop.send()
+            Thread.sleep(600)
+            assertTrue("retired Stop ended a replacement stream", serviceRunning() && StreamService.serving)
+            replacementStop.send()
+        } finally { StreamCoordinator.release(context, replacement) }
+        assertTrue("current Stop failed after replacement", waitUntil(10000) { !serviceRunning() })
     }
 }
 
@@ -73,7 +96,7 @@ class StreamServiceNoWifiTest {
     private fun sh(c: String) = androidx.test.uiautomator.UiDevice.getInstance(instrumentation).executeShellCommand(c)
 
     @Test fun withWifiOffTheServiceStopsAndBindFailsCleanly() {
-        context.startService(Intent(context, StreamService::class.java).setAction(StreamService.ACTION_STOP))
+        context.stopService(Intent(context, StreamService::class.java))
         sh("svc wifi disable")
         try {
             Thread.sleep(4000)

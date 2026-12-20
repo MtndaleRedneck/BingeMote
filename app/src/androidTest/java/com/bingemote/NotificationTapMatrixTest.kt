@@ -41,6 +41,7 @@ class NotificationTapMatrixTest {
         original = MediaControlsService.performTick
         MediaControlsService.performTick = { hits.incrementAndGet() }
         MediaControlsService.disablePeriodicPoll = true
+        MediaControlsService.testVisibleDiscovery = true
     }
     @After fun after() {
         stop()
@@ -49,9 +50,9 @@ class NotificationTapMatrixTest {
         device.executeShellCommand("settings put system haptic_feedback_enabled 1")
         FixtureTeardown.cleanup(ctx)
     }
-    private fun await(what: String, predicate: () -> Boolean) {
+    private fun await(what: String, timeoutMs: Long = 5000, predicate: () -> Boolean) {
         val t0 = System.currentTimeMillis()
-        val end = t0 + 5000
+        val end = t0 + timeoutMs
         while (System.currentTimeMillis() < end) { if (predicate()) return; Thread.sleep(30) }
         // Pre-finally evidence at the failure point; the rule dump runs post-teardown.
         PreconditionDiag.capture("tapmatrix-await", what, t0,
@@ -68,12 +69,12 @@ class NotificationTapMatrixTest {
             "iteration=$tag alive=${MediaControlsService.testServiceAlive} observerSet=${MediaControlsService.requestObservedPoll != null} testPollSet=${MediaControlsService.requestTestPoll != null} stubPollsBefore=$stubBefore stubPollsAfter=${stub?.polls?.get()} (unchanged=pre-HTTP path; increased=completion path - a diagnosis lead, not exoneration)")
         assertTrue("observed poll", observed)
     }
-    private fun activeNotification() = ctx.getSystemService(NotificationManager::class.java)
-        .activeNotifications.singleOrNull { it.packageName == ctx.packageName }?.notification
+    private fun notifications() = ctx.getSystemService(NotificationManager::class.java).activeNotifications
+    private fun activeNotification() = notifications().singleOrNull()?.notification
     private fun awaitCard() {
         await("rendered controls card posted") { activeNotification()?.contentView != null }
     }
-    private fun awaitNoCard() = await("no playback notification") { activeNotification() == null }
+    private fun awaitNoCard() = await("no playback notification", timeoutMs = 8000) { notifications().isEmpty() }
     private fun currentRow(): View {
         awaitCard()
         val n = activeNotification()!!
@@ -116,10 +117,10 @@ class NotificationTapMatrixTest {
             HapticTickTest.seedPrefsPaired(ctx, true, stub.port)
             ctx.startService(Intent(ctx, MediaControlsService::class.java))
             await("service ready startup") { MediaControlsService.requestObservedPoll != null }
-            assertTrue(activeNotification() == null)
+            assertTrue(notifications().isEmpty())
             stub.state = "stopped"
             poll("stopped", stub)
-            assertTrue(activeNotification() == null)
+            assertTrue(notifications().isEmpty())
             stub.state = "paused"
             assertEquals("haptics without a card", 0, hits.get())
             val beforeCommands = stub.commands.size
@@ -148,21 +149,27 @@ class NotificationTapMatrixTest {
             assertTrue(activeNotification()!!.flags and android.app.Notification.FLAG_ONGOING_EVENT != 0)
             assertEquals(ctx.packageName, activeNotification()!!.contentIntent.creatorPackage)
             assertTrue(activeNotification()!!.contentIntent.isActivity)
-            val openApp = activeNotification()!!.contentIntent
             swipeCard("Pause")
             awaitNoCard()
+            // An external app open invokes MainActivity.onStart and its actionless sync.
+            ctx.startActivity(Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            await("app opened to exercise sync") { device.currentPackageName == ctx.packageName }
+            inst.waitForIdleSync()
+            assertTrue("sync must not repost cached Playing", notifications().isEmpty())
+            device.pressHome()
+            stub.state = "paused"
+            poll("paused-after-swiping-playing", stub)
+            assertTrue("changed render key must not repost a dismissed card", notifications().isEmpty())
+            stub.state = "playing"
             poll("restore-playing", stub)
             awaitCard()
-            stub.state = "paused"
-            poll("paused", stub)
-            assertEquals(0, activeNotification()!!.flags and android.app.Notification.FLAG_ONGOING_EVENT)
-            swipeCard("Play")
-            awaitNoCard()
-            poll("stay-dismissed-paused", stub)
-            assertTrue(activeNotification() == null)
+            val title = activeNotification()!!.extras.getCharSequence(android.app.Notification.EXTRA_TITLE).toString()
             device.pressHome()
-            openApp.send()
-            await("notification opens this app") { device.currentPackageName == ctx.packageName }
+            device.openNotification()
+            val body = device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.text(title)), 5000)
+                ?: error("rendered notification title is not visible")
+            body.click()
+            await("rendered notification opens this app") { device.currentPackageName == ctx.packageName }
         } finally { device.pressHome(); stop(); stub.stop() }
     }
     @Test fun connectedAllFiveAcknowledgeOnce() = matrix()
@@ -186,6 +193,53 @@ class NotificationTapMatrixTest {
             assertEquals("commands after the connection died", beforeCommands, stub.commands.size)
         } finally { stop(); stub.stop() }
     }
+    @Test fun cardExpiresDuringAStalledPoll() {
+        val stub = HapticTickTest.StatusStub(); stub.start()
+        val held = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val done = CountDownLatch(1)
+        try {
+            HapticTickTest.seedPrefsPaired(ctx, true, stub.port)
+            ctx.startService(Intent(ctx, MediaControlsService::class.java))
+            await("service ready") { MediaControlsService.requestObservedPoll != null }
+            poll("connected", stub)
+            awaitCard()
+            MediaControlsService.beforePollCommit = { held.countDown(); release.await(10, TimeUnit.SECONDS) }
+            MediaControlsService.requestObservedPoll!! { done.countDown() }
+            assertTrue("poll reached the barrier", held.await(5, TimeUnit.SECONDS))
+            awaitNoCard()
+            assertEquals("card must expire without completion", 1L, done.count)
+        } finally {
+            MediaControlsService.beforePollCommit = null
+            release.countDown()
+            stop(); stub.stop()
+        }
+    }
+
+    @Test fun volumeDoesNotWriteAfterPlaybackEvidenceIsLostDuringItsRead() {
+        val helper = HapticTickTest.StatusStub(AutoSetupCheckTest.HelperTls.context).apply { start() }
+        val stub = HapticTickTest.StatusStub().apply { start() }
+        val held = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            HapticTickTest.seedPrefsPaired(ctx, true, stub.port)
+            HapticTickTest.pairWithHelper(Store(ctx), helper.port, "x")
+            helper.beforeVolumeResponse = { held.countDown(); release.await(6, TimeUnit.SECONDS) }
+            ctx.startService(Intent(ctx, MediaControlsService::class.java))
+            await("service ready") { MediaControlsService.requestObservedPoll != null }
+            poll("connected", stub)
+            val row = currentRow()
+            inst.runOnMainSync { assertTrue(row.findViewById<View>(R.id.btn_vol_up).performClick()) }
+            assertTrue("volume read did not reach the paired PC", held.await(5, TimeUnit.SECONDS))
+            stub.state = "stopped"
+            poll("stopped during volume read", stub)
+            awaitNoCard()
+            release.countDown()
+            Thread.sleep(800)
+            assertEquals("no volume mutation after card withdrawal", 0, helper.volumeWrites.get())
+        } finally { release.countDown(); stop(); helper.stop(); stub.stop() }
+    }
+
     @Test fun coldBackgroundActionDoesNotStartControls() {
         HapticTickTest.seedPrefsPaired(ctx, true, HapticTickTest.deadPort())
         MediaControlsService.testVisibleDiscovery = false
@@ -194,7 +248,7 @@ class NotificationTapMatrixTest {
         try {
             ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction("com.bingemote.action.PLAY_PAUSE"))
             assertTrue("cold action must stop the service", destroyed.await(5, TimeUnit.SECONDS))
-            assertTrue(activeNotification() == null)
+            assertTrue(notifications().isEmpty())
             assertEquals(0, hits.get())
         } finally { MediaControlsService.serviceDestroyed = null }
     }

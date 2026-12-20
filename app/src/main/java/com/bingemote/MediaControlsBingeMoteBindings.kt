@@ -14,33 +14,23 @@ internal object MediaControlsStream {
 
 /** Routes controls to this app's existing playback targets. */
 internal object MediaControlsPlayback {
-    const val repostOnSync = true
-    const val suppressStrikesWhileServing = true
     fun configured(store: Store): Boolean = store.isConfigured
 
-    @Suppress("UNUSED_PARAMETER")
-    fun volumeBy(store: Store, delta: Int, lastStatus: VlcStatus?, onStatus: (VlcStatus) -> Unit): Boolean {
-        // ONE capture owns the whole get->set sequence: a re-pair mid-sequence
-        // drops the rest instead of redirecting it onto the new pairing.
-        val mixer = store.folderPickerRecord() ?: return false
-        val seq = store.pairingSequence()
-        val helper = if (seq != null)
-            try { HelperClient.volumeGet(seq.snapshot.host, seq.snapshot.helperPort, seq.snapshot.helperToken) } catch (_: Exception) { null }
-        else null
-        if (helper != null && seq != null) {
-            if (!seq.isCurrent()) { Diag.cmdsPairingDropped.incrementAndGet(); return false }
-            val win = helper.volume; val winMuted = helper.mute
-            val next = (win + if (delta > 0) 5 else -5).coerceIn(0, 100)
-            HelperClient.volumeSet(seq.snapshot.host, seq.snapshot.helperPort, seq.snapshot.helperToken, next)
-            if (winMuted) {
-                if (!seq.isCurrent()) { Diag.cmdsPairingDropped.incrementAndGet(); return false }
-                HelperClient.volumeMute(seq.snapshot.host, seq.snapshot.helperPort, seq.snapshot.helperToken, false)
-            }
+    /** Relative volume on the record owned by the rendered card. Recheck after every
+     *  blocking read and never rediscover/reselect a target between a read and a write. */
+    fun volumeBy(record: PairedCredential, delta: Int, stillCurrent: () -> Boolean): Boolean {
+        if (!stillCurrent()) return false
+        val helper = try { HelperClient.volumeGet(record.host, record.port, record.token, record) }
+            catch (_: Exception) { null }
+        if (!stillCurrent()) return false
+        if (helper != null) {
+            val next = (helper.volume + if (delta > 0) 5 else -5).coerceIn(0, 100)
+            HelperClient.volumeSet(record.host, record.port, record.token, next, record)
+            if (helper.mute && stillCurrent()) HelperClient.volumeMute(record.host, record.port, record.token, false, record)
         } else {
-            if (store.pairingGeneration != mixer.second) return false
-            val next = (Vlc.mixerVolumeHeld(mixer.first) + delta).coerceIn(0, Vlc.VOLUME_100)
-            if (store.pairingGeneration != mixer.second) return false
-            Vlc.setVolumeHeld(mixer.first, next)
+            val next = (Vlc.mixerVolumeHeld(record) + delta).coerceIn(0, Vlc.VOLUME_100)
+            if (!stillCurrent()) return false
+            Vlc.setVolumeHeld(record, next)
         }
         return true
     }

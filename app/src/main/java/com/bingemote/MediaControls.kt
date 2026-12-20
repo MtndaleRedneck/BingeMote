@@ -108,6 +108,7 @@ class MediaControlsService : Service() {
     // Main-thread lifecycle flag: a Recents-removed task has only borrowed these controls for its live stream.
     private var keptForStreamAfterTaskRemoval = false
     private var lastRender: List<Any?>? = null
+    private var dismissed = false
     /** The notification id THIS instance currently holds foreground on: the solo id alone,
      *  the stream's shared id while a stream serves. Never changes without an immediate
      *  startForeground re-assert on the new id, so foreground state is never dropped. */
@@ -130,7 +131,8 @@ class MediaControlsService : Service() {
         scope.launch {
             try {
                 if (!isCurrentCard(card)) return@launch
-                if (MediaControlsPlayback.volumeBy(Store(this@MediaControlsService), delta, null) { }) refreshNow()
+                val record = card.record ?: return@launch
+                if (MediaControlsPlayback.volumeBy(record, delta) { isCurrentCard(card) }) refreshNow()
             } catch (e: Exception) { if (e is CancellationException) throw e }
         }
     }
@@ -180,7 +182,7 @@ class MediaControlsService : Service() {
 
     private fun isCurrentCard(card: RenderedCard): Boolean = synchronized(this) {
         val store = Store(this)
-        if (destroyed || haltRequested || !playbackConnected() || !store.lockScreenControls ||
+        if (destroyed || haltRequested || dismissed || !foregroundStarted || !playbackConnected() || !store.lockScreenControls ||
             !MediaControls.allowed(this) || store.pairingGeneration != card.generation) return false
         card.status.tapStamp != null && lastStatus?.tapStamp == card.status.tapStamp
     }
@@ -221,9 +223,7 @@ class MediaControlsService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (intent?.action == null && foregroundStarted && !demo) {
-            renderCurrent(force = MediaControlsPlayback.repostOnSync)
-        }
+        if (intent?.action == null && foregroundStarted && !demo) renderCurrent()
         if (!demo && pollJob?.isActive != true) {
             pollJob = scope.launch {
                 while (isActive) {
@@ -338,9 +338,9 @@ class MediaControlsService : Service() {
         stopSelf()
     }
 
-    @Synchronized private fun renderCurrent(force: Boolean = false) {
+    @Synchronized private fun renderCurrent(fromFreshPoll: Boolean = false) {
         val status = lastStatus
-        postMediaNotification(lastPlaying, status?.let { Vlc.displayTitle(it) }, force = force)
+        postMediaNotification(lastPlaying, status?.let { Vlc.displayTitle(it) }, fromFreshPoll = fromFreshPoll)
     }
     private fun refreshNow() { if (!destroyed && !haltRequested) scope.launch { pollOnce() } }
 
@@ -517,7 +517,7 @@ class MediaControlsService : Service() {
                     lastConnectedAt = if (st.suppressPlayback || !cardPlaybackState(st)) 0L else observedAt
                     lastStatus = st
                     lastPlaying = st.playing && !st.suppressPlayback
-                    renderCurrent()
+                    renderCurrent(fromFreshPoll = true)
                     committedObserver?.invoke()
                 }
             }
@@ -534,7 +534,7 @@ class MediaControlsService : Service() {
     private fun cardPlaybackState(status: VlcStatus): Boolean =
         status.playing || status.state.equals("paused", true)
 
-    @Synchronized private fun postMediaNotification(playing: Boolean, title: String?, demo: Boolean = false, force: Boolean = false) {
+    @Synchronized private fun postMediaNotification(playing: Boolean, title: String?, demo: Boolean = false, fromFreshPoll: Boolean = false) {
         if (destroyed || haltRequested) return
         val config = resources.configuration
         val store = Store(this)
@@ -569,11 +569,22 @@ class MediaControlsService : Service() {
         val key = listOf(playing, ongoing, title, inactive, store.skipMainSec, config.uiMode, resources.displayMetrics.densityDpi,
             card?.status?.tapStamp, card?.generation, card?.status?.inputUrl, mixer?.second)
         val nm = getSystemService(NotificationManager::class.java)
-        if (!force && foregroundStarted && fgId == fgTarget && key == lastRender) {
-            // Android 14+ allows a manual swipe on unlocked devices. Restore only
-            // a current playing card; idle, paused and mixer-only cards never retry.
-            if (!ongoing || nm.activeNotifications.any { it.id == fgTarget }) return
+        // The ID may still exist as the stream's fallback, which is not our card.
+        val controlsPresent = lastRender != null && nm.activeNotifications.any {
+            it.id == fgId && it.notification.channelId == CHANNEL_ID
         }
+        if (!demo && foregroundStarted && lastRender != null && !controlsPresent) dismissed = true
+        if (dismissed) {
+            // Even when a title, ID, glyph, or app-open sync changes the render key,
+            // Android 14+ manual swipe only retries on a successful playing poll.
+            if (!fromFreshPoll || !ongoing) {
+                renderedCard.commit(null, null)
+                mixerCard.commit(null, null)
+                return
+            }
+            dismissed = false
+        }
+        if (controlsPresent && foregroundStarted && fgId == fgTarget && key == lastRender) return
         if (nm.getNotificationChannel(CHANNEL_ID) == null) {
             nm.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "Playback", NotificationManager.IMPORTANCE_DEFAULT).apply {
@@ -687,6 +698,9 @@ class MediaControlsService : Service() {
     // Controls may temporarily disappear while a local transfer is live. Leave the
     // shared foreground ID with the stream's own Stop notification, not a placeholder.
     private fun withdrawCard() {
+        if (lastRender != null && getSystemService(NotificationManager::class.java).activeNotifications.none {
+                it.id == fgId && it.notification.channelId == CHANNEL_ID
+            }) dismissed = true
         renderedCard.commit(null, null)
         mixerCard.commit(null, null)
         mainHandler.removeCallbacks(reevaluateFreshness)
