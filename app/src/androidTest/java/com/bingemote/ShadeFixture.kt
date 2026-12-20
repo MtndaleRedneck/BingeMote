@@ -9,10 +9,11 @@ import org.junit.Assert.assertTrue
 
 /** Device fixture: anchor physical gestures to the actual SystemUI row. */
 internal object ShadeFixture {
+    fun rowSelector(glyph: String) = By.res("com.android.systemui", "expandableNotificationRow")
+        .hasDescendant(By.desc(glyph))
+
     fun row(device: UiDevice, glyph: String, timeout: Long = 2500L): UiObject2 {
-        val selector = By.res("com.android.systemui", "expandableNotificationRow")
-            .hasDescendant(By.desc(glyph))
-        return device.wait(Until.findObject(selector), timeout)
+        return device.wait(Until.findObject(rowSelector(glyph)), timeout)
             ?: error("No actual notification row with $glyph")
     }
 
@@ -35,15 +36,18 @@ internal object ShadeFixture {
         return Point(x, y)
     }
 
-    fun swipeLeft(device: UiDevice, glyph: String) {
+    fun swipeAcrossBody(device: UiDevice, glyph: String) {
         val row = row(device, glyph)
         val bounds = row.visibleBounds
-        val y = header(row).visibleCenter.y
-        check(y in bounds.top until bounds.bottom && bounds.width() > 24)
-        // Start inside the card's text/header band, away from media buttons.
-        // Carry it across the row, outside the left card edge.
-        val start = bounds.right - (bounds.width() / 8).coerceAtLeast(12)
-        val end = (bounds.left - bounds.width() / 20).coerceAtLeast(2)
-        assertTrue("horizontal drag issued on the actual notification row", device.swipe(start, y, end, y, 15))
+        val start = bodyPoint(row)
+        val endX = bounds.right - 3
+        check(start.x >= device.displayWidth / 12 && endX < device.displayWidth &&
+            endX - start.x >= bounds.width() * 3 / 4) {
+            "No safe full-row swipe from $start to $endX in $bounds"
+        }
+        // Start in the same blank body space that is physically tappable. The
+        // old start was inside the expand target on Playing, or Forward on Paused.
+        assertTrue("horizontal drag issued across the actual notification body",
+            device.swipe(start.x, start.y, endX, start.y, 15))
     }
 }
