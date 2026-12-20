@@ -221,6 +221,7 @@ class HapticTickTest {
         fun mark(what: String) { reqLog += "${System.currentTimeMillis()} MARK $what" }
         @Volatile var state = "paused"
         @Volatile var tapStamp = STUB_TAP_STAMP
+        @Volatile var playlistInconclusive = false
         @Volatile var filename = "demo.mkv"
         @Volatile var commandDelayMs = 0L
         @Volatile var statusDelayMs = 0L
@@ -388,7 +389,7 @@ class HapticTickTest {
                                         // failAuth/failStatus above already break this page too, and it answers
                                         // with the same delay as a status page so poll timing stays faithful.
                                         if (statusDelayMs > 0) Thread.sleep(statusDelayMs)
-                                        val pb = if (state == "stopped") "{}" else
+                                        val pb = if (state == "stopped" || playlistInconclusive) "{}" else
                                             """{"uri":"$STUB_ITEM_URI","itemId":$STUB_ITEM_ID,"tapStamp":"$tapStamp"}"""
                                         reqLog += "${System.currentTimeMillis()} RESP 200 playlist"
                                         val out = sock.getOutputStream()

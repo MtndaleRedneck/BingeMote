@@ -4,19 +4,26 @@ package com.bingemote
  * attempted notification posts cannot renew an unresolved ordinary episode. */
 internal class SharedStopBudget {
     private var spent = false
-    private var lastObservedEligible: Boolean? = null
+    data class VerifiedPlayback(val item: List<Any?>, val playing: Boolean)
+    private var lastVerifiedPlayback: VerifiedPlayback? = null
 
-    fun start(genuineSwipe: Boolean): Boolean {
-        if (!genuineSwipe && spent) return false
+    enum class Trigger { RECONCILE, FOREGROUND_EXIT, USER_CLEAR }
+
+    fun start(trigger: Trigger): Boolean {
+        if (trigger == Trigger.RECONCILE && spent) return false
         spent = true
         return true
     }
 
-    fun observed(eligible: Boolean) {
-        // A new confirmed eligible playback run can later suffer a distinct
-        // loss. Repeated healthy or absent snapshots are not new episodes.
-        if (eligible && lastObservedEligible == false) spent = false
-        lastObservedEligible = eligible
+    fun observed(playback: VerifiedPlayback?) {
+        // Inconclusive, missing, unowned and superseded reads give no positive
+        // evidence. Keep the last actually verified item and playback state.
+        if (playback == null) return
+        val previous = lastVerifiedPlayback
+        if (playback.playing && previous != null && (!previous.playing || playback.item != previous.item)) {
+            spent = false // verified resume or changed actively playing item
+        }
+        lastVerifiedPlayback = playback
     }
 
     fun interacted() { spent = false }

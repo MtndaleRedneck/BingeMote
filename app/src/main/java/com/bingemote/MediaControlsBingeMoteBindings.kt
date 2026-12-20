@@ -9,12 +9,14 @@ internal object MediaControlsStream {
     val active get() = StreamService.serving
     fun identityPin() = StreamTls.pinHex()
     fun attached() = StreamService.controlsAttached()
-    fun detached() = StreamService.controlsDetached()
+    fun detached(generation: String) = StreamService.controlsDetached(generation)
+    fun ownerRelinquished(generation: String) = StreamService.controlsOwnerRelinquished(generation)
     fun generation() = StreamService.currentNotificationGeneration()
     fun beginStopFirst(generation: String, serial: Long) = StreamService.controlsSwiped(generation, serial)
     fun interacted(generation: String, serial: Long) = StreamService.controlsInteracted(generation, serial)
     fun stopFirstActive() = StreamService.controlsReplacementBlocked()
-    fun observedEligibility(generation: String, eligible: Boolean) = StreamService.observedControlsEligibility(generation, eligible)
+    fun observedPlayback(generation: String, playback: SharedStopBudget.VerifiedPlayback) =
+        StreamService.observedControlsPlayback(generation, playback)
 }
 
 /** Routes controls to this app's existing playback targets. */

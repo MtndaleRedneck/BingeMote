@@ -5,25 +5,44 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SharedStopBudgetTest {
-    @Test fun repeatedPausedPollsAndShedUpdatesDoNotRenewAnUnresolvedEpisode() {
+    @Test fun samePausedItemAfterInconclusivePollDoesNotRenewTheEpisode() {
         val b = SharedStopBudget()
-        b.observed(true)
-        assertTrue(b.start(genuineSwipe = false))
-        repeat(6) { b.observed(true); assertFalse(b.start(genuineSwipe = false)) }
-        repeat(6) { b.observed(false); assertFalse(b.start(genuineSwipe = false)) }
-        b.observed(true)
-        assertTrue(b.start(genuineSwipe = false))
-        assertFalse(b.start(genuineSwipe = false))
+        val paused = SharedStopBudget.VerifiedPlayback(listOf("same item"), false)
+        b.observed(paused)
+        assertTrue(b.start(SharedStopBudget.Trigger.RECONCILE))
+        repeat(6) {
+            b.observed(null)
+            b.observed(paused)
+            assertFalse(b.start(SharedStopBudget.Trigger.RECONCILE))
+        }
+        val playing = paused.copy(playing = true)
+        b.observed(playing)
+        assertTrue(b.start(SharedStopBudget.Trigger.RECONCILE))
+        b.observed(null)
+        b.observed(playing)
+        assertFalse(b.start(SharedStopBudget.Trigger.RECONCILE))
+        b.observed(playing.copy(item = listOf("new verified item")))
+        assertTrue(b.start(SharedStopBudget.Trigger.RECONCILE))
     }
 
     @Test fun actualClearAndActualInteractionAreIndependentPositiveEvidence() {
         val b = SharedStopBudget()
-        assertTrue(b.start(genuineSwipe = false))
-        assertFalse(b.start(genuineSwipe = false))
-        assertTrue(b.start(genuineSwipe = true))
-        assertFalse(b.start(genuineSwipe = false))
+        assertTrue(b.start(SharedStopBudget.Trigger.RECONCILE))
+        assertFalse(b.start(SharedStopBudget.Trigger.RECONCILE))
+        assertTrue(b.start(SharedStopBudget.Trigger.USER_CLEAR))
+        assertFalse(b.start(SharedStopBudget.Trigger.RECONCILE))
         b.interacted()
-        assertTrue(b.start(genuineSwipe = false))
-        assertFalse(b.start(genuineSwipe = false))
+        assertTrue(b.start(SharedStopBudget.Trigger.RECONCILE))
+        assertFalse(b.start(SharedStopBudget.Trigger.RECONCILE))
+    }
+    @Test fun distinctForegroundExitIsNotAnUnprovedSnapshotRetry() {
+        val b = SharedStopBudget()
+        val same = SharedStopBudget.VerifiedPlayback(listOf("same item"), true)
+        b.observed(same)
+        assertTrue(b.start(SharedStopBudget.Trigger.FOREGROUND_EXIT))
+        b.observed(same)
+        assertFalse(b.start(SharedStopBudget.Trigger.RECONCILE))
+        assertTrue(b.start(SharedStopBudget.Trigger.FOREGROUND_EXIT))
+        assertFalse(b.start(SharedStopBudget.Trigger.RECONCILE))
     }
 }

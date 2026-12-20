@@ -148,14 +148,19 @@ class StreamService : Service() {
      *  destroyed instance, never a refused one. */
     private fun canAssertCard(): Boolean = !destroyed && !fgRefused && token.isCurrent(this, stamp)
 
-    private fun onControlsDetached() = beginStopFirst(null)
+    private fun onControlsDetached(ownershipEnded: Boolean) = beginStopFirst(null, ownershipEnded)
 
     /** A genuine clear can cancel another same-key submission. Don't read the
      * merged app snapshot or infer delivery from startForeground returning.
      * One ID, three bounded assertions; controls wait until after the last one. */
-    private fun beginStopFirst(swipeSerial: Long?) {
+    private fun beginStopFirst(swipeSerial: Long?, ownershipEnded: Boolean = false) {
         if (!canAssertCard() || (stopFirstActive && swipeSerial == null)) return
-        if (!stopBudget.start(genuineSwipe = swipeSerial != null)) return
+        val trigger = when {
+            swipeSerial != null -> com.bingemote.SharedStopBudget.Trigger.USER_CLEAR
+            ownershipEnded -> com.bingemote.SharedStopBudget.Trigger.FOREGROUND_EXIT
+            else -> com.bingemote.SharedStopBudget.Trigger.RECONCILE
+        }
+        if (!stopBudget.start(trigger)) return
         fallbackHandler.removeCallbacks(stopFirstRetry)
         fallbackHandler.removeCallbacks(stopFirstDone)
         stopFirstActive = true
@@ -336,9 +341,14 @@ class StreamService : Service() {
         /** Called by the controls service AFTER its stopForeground removed the shared card:
          *  the serving instance re-asserts its own card on the id it already holds foreground
          *  on. Main-thread only; stale generations and destroyed instances no-op. */
-        internal fun controlsDetached() {
-            val svc = token.current() ?: return
-            svc.onControlsDetached()
+        internal fun controlsDetached(generation: String? = currentNotificationGeneration()) {
+            token.current()?.takeIf { it.notificationGeneration == generation }?.onControlsDetached(ownershipEnded = false)
+        }
+
+        /** MediaControlsService calls this only after relinquishing its shared
+         * foreground hold in onDestroy, not when a queried row seems absent. */
+        internal fun controlsOwnerRelinquished(generation: String) {
+            token.current()?.takeIf { it.notificationGeneration == generation }?.onControlsDetached(ownershipEnded = true)
         }
 
         internal fun currentNotificationGeneration(): String? =
@@ -355,9 +365,9 @@ class StreamService : Service() {
             token.current()?.takeIf { it.notificationGeneration == generation }?.onControlsInteracted(serial)
         }
 
-        internal fun observedControlsEligibility(generation: String, eligible: Boolean) {
+        internal fun observedControlsPlayback(generation: String, playback: com.bingemote.SharedStopBudget.VerifiedPlayback) {
             token.current()?.takeIf { it.notificationGeneration == generation && it.canAssertCard() }
-                ?.stopBudget?.observed(eligible)
+                ?.stopBudget?.observed(playback)
         }
 
         /** Debug-build test seam ONLY (BuildConfig.DEBUG gate at the use): the instrumented test sets and resets it. Not production state. */

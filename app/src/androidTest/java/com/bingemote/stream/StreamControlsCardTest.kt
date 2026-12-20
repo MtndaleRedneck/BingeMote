@@ -426,8 +426,13 @@ class StreamControlsCardTest {
         var bound: StreamCoordinator.Bound? = null
         fun poll() {
             val done = java.util.concurrent.CountDownLatch(1)
-            MediaControlsService.requestObservedPoll!! { done.countDown() }
-            assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            val committed = java.util.concurrent.CountDownLatch(1)
+            MediaControlsService.pollCommitted = { committed.countDown() }
+            try {
+                MediaControlsService.requestObservedPoll!! { done.countDown() }
+                assertTrue("poll finished", done.await(5, java.util.concurrent.TimeUnit.SECONDS))
+                assertTrue("successful sample reached the renderer", committed.await(1, java.util.concurrent.TimeUnit.SECONDS))
+            } finally { MediaControlsService.pollCommitted = null }
         }
         try {
             device.executeShellCommand("wm dismiss-keyguard")
@@ -454,8 +459,13 @@ class StreamControlsCardTest {
             waitFor("ordinary unanswered phase finished", 8000, { barDiag() }) {
                 !StreamService.controlsReplacementBlocked() && StreamService.testEvents.count { it == "stop-first-attempt" } == 3
             }
-            repeat(3) { poll() }
-            assertFalse("unchanged Paused observations cannot renew ordinary retries", StreamService.controlsReplacementBlocked())
+            repeat(2) {
+                stub.playlistInconclusive = true
+                poll()
+                stub.playlistInconclusive = false
+                poll()
+            }
+            assertFalse("inconclusive and the same committed Paused item cannot renew ordinary retries", StreamService.controlsReplacementBlocked())
             org.junit.Assert.assertEquals(3, StreamService.testEvents.count { it == "stop-first-attempt" })
             assertFalse(com.bingemote.PlaybackCardDismissal.isDismissed(ctx))
         } finally {
@@ -463,6 +473,51 @@ class StreamControlsCardTest {
             MediaControlsService.ignoreDeleteDeliveryForTest = false
             MediaControlsService.ignoredDeleteForTest = null
             StreamService.testDropStopAssertions = 0
+            MediaControlsService.disablePeriodicPoll = false
+            ctx.stopService(bar)
+            bound?.let { StreamCoordinator.release(ctx, it) }
+            ctx.stopService(stream)
+            HapticTickTest.clearPairingAndPrefs(ctx)
+            stub.stop()
+        }
+    }
+
+    @Test fun heldSoloStatusCannotBeCommittedToANewStreamGeneration() {
+        val stub = HapticTickTest.StatusStub().apply { state = "playing"; start() }
+        val bar = Intent(ctx, MediaControlsService::class.java)
+        val stream = Intent(ctx, StreamService::class.java)
+        val held = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val finished = java.util.concurrent.CountDownLatch(1)
+        val committed = java.util.concurrent.atomic.AtomicInteger()
+        var bound: StreamCoordinator.Bound? = null
+        try {
+            HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
+            MediaControlsService.disablePeriodicPoll = true
+            ctx.startService(bar)
+            waitFor("solo discovery ready", 5000, { barDiag() }) { MediaControlsService.requestObservedPoll != null }
+            MediaControlsService.beforePollCommit = { held.countDown(); release.await(10, java.util.concurrent.TimeUnit.SECONDS) }
+            MediaControlsService.pollCommitted = { committed.incrementAndGet() }
+            MediaControlsService.requestObservedPoll!! { finished.countDown() }
+            assertTrue("positive sample captured before the stream starts", held.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            bound = runBlocking { StreamCoordinator.bind(ctx) }
+            waitFor("new generation owns shared Stop", 5000, { barDiag() }) {
+                StreamService.serving && card(StreamService.NOTIF_ID)?.actions?.any { it.title.toString() == "Stop" } == true
+            }
+            release.countDown()
+            assertTrue("held sample returned after the stream started", finished.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            org.junit.Assert.assertEquals("pre-generation evidence never commits", 0, committed.get())
+            assertFalse(controlsCardOn(StreamService.NOTIF_ID))
+            MediaControlsService.beforePollCommit = null
+            val newDone = java.util.concurrent.CountDownLatch(1)
+            MediaControlsService.requestObservedPoll!! { newDone.countDown() }
+            assertTrue(newDone.await(5, java.util.concurrent.TimeUnit.SECONDS))
+            assertTrue("a poll matching the new live generation commits", committed.get() == 1)
+            waitFor("fresh same-generation controls may attach", 5000, { barDiag() }) { controlsCardOn(StreamService.NOTIF_ID) }
+        } finally {
+            release.countDown()
+            MediaControlsService.beforePollCommit = null
+            MediaControlsService.pollCommitted = null
             MediaControlsService.disablePeriodicPoll = false
             ctx.stopService(bar)
             bound?.let { StreamCoordinator.release(ctx, it) }
@@ -554,6 +609,18 @@ class StreamControlsCardTest {
             waitFor("controls row back on the shared id", 25_000, { barDiag() }) {
                 controlsCardOn(StreamService.NOTIF_ID)
             }
+            // No item, state or action changed. A different controller instance's
+            // actual foreground exit nevertheless warrants its own Stop repair.
+            StreamService.testEvents.removeAll { it == "stop-first-attempt" }
+            ctx.stopService(bar)
+            waitFor("second independently detached owner gets all three assertions", 8000, { barDiag() }) {
+                StreamService.testEvents.count { it == "stop-first-attempt" } == 3 &&
+                    !StreamService.controlsReplacementBlocked() &&
+                    card(StreamService.NOTIF_ID)?.actions?.any { it.title.toString() == "Stop" } == true
+            }
+            assertTrue("live stream remains active through both owner exits", StreamService.serving)
+            assertTrue(ctx.startService(bar) != null)
+            waitFor("third controller instance reattaches", 25_000, { barDiag() }) { controlsCardOn(StreamService.NOTIF_ID) }
             val retiredStreamDelete = card(StreamService.NOTIF_ID)!!.deleteIntent
             StreamCoordinator.release(ctx, bound)
             bound = null

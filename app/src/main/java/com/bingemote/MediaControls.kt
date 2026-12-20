@@ -127,6 +127,7 @@ class MediaControlsService : Service() {
      *  the stream's shared id while a stream serves. Never changes without an immediate
      *  startForeground re-assert on the new id, so foreground state is never dropped. */
     @Volatile private var fgId = NOTIF_ID
+    private var heldStreamGeneration: String? = null
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -504,11 +505,12 @@ class MediaControlsService : Service() {
             observer?.invoke()
         }
     }
-    private suspend fun recordPollFailure(epoch: Long, observer: (() -> Unit)?) {
+    private suspend fun recordPollFailure(epoch: Long, streamGeneration: String?, observer: (() -> Unit)?) {
         observer?.invoke()
         kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
             synchronized(this@MediaControlsService) {
-                if (destroyed || epoch != pollVersion.get() || pendingPlayback > 0) return@synchronized
+                if (destroyed || epoch != pollVersion.get() || pendingPlayback > 0 ||
+                    streamGeneration != MediaControlsStream.generation()) return@synchronized
                 lastConnectedAt = 0L
                 observedAt = 0L
                 lastStatus = null
@@ -539,16 +541,17 @@ class MediaControlsService : Service() {
             val commitObserver = if (BuildConfig.DEBUG) beforePollCommit else null
             val committedObserver = if (BuildConfig.DEBUG) pollCommitted else null
             val queryGeneration = store.pairingGeneration
+            val queryStreamGeneration = MediaControlsStream.generation()
             val playback = MediaControlsPlayback.statusQuery(store)
             val st = try {
                 if (playback.retry) twiceIO(playback.status) else playback.status()
             } catch (e: Vlc.BadAuth) {
                 // The one automatic heal: adopt the PC's current password once; never push ours.
                 val healed = playback.heal()
-                recordPollFailure(epoch, if (healed) null else failureObserver)
+                recordPollFailure(epoch, queryStreamGeneration, if (healed) null else failureObserver)
                 return
             } catch (e: Exception) { if (e is CancellationException) throw e;
-                recordPollFailure(epoch, failureObserver)
+                recordPollFailure(epoch, queryStreamGeneration, failureObserver)
                 return
             }
             if (epoch != pollVersion.get()) return
@@ -558,7 +561,8 @@ class MediaControlsService : Service() {
             kotlinx.coroutines.withContext(Dispatchers.Main.immediate) {
                 synchronized(this@MediaControlsService) {
                     if (destroyed || haltRequested || epoch != pollVersion.get() || pendingPlayback > 0) return@synchronized
-                    if (store.pairingGeneration != queryGeneration) return@synchronized
+                    if (store.pairingGeneration != queryGeneration ||
+                        queryStreamGeneration != MediaControlsStream.generation()) return@synchronized
                     observedGeneration = queryGeneration
                     observedAt = android.os.SystemClock.elapsedRealtime()
                     scheduleFreshnessCheck()
@@ -605,8 +609,9 @@ class MediaControlsService : Service() {
             RenderedCard(observedGeneration, it, playing, store.skipMainSec, record)
         }
         val streamGeneration = MediaControlsStream.generation()
-        if (fromFreshPoll && streamGeneration != null) {
-            MediaControlsStream.observedEligibility(streamGeneration, card != null || mixer != null)
+        if (fromFreshPoll && streamGeneration != null && card != null) {
+            val item = listOf("vlc", card.generation, card.status.tapStamp)
+            MediaControlsStream.observedPlayback(streamGeneration, SharedStopBudget.VerifiedPlayback(item, card.status.playing))
         }
         if (card == null && mixer == null && !demo) {
             withdrawCard()
@@ -828,6 +833,7 @@ class MediaControlsService : Service() {
             return false
         }
         fgId = targetId
+        heldStreamGeneration = if (targetId == MediaControlsStream.notificationId) MediaControlsStream.generation() else null
         if (wasForeground && oldId != targetId) nm.cancel(oldId)
         foregroundStarted = true
         foregroundUp = true
@@ -921,9 +927,10 @@ class MediaControlsService : Service() {
     /** Missing shared controls must not leave a live stream without its own Stop card.
      *  The stream can reassert only its own already-foreground notification. */
     private fun restoreMissingStreamFallback(force: Boolean = false) {
-        if (!MediaControlsStream.active || fgId != MediaControlsStream.notificationId) return
+        val generation = heldStreamGeneration ?: return
+        if (fgId != MediaControlsStream.notificationId || generation != MediaControlsStream.generation()) return
         val nm = getSystemService(NotificationManager::class.java)
-        if (force || nm.activeNotifications.none { it.id == fgId }) MediaControlsStream.detached()
+        if (force || nm.activeNotifications.none { it.id == fgId }) MediaControlsStream.detached(generation)
     }
 
     // Controls may temporarily disappear while a local transfer is live. Leave the
@@ -944,13 +951,14 @@ class MediaControlsService : Service() {
         attemptedPlayingSerial = 0L
         stopFirstRecovery = false
         if (foregroundStarted && fgId == MediaControlsStream.notificationId && MediaControlsStream.active) {
-            if (hadCard) MediaControlsStream.detached()
+            if (hadCard) heldStreamGeneration?.let(MediaControlsStream::detached)
             return
         }
         if (foregroundStarted) stopForeground(STOP_FOREGROUND_REMOVE)
         foregroundStarted = false
         foregroundUp = false
         fgId = NOTIF_ID
+        heldStreamGeneration = null
         if (!MediaControls.canDiscover()) stopDiscovery()
     }
 
@@ -1000,7 +1008,10 @@ class MediaControlsService : Service() {
         // owns the retained ID and will remove it on its own stop.
         if (keepStreamCard) {
             stopForeground(STOP_FOREGROUND_DETACH)
-            MediaControlsStream.detached()
+            // This instance genuinely relinquished a foreground hold; it is
+            // a distinct local event even if the platform never showed a row.
+            // Only its captured live stream may receive the bounded repair.
+            heldStreamGeneration?.let(MediaControlsStream::ownerRelinquished)
         } else stopForeground(STOP_FOREGROUND_REMOVE)
         mainHandler.removeCallbacks(reevaluateFreshness)
         scope.cancel()
