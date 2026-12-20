@@ -111,13 +111,14 @@ class StreamControlsCardTest {
             val y = pause.visibleCenter.y
             assertTrue(device.swipe(device.displayWidth * 8 / 10, y, device.displayWidth / 20, y, 10))
             stub.state = "paused"
-            poll()
-            poll()
-            waitFor("only the real Stop card after swipe", 8000, { barDiag() }) {
-                val n = card(StreamService.NOTIF_ID)
-                n != null && n.contentView == null && n.actions?.any { it.title.toString() == "Stop" } == true && !ids().contains(101)
+            repeat(2) { i ->
+                poll()
+                waitFor("real Stop after paused result ${i + 1}", 8000, { barDiag() }) {
+                    val n = card(StreamService.NOTIF_ID)
+                    n != null && n.contentView == null && n.actions?.any { it.title.toString() == "Stop" } == true && !ids().contains(101)
+                }
+                assertTrue("paused polls cannot strand the stream", StreamService.serving && StreamService.testForegroundActive)
             }
-            assertTrue("paused polls cannot strand the stream", StreamService.serving && StreamService.testForegroundActive)
         } finally {
             device.pressHome()
             MediaControlsService.disablePeriodicPoll = false

@@ -13,6 +13,7 @@ MATRIX_CLASS = "com.bingemote.NotificationTapMatrixTest"
 MATRIX_ALIASES = {
     "startupAndStoppedPollDoNotPostUntilPlaybackIsVerified": "matrix_startup",
     "playingCardRestoresAfterRemovalButPausedDoesNot": "matrix_playing_restore",
+    "serviceTeardownRecordsSwipedCardEvenWithoutDeleteDelivery": "matrix_swipe_teardown",
     "cardExpiresDuringAStalledPoll": "matrix_expiry",
     "volumeDoesNotWriteAfterPlaybackEvidenceIsLostDuringItsRead": "matrix_volume_expiry",
     "coldBackgroundActionDoesNotStartControls": "matrix_cold_action",
