@@ -10,6 +10,9 @@ internal object MediaControlsStream {
     fun identityPin() = StreamTls.pinHex()
     fun attached() = StreamService.controlsAttached()
     fun detached() = StreamService.controlsDetached()
+    fun generation() = StreamService.currentNotificationGeneration()
+    fun beginStopFirst(generation: String) = StreamService.controlsSwiped(generation)
+    fun stopFirstActive() = StreamService.controlsReplacementBlocked()
 }
 
 /** Routes controls to this app's existing playback targets. */

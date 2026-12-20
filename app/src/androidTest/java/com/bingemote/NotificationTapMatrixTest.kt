@@ -343,12 +343,23 @@ class NotificationTapMatrixTest {
             val first = activeNotification()!!.deleteIntent
             stub.tapStamp = "f".repeat(64)
             stub.filename = "replacement.mkv"
-            poll("replacement item", stub)
+            MediaControlsService.suppressPlayingSubmissionForTest = true
+            poll("replacement submitted but old row retained", stub)
+            assertEquals(first, activeNotification()!!.deleteIntent)
+            inst.runOnMainSync { MediaControlsService.renderActionlessForTest() }
+            assertTrue("actionless render cannot tear down a healthy pending replacement", MediaControlsService.testServiceAlive)
+            assertEquals(first, activeNotification()!!.deleteIntent)
+            MediaControlsService.suppressPlayingSubmissionForTest = false
+            Thread.sleep(1600) // elapsed retry threshold, not display proof
+            poll("fresh retry for replacement item", stub)
             await("fresh replacement remains foreground while backgrounded") {
                 activeNotification()?.let { it.deleteIntent != first && it.contentView != null } == true
             }
             assertTrue(MediaControlsService.testServiceAlive)
-        } finally { stop(); stub.stop() }
+        } finally {
+            MediaControlsService.suppressPlayingSubmissionForTest = false
+            stop(); stub.stop()
+        }
     }
 
     @Test fun capPreservesTheCompatibleRetainedRowAndItsAction() {
@@ -369,7 +380,18 @@ class NotificationTapMatrixTest {
             assertTrue(MediaControlsService.testServiceAlive)
             inst.runOnMainSync { assertTrue(row.findViewById<View>(R.id.btn_forward).performClick()) }
             await("compatible retained row remains actionable") { stub.commands.any { it.contains("command=seek") } }
+            stub.state = "paused"
+            poll("actual Paused state while cap remains full", stub)
+            await("new state supersedes old row even at cap") {
+                activeNotification()?.let { it.deleteIntent != originalDelete && it.contentView != null } == true
+            }
+            device.openNotification()
+            val play = device.findObject(androidx.test.uiautomator.UiSelector().description("Play"))
+            assertTrue("Paused publishes a real visible Play button", play.waitForExists(5000))
+            play.click()
+            await("button resumes the same item") { stub.state == "playing" }
         } finally {
+            device.pressHome()
             MediaControlsService.issuedFrameLimitForTest = 96
             stop(); stub.stop()
         }

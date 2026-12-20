@@ -48,7 +48,8 @@ class StreamService : Service() {
     @Volatile private var fgRefused = false
     /** This instance's generation stamp, claimed first in onCreate and released first in onDestroy. */
     private var stamp = 0L
-    private val stopUri = android.net.Uri.fromParts("stream-session", java.util.UUID.randomUUID().toString(), null)
+    private val notificationGeneration = java.util.UUID.randomUUID().toString()
+    private val stopUri = android.net.Uri.fromParts("stream-session", notificationGeneration, null)
     private var stopReceiverRegistered = false
     private val stopReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
@@ -60,17 +61,14 @@ class StreamService : Service() {
     /** The MIN card, kept so it can be re-asserted when the controls card goes away mid-stream. */
     private var card: Notification? = null
     private val fallbackHandler = android.os.Handler(android.os.Looper.getMainLooper())
-    private var fallbackChecks = 0
-    private val fallbackRetry = object : Runnable {
-        override fun run() {
-            if (destroyed || fgRefused || !token.isCurrent(this@StreamService, stamp)) return
-            // App queries can see a queued row, so a matching snapshot is only a
-            // reason to skip this retry, not to cancel the later bounded check.
-            val nm = getSystemService(NotificationManager::class.java)
-            if (nm.activeNotifications.none { it.id == NOTIF_ID && it.tag == null }) {
-                reassertStreamCard()
-            }
-            if (--fallbackChecks > 0) fallbackHandler.postDelayed(this, 2000)
+    private var stopFirstActive = false
+    private val stopFirstRetry = Runnable {
+        if (canAssertCard() && stopFirstActive) assertStopInPhase()
+    }
+    private val stopFirstDone = Runnable {
+        if (canAssertCard() && stopFirstActive) {
+            stopFirstActive = false
+            com.bingemote.MediaControlsService.peerStopFirstFinished(notificationGeneration)
         }
     }
     private var wifiLock: WifiManager.WifiLock? = null
@@ -149,17 +147,33 @@ class StreamService : Service() {
      *  This is a foreground-to-foreground update, never a promotion from the background, so it
      *  cannot hit the background-start restriction. Guards: only the live generation, never a
      *  destroyed instance, never a refused one. */
+    private fun canAssertCard(): Boolean = !destroyed && !fgRefused && token.isCurrent(this, stamp)
+
     private fun onControlsDetached() {
-        if (destroyed || fgRefused || !token.isCurrent(this, stamp)) return
-        reassertStreamCard()
-        armFallbackCheck()
+        if (canAssertCard() && !stopFirstActive) reassertStreamCard()
     }
 
-    private fun armFallbackCheck() {
-        if (destroyed || fgRefused || !token.isCurrent(this, stamp)) return
-        fallbackHandler.removeCallbacks(fallbackRetry)
-        fallbackChecks = 2
-        fallbackHandler.postDelayed(fallbackRetry, 1000)
+    /** A genuine clear can cancel another same-key submission. Don't read the
+     * merged app snapshot or infer delivery from startForeground returning.
+     * One ID, three bounded assertions; controls wait until after the last one. */
+    private fun beginStopFirst() {
+        if (!canAssertCard()) return
+        fallbackHandler.removeCallbacks(stopFirstRetry)
+        fallbackHandler.removeCallbacks(stopFirstDone)
+        stopFirstActive = true
+        assertStopInPhase()
+        fallbackHandler.postDelayed(stopFirstRetry, 900)
+        fallbackHandler.postDelayed(stopFirstRetry, 1900)
+        fallbackHandler.postDelayed(stopFirstDone, 2350)
+    }
+
+    private fun assertStopInPhase() {
+        ev("stop-first-attempt")
+        if (com.bingemote.BuildConfig.DEBUG && testDropStopAssertions > 0) {
+            testDropStopAssertions--
+            return
+        }
+        reassertStreamCard()
     }
 
     private fun reassertStreamCard() {
@@ -252,7 +266,8 @@ class StreamService : Service() {
         // Invalidate FIRST: after these two lines no peer callback can reach this instance,
         // and a queued stale runnable is provably a no-op (ServingTokenTest).
         destroyed = true
-        fallbackHandler.removeCallbacks(fallbackRetry)
+        fallbackHandler.removeCallbacks(stopFirstRetry)
+        fallbackHandler.removeCallbacks(stopFirstDone)
         token.release(this, stamp)
         if (stopReceiverRegistered) unregisterReceiver(stopReceiver)
         if (com.bingemote.BuildConfig.DEBUG) testForegroundActive = false
@@ -308,8 +323,19 @@ class StreamService : Service() {
             svc.onControlsDetached()
         }
 
+        internal fun currentNotificationGeneration(): String? =
+            token.current()?.takeIf { it.canAssertCard() }?.notificationGeneration
+
+        internal fun controlsReplacementBlocked(): Boolean =
+            token.current()?.let { it.canAssertCard() && it.stopFirstActive } == true
+
+        internal fun controlsSwiped(generation: String) {
+            token.current()?.takeIf { it.notificationGeneration == generation }?.beginStopFirst()
+        }
+
         /** Debug-build test seam ONLY (BuildConfig.DEBUG gate at the use): the instrumented test sets and resets it. Not production state. */
         @Volatile internal var testForegroundRefusal = false
+        @Volatile internal var testDropStopAssertions = 0
         /** Debug-build test seam ONLY (writes are BuildConfig.DEBUG-gated at each boundary): mirrors this
          *  service's foreground state - set at the successful promotion, cleared in onDestroy - so the
          *  instrumented test can assert foreground is HELD across the controls handoff. Not production state. */

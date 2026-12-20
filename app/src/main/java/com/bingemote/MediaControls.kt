@@ -112,10 +112,13 @@ class MediaControlsService : Service() {
     private var lastRender: List<Any?>? = null
     private var possibleDismissal = false
     private var actionLifetime = 0L
-    private data class IssuedFrame(val card: RenderedCard?, val mixer: MixerCard?, val playingSample: Boolean)
+    private data class IssuedFrame(val card: RenderedCard?, val mixer: MixerCard?, val playingSample: Boolean,
+                                   val streamGeneration: String?)
     private data class Submission(val key: List<Any?>, val id: Int, val serial: Long, val notification: Notification)
     private var submission: Submission? = null
     private var stopFirstRecovery = false
+    private var needsPostStreamObservation = false
+    private var issuedDomain: List<Any?>? = null
     private val issuedFrames = LinkedHashMap<Long, IssuedFrame>()
     private var renderedSerial = 0L // latest attempted logical render, never proof of SystemUI posting
     private var attemptedPlayingSerial = 0L
@@ -206,7 +209,8 @@ class MediaControlsService : Service() {
         val store = Store(this)
         if (destroyed || haltRequested || possibleDismissal || !foregroundStarted || !playbackConnected() ||
             !store.lockScreenControls || !MediaControls.allowed(this) || store.pairingGeneration != card.generation ||
-            card.serial <= PlaybackCardDismissal.dismissedThrough(this)) return false
+            card.serial <= PlaybackCardDismissal.dismissedThrough(this) ||
+            lastStatus?.playing != card.status.playing) return false
         card.status.tapStamp != null && lastStatus?.tapStamp == card.status.tapStamp
     }
 
@@ -265,7 +269,7 @@ class MediaControlsService : Service() {
         if (recognized && volume) {
             val entry = mixerCard.resolve(token)
             if (entry != null && mixerStillCurrent(entry)) {
-                PlaybackCardDismissal.interacting(this, entry.serial)
+                PlaybackCardDismissal.interacting(this, entry.serial, issuedFrames[entry.serial]?.streamGeneration)
                 pruneFramesBefore(entry.serial)
                 tick()
                 mixerStep(entry, if (intent?.action == ACTION_MEDIA_VOL_UP) 5 else -5)
@@ -274,7 +278,7 @@ class MediaControlsService : Service() {
         }
         val card = if (recognized) {
             val current = renderedCard.resolve(token)?.takeIf(::isCurrentCard) ?: return START_NOT_STICKY
-            PlaybackCardDismissal.interacting(this, current.serial)
+            PlaybackCardDismissal.interacting(this, current.serial, issuedFrames[current.serial]?.streamGeneration)
             pruneFramesBefore(current.serial)
             tick()
             commandEpoch.incrementAndGet()
@@ -427,12 +431,17 @@ class MediaControlsService : Service() {
         @Volatile internal var ignoreDeleteDeliveryForTest = false
         @Volatile internal var deleteDispositionForTest: ((Boolean) -> Unit)? = null
         @Volatile internal var suppressPlayingSubmissionForTest = false
+        internal fun renderActionlessForTest() { if (BuildConfig.DEBUG) activeCtl?.renderCurrent() }
         @Volatile internal var includeQueuedControlsForTest = false
         @Volatile internal var issuedFrameLimitForTest = MAX_ISSUED_FRAMES
         internal fun confirmedCardDismissal(render: PlaybackCardDismissal.DismissedRender) {
-            val shared = render.shared && MediaControlsStream.active
-            if (shared) MediaControlsStream.detached()
-            activeCtl?.onConfirmedCardDismissal(render.serial, shared)
+            val ctl = activeCtl
+            if (ctl != null) ctl.onConfirmedCardDismissal(render)
+            else render.streamGeneration?.let(MediaControlsStream::beginStopFirst)
+        }
+
+        internal fun peerStopFirstFinished(generation: String) {
+            if (MediaControlsStream.generation() == generation) activeCtl?.onStopFirstFinished()
         }
 
         /** The stream just started serving: if this card runs on its solo id, it migrates onto
@@ -604,14 +613,20 @@ class MediaControlsService : Service() {
         }
         val ongoing = card?.status?.playing == true
         val inactive = mixer != null && card == null
-        val fgTarget = if (MediaControlsStream.active) MediaControlsStream.notificationId else NOTIF_ID
+        val streamGeneration = MediaControlsStream.generation()
+        val fgTarget = if (streamGeneration != null) MediaControlsStream.notificationId else NOTIF_ID
+        if (!demo && streamGeneration != null && MediaControlsStream.stopFirstActive()) return
+        val postStreamReplacement = needsPostStreamObservation
+        if (!demo && postStreamReplacement && !fromFreshPoll) return
         val key = listOf(playing, ongoing, title, inactive, store.skipMainSec, config.uiMode, resources.displayMetrics.densityDpi,
             card?.status?.tapStamp, card?.generation, card?.status?.inputUrl, mixer?.generation)
         val nm = getSystemService(NotificationManager::class.java)
         // The ID may still exist as the stream's fallback, which is not our card.
         val observedSerial = snapshotControlsSerial(nm)
-        val controlsPresent = lastRender != null && observedSerial != null
-        if (!demo && !stopFirstRecovery && !possibleDismissal && foregroundStarted && lastRender != null && !controlsPresent) {
+        val controlsPresent = lastRender != null && observedSerial != null && !postStreamReplacement
+        val domain = listOf(fgTarget, streamGeneration, card?.status?.tapStamp, card?.generation,
+            card?.status?.playing, mixer?.generation)
+        if (!demo && !postStreamReplacement && !stopFirstRecovery && !possibleDismissal && foregroundStarted && lastRender != null && !controlsPresent) {
             // A missing row is ambiguous, but a sample already on this render's
             // stack must not restore it. This is not durable evidence of a swipe.
             possibleDismissal = true
@@ -619,6 +634,7 @@ class MediaControlsService : Service() {
             return
         }
         if (!demo && stopFirstRecovery && (!fromFreshPoll || !ongoing)) return
+        if (postStreamReplacement) needsPostStreamObservation = false
         if (!demo && (possibleDismissal || PlaybackCardDismissal.isDismissed(this))) {
             if (!ongoing) {
                 if (controlsPresent || (foregroundStarted && fgId == NOTIF_ID)) withdrawCard() else {
@@ -634,14 +650,18 @@ class MediaControlsService : Service() {
                 lastRender = null // rebuild action tokens even if the visual key is unchanged
             }
         }
-        val incompatibleRow = !demo && observedSerial != null && !frameIsActionable(observedSerial)
-        if (incompatibleRow && !fromFreshPoll) {
-            withdrawCard()
-            return
+        val changingDomain = !demo && issuedDomain != domain
+        if (changingDomain) {
+            // Target/ID/playback state changes are not cosmetic pressure. Retire
+            // obsolete action domains, freeing capacity for one accurate new row.
+            clearCardActions()
+            issuedDomain = domain
         }
-        // Keep a running foreground service through a verified item change; the
-        // old item is fenced immediately, and its replacement uses the same id.
-        if (incompatibleRow && issuedFrames.keys.none(::frameIsActionable)) clearCardActions()
+        val incompatibleRow = !demo && observedSerial != null && !frameIsActionable(observedSerial)
+        // A healthy foreground refresh may have submitted a replacement while
+        // Android still shows the obsolete row. An actionless render must not
+        // stop discovery or tear down the FGS while that replacement is pending.
+        if (incompatibleRow && !fromFreshPoll && fgTarget == fgId) return
         val now = android.os.SystemClock.elapsedRealtime()
         // A matching app snapshot is only a dedupe hint, never posted evidence.
         if (!stopFirstRecovery && !incompatibleRow && controlsPresent && foregroundStarted && fgId == fgTarget &&
@@ -683,7 +703,7 @@ class MediaControlsService : Service() {
             withdrawCard()
             return
         }
-        val delete = if (demo) null else PlaybackCardDismissal.newAction(this, fgTarget == MediaControlsStream.notificationId)
+        val delete = if (demo) null else PlaybackCardDismissal.newAction(this, streamGeneration)
         val serial = delete?.serial ?: 0L
         val publishedCard = card?.copy(serial = serial)
         val publishedMixer = mixer?.copy(serial = serial)
@@ -767,7 +787,7 @@ class MediaControlsService : Service() {
             possibleDismissal = false
         }
         if (!demo) {
-            issuedFrames[serial] = IssuedFrame(publishedCard, publishedMixer, fromFreshPoll && ongoing)
+            issuedFrames[serial] = IssuedFrame(publishedCard, publishedMixer, fromFreshPoll && ongoing, streamGeneration)
             submission = Submission(key, fgTarget, serial, n)
         }
         renderedCard.retain(cardToken, publishedCard)
@@ -803,19 +823,25 @@ class MediaControlsService : Service() {
         return true
     }
 
-    @Synchronized private fun onConfirmedCardDismissal(serial: Long, shared: Boolean) {
+    @Synchronized private fun onConfirmedCardDismissal(render: PlaybackCardDismissal.DismissedRender) {
         if (destroyed) return
+        val serial = render.serial
         pruneFramesBefore(serial + 1)
-        val nm = getSystemService(NotificationManager::class.java)
-        val observed = snapshotControlsSerial(nm)
-        if (shared && fgId == MediaControlsStream.notificationId) {
-            // The receiver already asserted real Stop without trusting merged
-            // queued/snoozed presence. Preserve valid newer actions and require
-            // an observation started after this clear before replacing Stop.
-            stopFirstRecovery = true
-            pollVersion.incrementAndGet()
+        val streamGeneration = render.streamGeneration
+        if (streamGeneration != null) {
+            // A newer validated interaction on this stream is affirmative
+            // evidence, unlike a queried row. Do not clobber its Paused controls.
+            val laterLiveInteraction = fgId == MediaControlsStream.notificationId && playbackConnected() &&
+                PlaybackCardDismissal.interactedAfter(this, render)
+            if (!laterLiveInteraction) {
+                stopFirstRecovery = true
+                pollVersion.incrementAndGet()
+                MediaControlsStream.beginStopFirst(streamGeneration)
+            }
             return
         }
+        val nm = getSystemService(NotificationManager::class.java)
+        val observed = snapshotControlsSerial(nm)
         if (!PlaybackCardDismissal.isDismissed(this)) return
         val preserveNewerPlaying = observed != null && observed > serial &&
             issuedFrames[observed]?.playingSample == true && frameIsActionable(observed) &&
@@ -826,6 +852,14 @@ class MediaControlsService : Service() {
             (observed != serial || lastStatus?.playing != true)
         invalidateDismissedActions()
         if (withdraw) withdrawCard()
+    }
+
+    @Synchronized private fun onStopFirstFinished() {
+        if (destroyed) return
+        stopFirstRecovery = true
+        // Invalidates samples started during retries, even when their arrival is late.
+        pollVersion.incrementAndGet()
+        if (!(BuildConfig.DEBUG && disablePeriodicPoll)) refreshNow()
     }
 
     private fun pruneFramesBefore(serial: Long) {
@@ -909,8 +943,15 @@ class MediaControlsService : Service() {
 
     @Synchronized private fun onStreamStopped() {
         if (destroyed) return
-        stopFirstRecovery = false
-        if (keptForStreamAfterTaskRemoval) stopSelf() else renderCurrent()
+        if (keptForStreamAfterTaskRemoval) { stopSelf(); return }
+        if (fgId == MediaControlsStream.notificationId || stopFirstRecovery) {
+            // Never migrate cached pre-clear Playing evidence onto a solo row.
+            stopFirstRecovery = false
+            needsPostStreamObservation = true
+            lastRender = null
+            pollVersion.incrementAndGet()
+            if (!(BuildConfig.DEBUG && disablePeriodicPoll)) refreshNow()
+        }
     }
 
     @Synchronized override fun onTaskRemoved(rootIntent: Intent?) {

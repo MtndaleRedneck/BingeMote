@@ -17,6 +17,7 @@ internal object PlaybackCardDismissal {
     private const val INSTALL = "render_installation"
     private const val SWIPED = "swiped_through"
     private const val INTERACTED = "interacted_through"
+    private const val INTERACTED_STREAM = "interacted_stream"
     private const val SCHEME = "playback-dismiss"
     private fun prefs(context: Context) = context.getSharedPreferences(SHADE_PREFS, Context.MODE_PRIVATE)
 
@@ -28,24 +29,32 @@ internal object PlaybackCardDismissal {
     }
 
     data class DeleteAction(val serial: Long, val intent: PendingIntent)
-    data class DismissedRender(val serial: Long, val shared: Boolean)
+    data class DismissedRender(val serial: Long, val streamGeneration: String?)
 
     /** Called on the same application main looper as onReceive() and interacting(). */
-    @MainThread fun newAction(context: Context, shared: Boolean): DeleteAction {
+    @MainThread fun newAction(context: Context, streamGeneration: String?): DeleteAction {
         val state = prefs(context)
         val installation = state.getString(INSTALL, null) ?: java.util.UUID.randomUUID().toString()
         val serial = state.getLong(SERIAL, 0L) + 1L
         state.edit().putString(INSTALL, installation).putLong(SERIAL, serial).apply()
-        val data = Uri.fromParts(SCHEME, "$installation/$serial/${if (shared) 1 else 0}", null)
+        val data = Uri.fromParts(SCHEME, "$installation/$serial/${streamGeneration ?: "solo"}", null)
         val intent = PendingIntent.getBroadcast(context, 0,
             Intent(context, PlaybackCardDismissReceiver::class.java).setData(data), PendingIntent.FLAG_IMMUTABLE)
         return DeleteAction(serial, intent)
     }
 
     /** Only a validated action from a real card is affirmative newer evidence. */
-    @MainThread fun interacting(context: Context, serial: Long) {
+    @MainThread fun interacting(context: Context, serial: Long, streamGeneration: String?) {
         val state = prefs(context)
-        if (serial > state.getLong(INTERACTED, 0L)) state.edit().putLong(INTERACTED, serial).apply()
+        if (serial > state.getLong(INTERACTED, 0L)) {
+            state.edit().putLong(INTERACTED, serial).putString(INTERACTED_STREAM, streamGeneration).apply()
+        }
+    }
+
+    fun interactedAfter(context: Context, render: DismissedRender): Boolean {
+        val state = prefs(context)
+        return state.getLong(INTERACTED, 0L) > render.serial &&
+            state.getString(INTERACTED_STREAM, null) == render.streamGeneration
     }
 
     /** An explicit delete itself is posted evidence for that render, not evidence
@@ -55,12 +64,14 @@ internal object PlaybackCardDismissal {
         if (data?.scheme != SCHEME) return null
         val parts = data.schemeSpecificPart?.split('/', limit = 3) ?: return null
         val state = prefs(context)
-        if (parts.size !in 2..3 || parts[0] != state.getString(INSTALL, null)) return null
-        val shared = when (parts.getOrNull(2)) { "1" -> true; "0", null -> false; else -> return null }
+        if (parts.size != 3 || parts[0] != state.getString(INSTALL, null)) return null
+        val streamGeneration = parts[2].takeUnless { it == "solo" }
+        // A clear on retired stream A must not write evidence about live B.
+        if (streamGeneration != null && streamGeneration != MediaControlsStream.generation()) return null
         val serial = parts[1].toLongOrNull() ?: return null
         if (serial <= state.getLong(SWIPED, 0L) || serial > state.getLong(SERIAL, 0L)) return null
         state.edit().putLong(SWIPED, serial).apply()
-        return DismissedRender(serial, shared)
+        return DismissedRender(serial, streamGeneration)
     }
 }
 
