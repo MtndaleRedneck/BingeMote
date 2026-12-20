@@ -571,19 +571,28 @@ class ImmediateFlipTest {
 
     @Test fun rapidDoubleTapEndsConsistentWithPc() {
         val stub = HapticTickTest.StatusStub(); stub.state = "paused"; stub.start()
+        ShadeFixtureTrace.start()
         try {
             HapticTickTest.seedPrefsPaired(ctx, haptics = false, port = stub.port)
             ctx.startService(Intent(ctx, MediaControlsService::class.java))
             Thread.sleep(3000)
             posts.clear()
+            ShadeFixtureTrace.add("rapid first fixture request")
             tapPlayPause()
             Thread.sleep(300) // rapid second tap; the first fast command has landed by now
+            ShadeFixtureTrace.add("rapid second fixture request")
             tapPlayPause()
             Thread.sleep(4000) // commands + a reconciliation poll
             assertEquals("PC must get both toggles", 2, stub.commands.count { it.contains("pl_pause") })
             assertEquals("two toggles return the PC to paused", "paused", stub.state)
             assertTrue("final glyph must match the PC", posts.isNotEmpty() && !posts.last().playing)
-        } finally { stub.stop() }
+        } catch (e: Throwable) {
+            ShadeFailureEvidence.record("rapid-double-toggle")
+            throw e
+        } finally {
+            ShadeFixtureTrace.stop()
+            stub.stop()
+        }
     }
 
     @Test fun staleInflightPollDoesNotUndoFlip() {

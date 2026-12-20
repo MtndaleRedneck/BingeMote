@@ -296,7 +296,11 @@ class MediaControlsService : Service() {
             }
         }
         val card = if (recognized) {
-            val current = renderedCard.resolve(token)?.takeIf(::isCurrentCard) ?: return START_NOT_STICKY
+            val resolved = renderedCard.resolve(token)
+            val current = resolved?.takeIf(::isCurrentCard)
+            if (BuildConfig.DEBUG) ShadeFixtureTrace.add("tap playback=${intent?.action == ACTION_MEDIA_PLAY_PAUSE} serial=${resolved?.serial} accepted=${current != null} playing=${lastStatus?.playing} optimistic=$lastPlaying")
+            if (BuildConfig.DEBUG && intent?.action == ACTION_MEDIA_PLAY_PAUSE) playbackResolutionForTest?.invoke(current != null)
+            if (current == null) return START_NOT_STICKY
             noteCardInteraction(current.serial)
             tick()
             commandEpoch.incrementAndGet()
@@ -484,6 +488,7 @@ class MediaControlsService : Service() {
         /** Debug-only barrier before atomic poll commit, never a production hook. */
         internal var beforePollCommit: (() -> Unit)? = null
         internal var beforePlaybackDelivery: (() -> Unit)? = null
+        @Volatile internal var playbackResolutionForTest: ((Boolean) -> Unit)? = null
         internal var afterPollAttempt: (() -> Unit)? = null
         internal var observeHeldPoll: (((() -> Unit)) -> Unit)? = null
         internal var beforePollFailure: (() -> Unit)? = null
@@ -613,6 +618,7 @@ class MediaControlsService : Service() {
                     observedGeneration = queryGeneration
                     observedAt = sampledAt
                     lastConnectedAt = if (st.suppressPlayback || !cardPlaybackState(st)) 0L else observedAt
+                    if (BuildConfig.DEBUG) ShadeFixtureTrace.add("poll commit playing=${st.playing} sameStampedItem=${st.tapStamp != null && st.tapStamp == lastStatus?.tapStamp} preserveOnly=$preserveOnly")
                     lastStatus = st
                     lastPlaying = st.playing && !st.suppressPlayback
                     scheduleFreshnessCheck()
@@ -738,10 +744,12 @@ class MediaControlsService : Service() {
                 lastRender = null // rebuild action tokens even if the visual key is unchanged
             }
         }
+        if (BuildConfig.DEBUG) ShadeFixtureTrace.add("render verified=$fromFreshPoll id=$fgTarget queried=$observedSerial playback=${card?.status?.playing} optimistic=$playing shared=${streamGeneration != null}")
         val changingDomain = !demo && issuedDomain != domain
         if (changingDomain) {
             // Target/ID/playback state changes are not cosmetic pressure. Retire
             // obsolete action domains, freeing capacity for one accurate new row.
+            if (BuildConfig.DEBUG) ShadeFixtureTrace.add("render retiring old action domain")
             clearCardActions()
             issuedDomain = domain
         }
@@ -892,6 +900,7 @@ class MediaControlsService : Service() {
         val oldId = fgId
         val wasForeground = foregroundStarted
         val simulateSuppressed = BuildConfig.DEBUG && suppressPlayingSubmissionForTest && fromFreshPoll && ongoing
+        if (BuildConfig.DEBUG) ShadeFixtureTrace.add("submit id=$targetId serial=${n.extras.getLong(EXTRA_RENDER_SERIAL, -1)} simulated=$simulateSuppressed ongoing=$ongoing foreground=$forceForegroundUpdate")
         try {
             if (!simulateSuppressed) {
                 if (wasForeground && oldId == targetId && !forceForegroundUpdate) nm.notify(targetId, n)
@@ -1005,6 +1014,7 @@ class MediaControlsService : Service() {
      * no durable swipe evidence and does not infer an OS post or dismissal. */
     private fun retireSharedControlsLease(): Boolean {
         val lease = sharedControlsLease ?: return false
+        if (BuildConfig.DEBUG) ShadeFixtureTrace.add("retire lease serial=${lease.serial} id=$fgId")
         sharedControlsLease = null
         if (fgId != MediaControlsStream.notificationId || lease.generation != MediaControlsStream.generation()) return false
         MediaControlsStream.controlsLeaseEnded(lease.generation, lease.serial)

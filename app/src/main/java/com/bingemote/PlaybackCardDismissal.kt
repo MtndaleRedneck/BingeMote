@@ -116,8 +116,14 @@ internal object PlaybackCardDismissal {
 /** A non-exported callback records an actual swipe even when no service exists. */
 class PlaybackCardDismissReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (BuildConfig.DEBUG && PlaybackCardDismissal.ignoreDeliveryForTest(intent)) return
+        if (BuildConfig.DEBUG) {
+            val held = PlaybackCardDismissal.ignoreDeliveryForTest(intent)
+            val issued = intent.data?.schemeSpecificPart?.split('/', limit = 3)?.getOrNull(1)?.toLongOrNull()
+            ShadeFixtureTrace.add("delete received serial=$issued marked=${intent.action != null} held=$held")
+            if (held) return
+        }
         val render = PlaybackCardDismissal.accept(context, intent.data)
+        if (BuildConfig.DEBUG) ShadeFixtureTrace.add("delete accepted=${render != null} serial=${render?.serial}")
         if (render != null) MediaControlsService.confirmedCardDismissal(render)
         if (BuildConfig.DEBUG) MediaControlsService.deleteDispositionForTest?.invoke(render != null)
     }

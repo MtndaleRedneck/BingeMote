@@ -36,6 +36,7 @@ class NotificationTapMatrixTest {
     }
     @Before fun before() {
         stop()
+        ShadeFixtureTrace.start()
         device.executeShellCommand("pm grant ${ctx.packageName} android.permission.POST_NOTIFICATIONS")
         device.executeShellCommand("settings put system haptic_feedback_enabled 1")
         original = MediaControlsService.performTick
@@ -44,6 +45,7 @@ class NotificationTapMatrixTest {
         MediaControlsService.testVisibleDiscovery = true
     }
     @After fun after() {
+        ShadeFixtureTrace.stop()
         stop()
         MediaControlsService.performTick = original
         MediaControlsService.disablePeriodicPoll = false
@@ -194,12 +196,107 @@ class NotificationTapMatrixTest {
                 ?: error("rendered notification title is not visible")
             body.click()
             await("rendered notification opens this app") { device.currentPackageName == ctx.packageName }
+        } catch (e: Throwable) {
+            ShadeFailureEvidence.record("solo-restore-content-tap")
+            throw e
         } finally {
             MediaControlsService.beforePollCommit = null
             releaseSample.countDown()
             device.pressHome(); stop(); stub.stop()
         }
     }
+    @Test fun optimisticPauseTokenSurvivesConfirmationForTheSameItem() = checkOptimisticHandoff(changeItem = false)
+
+    @Test fun optimisticPauseTokenCannotActOnAReplacementItem() = checkOptimisticHandoff(changeItem = true)
+
+    /** Holds the exact app-issued action for the earlier optimistic row across the
+     * confirmed status handoff. Shade visibility is recorded independently. */
+    private fun checkOptimisticHandoff(changeItem: Boolean) {
+        val stub = HapticTickTest.StatusStub().apply { state = "paused"; start() }
+        val issued = java.util.concurrent.atomic.AtomicReference<android.app.PendingIntent>()
+        val firstMutationReached = CountDownLatch(1)
+        val releaseReply = CountDownLatch(1)
+        val firstFinished = CountDownLatch(1)
+        val verifiedAfterFirst = CountDownLatch(1)
+        val subsequentDelivery = CountDownLatch(1)
+        val secondResolution = java.util.concurrent.atomic.AtomicReference<Boolean>()
+        val secondResolved = CountDownLatch(1)
+        try {
+            device.executeShellCommand("wm dismiss-keyguard")
+            HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
+            MediaControlsService.disablePeriodicPoll = true
+            MediaControlsService.observeRenderedPlay = { if (it != null) issued.set(it) }
+            ctx.startService(Intent(ctx, MediaControlsService::class.java))
+            await("discovery ready before first toggle") { MediaControlsService.requestObservedPoll != null }
+            poll("initial Paused", stub)
+            awaitCard()
+            await("initial Play action issued") { issued.get() != null }
+            val initial = checkNotNull(issued.get())
+            stub.beforeCommandResponse = {
+                firstMutationReached.countDown()
+                assertTrue("release first response after capturing optimistic row", releaseReply.await(8, TimeUnit.SECONDS))
+            }
+            MediaControlsService.playbackCompleted = { if (it == 0) firstFinished.countDown() }
+            initial.send()
+            assertTrue("first toggle reached VLC before its reply", firstMutationReached.await(5, TimeUnit.SECONDS))
+            assertEquals("first toggle changed VLC to Playing", "playing", stub.state)
+            assertEquals(1, stub.commands.count { it.contains("pl_pause") })
+            await("an optimistic action distinct from old Play was issued") { issued.get() != null && issued.get() != initial }
+            val pendingSecond = checkNotNull(issued.get())
+            device.openNotification()
+            val pauseVisible = device.wait(androidx.test.uiautomator.Until.hasObject(androidx.test.uiautomator.By.desc("Pause")), 800)
+            ShadeFixtureTrace.add("optimistic case shade Pause visible=$pauseVisible")
+            val olderRender = activeNotification()?.deleteIntent
+            // The confirmation must commit while the exact earlier issued token is held.
+            // Model an Android update shed, so it cannot be replaced by a newer token in the fixture.
+            MediaControlsService.suppressPlayingSubmissionForTest = true
+            MediaControlsService.pollCommitted = { verifiedAfterFirst.countDown() }
+            if (changeItem) {
+                stub.tapStamp = "f".repeat(64)
+                stub.filename = "successor.mkv"
+            }
+            releaseReply.countDown()
+            assertTrue("first command finished", firstFinished.await(5, TimeUnit.SECONDS))
+            assertTrue("fresh Playing confirmation committed", verifiedAfterFirst.await(5, TimeUnit.SECONDS))
+            MediaControlsService.pollCommitted = null
+            val sameSnapshot = olderRender != null && olderRender == activeNotification()?.deleteIntent
+            ShadeFixtureTrace.add("post-confirmation app snapshot same row=$sameSnapshot")
+            MediaControlsService.beforePlaybackDelivery = { subsequentDelivery.countDown() }
+            MediaControlsService.playbackResolutionForTest = { accepted ->
+                secondResolution.set(accepted)
+                secondResolved.countDown()
+            }
+            pendingSecond.send()
+            assertTrue("exact retained action reached playback admission", secondResolved.await(4, TimeUnit.SECONDS))
+            if (changeItem) {
+                assertEquals("old optimistic action rejected for replacement item", false, secondResolution.get())
+                ShadeFixtureTrace.snapshot().forEach { println("SHADE_DIAG optimistic-replacement $it") }
+                assertEquals(1, stub.commands.count { it.contains("pl_pause") })
+                assertEquals("playing", stub.state)
+            } else {
+                assertEquals("exact same-item optimistic Pause stays actionable after confirmation", true, secondResolution.get())
+                assertTrue("same-item Pause enters transport", subsequentDelivery.await(4, TimeUnit.SECONDS))
+                await("exact second wire toggle") { stub.commands.count { it.contains("pl_pause") } == 2 }
+                assertEquals("paused", stub.state)
+            }
+        } catch (e: Throwable) {
+            ShadeFailureEvidence.record(if (changeItem) "optimistic-replacement" else "optimistic-same-item")
+            throw e
+        } finally {
+            releaseReply.countDown()
+            MediaControlsService.playbackResolutionForTest = null
+            MediaControlsService.disablePeriodicPoll = false
+            MediaControlsService.beforePlaybackDelivery = null
+            MediaControlsService.playbackCompleted = null
+            MediaControlsService.pollCommitted = null
+            MediaControlsService.observeRenderedPlay = null
+            MediaControlsService.suppressPlayingSubmissionForTest = false
+            device.pressHome()
+            stop()
+            stub.stop()
+        }
+    }
+
     @Test fun delayedDeleteEvidenceSurvivesServiceTeardown() {
         org.junit.Assume.assumeTrue(android.os.Build.VERSION.SDK_INT >= 34)
         val stub = HapticTickTest.StatusStub().apply { state = "playing"; start() }
