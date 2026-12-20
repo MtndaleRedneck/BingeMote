@@ -9,11 +9,14 @@ import org.junit.Assert.assertTrue
 
 /** Device fixture: anchor physical gestures to the actual SystemUI row. */
 internal object ShadeFixture {
-    fun rowSelector(glyph: String) = By.res("com.android.systemui", "expandableNotificationRow")
-        .hasDescendant(By.desc(glyph))
+    fun rowSelector(glyph: String, packageName: String? = null): androidx.test.uiautomator.BySelector {
+        val control = By.desc(glyph)
+        if (packageName != null) control.pkg(packageName)
+        return By.res("com.android.systemui", "expandableNotificationRow").hasDescendant(control)
+    }
 
-    fun row(device: UiDevice, glyph: String, timeout: Long = 2500L): UiObject2 {
-        return device.wait(Until.findObject(rowSelector(glyph)), timeout)
+    fun row(device: UiDevice, glyph: String, timeout: Long = 2500L, packageName: String? = null): UiObject2 {
+        return device.wait(Until.findObject(rowSelector(glyph, packageName)), timeout)
             ?: error("No actual notification row with $glyph")
     }
 
@@ -36,8 +39,10 @@ internal object ShadeFixture {
         return Point(x, y)
     }
 
-    fun swipeAcrossBody(device: UiDevice, glyph: String) {
-        val row = row(device, glyph)
+    fun swipeAcrossBody(device: UiDevice, glyph: String, packageName: String) =
+        swipeAcrossBody(device, row(device, glyph, packageName = packageName))
+
+    fun swipeAcrossBody(device: UiDevice, row: UiObject2) {
         val bounds = row.visibleBounds
         val start = bodyPoint(row)
         val endX = bounds.right - 3
