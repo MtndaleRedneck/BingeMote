@@ -172,7 +172,9 @@ class NotificationTapMatrixTest {
             MediaControlsService.ignoreDeleteDeliveryForTest = false
             deleteIntent.send()
             await("confirmed delete persisted") { PlaybackCardDismissal.isDismissed(ctx) }
-            // An external app open invokes MainActivity.onStart and its actionless sync.
+            // The activity can be resumed behind a still-focused shade. Close
+            // that overlay before separately exercising an external app open.
+            device.pressHome()
             ctx.startActivity(Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             await("app opened to exercise sync") { device.currentPackageName == ctx.packageName }
             inst.waitForIdleSync()
@@ -249,13 +251,13 @@ class NotificationTapMatrixTest {
             poll("original-playing", stub)
             awaitCard()
             val oldDelete = activeNotification()!!.deleteIntent
-            val ignored = CountDownLatch(1)
-            MediaControlsService.ignoredDeleteForTest = { ignored.countDown() }
+            val beforeClear = PlaybackCardDismissal.dismissedThrough(ctx)
             MediaControlsService.ignoreDeleteDeliveryForTest = true
             swipeCard("Pause")
             awaitNoCard()
-            assertTrue("the first async callback was suppressed", ignored.await(5, TimeUnit.SECONDS))
-            MediaControlsService.ignoredDeleteForTest = null
+            // The OS need not send a callback before the row disappears. In this
+            // ordering fixture, the receiver must not commit a clear until replay.
+            assertEquals("no clear credited before explicit replay", beforeClear, PlaybackCardDismissal.dismissedThrough(ctx))
             stop()
             MediaControlsService.ignoreDeleteDeliveryForTest = false
 
