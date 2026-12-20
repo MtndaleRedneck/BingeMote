@@ -8,6 +8,7 @@ import androidx.test.runner.AndroidJUnit4
 import com.bingemote.FailureDumpRule
 import com.bingemote.HapticTickTest
 import com.bingemote.MediaControlsService
+import com.bingemote.Store
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue

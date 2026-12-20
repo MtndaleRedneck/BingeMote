@@ -10,6 +10,7 @@ internal object MediaControlsStream {
     fun identityPin() = StreamTls.pinHex()
     fun attached() = StreamService.controlsAttached()
     fun detached() = StreamService.controlsDetached()
+    fun reconcile() = StreamService.reconcileControlsClear()
 }
 
 /** Routes controls to this app's existing playback targets. */

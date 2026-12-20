@@ -67,7 +67,7 @@ class StreamService : Service() {
             // App queries can see a queued row, so a matching snapshot is only a
             // reason to skip this retry, not to cancel the later bounded check.
             val nm = getSystemService(NotificationManager::class.java)
-            if (nm.activeNotifications.none { it.id == NOTIF_ID && it.notification.channelId == CHANNEL }) {
+            if (nm.activeNotifications.none { it.id == NOTIF_ID && it.tag == null }) {
                 reassertStreamCard()
             }
             if (--fallbackChecks > 0) fallbackHandler.postDelayed(this, 2000)
@@ -140,8 +140,6 @@ class StreamService : Service() {
      *  the visible content on the shared id while it runs; this service keeps holding foreground
      *  on that id untouched. */
     private fun onControlsAttached() {
-        fallbackHandler.removeCallbacks(fallbackRetry)
-        fallbackChecks = 0
         ev("controls-attached")
     }
 
@@ -153,6 +151,11 @@ class StreamService : Service() {
     private fun onControlsDetached() {
         if (destroyed || fgRefused || !token.isCurrent(this, stamp)) return
         reassertStreamCard()
+        armFallbackCheck()
+    }
+
+    private fun armFallbackCheck() {
+        if (destroyed || fgRefused || !token.isCurrent(this, stamp)) return
         fallbackHandler.removeCallbacks(fallbackRetry)
         fallbackChecks = 2
         fallbackHandler.postDelayed(fallbackRetry, 1000)
@@ -302,6 +305,12 @@ class StreamService : Service() {
         internal fun controlsDetached() {
             val svc = token.current() ?: return
             svc.onControlsDetached()
+        }
+
+        /** A swipe may also cancel a queued row with the same id. Never treat a
+         *  sampled row or attempted controls update as a receipt for this check. */
+        internal fun reconcileControlsClear() {
+            token.current()?.armFallbackCheck()
         }
         /** Debug-build test seam ONLY (BuildConfig.DEBUG gate at the use): the instrumented test sets and resets it. Not production state. */
         @Volatile internal var testForegroundRefusal = false

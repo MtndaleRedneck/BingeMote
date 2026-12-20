@@ -627,7 +627,7 @@ class MediaControlsService : Service() {
             // There may still be a retained row from an incompatible item, source,
             // or retired serial. Withdraw rather than extend an inert row's lifetime.
             withdrawCard()
-            if (haltRequested || (!foregroundStarted && !MediaControls.canDiscover())) return
+            if (!fromFreshPoll || haltRequested || (!foregroundStarted && !MediaControls.canDiscover())) return
             // A valid fresh replacement can still be published in this same
             // observation after the incompatible row has been withdrawn.
             scheduleFreshnessCheck()
@@ -776,6 +776,11 @@ class MediaControlsService : Service() {
         if (destroyed) return
         val nm = getSystemService(NotificationManager::class.java)
         val observed = snapshotControlsSerial(nm)
+        // Queued presence cannot rule out a shared-ID cancellation already in
+        // flight. Check later even when the immediate snapshot contains a row.
+        if (MediaControlsStream.active && fgId == MediaControlsStream.notificationId) {
+            MediaControlsStream.reconcile()
+        }
         // Even superseded swipes advance the action fence, but do not reverse a
         // proven later interaction or suppress its valid controls.
         if (!PlaybackCardDismissal.isDismissed(this)) {
