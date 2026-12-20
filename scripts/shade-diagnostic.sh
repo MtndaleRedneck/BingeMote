@@ -14,13 +14,21 @@ for case_spec in 'com.bingemote.ImmediateFlipTest:14' 'com.bingemote.Notificatio
   class=${case_spec%:*}; want=${case_spec##*:}; report="$logs/${class##*.}.txt"
   adb shell am force-stop "$pkg"
   adb shell input keyevent KEYCODE_HOME
-  adb shell "rm -f /sdcard/Android/data/$pkg/files/bm-dump-pre-*.png /sdcard/Android/data/$pkg/files/bm-dump-pre-*.uix"
+  adb shell "rm -f /sdcard/Android/data/$pkg/files/bm-dump-pre-*.png /sdcard/Android/data/$pkg/files/bm-dump-pre-*.uix /sdcard/Android/data/$pkg/files/bm-dump-pre-*.trace"
   echo "SHADE_DIAG_CLASS $class expected=$want"
   if ! adb shell am instrument -w -r -e class "$class" "${flags[@]}" "$pkg.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee "$report"; then failed=1; fi
-  for candidate in $(adb shell "ls /sdcard/Android/data/$pkg/files/bm-dump-pre-*" 2>&1 | tr -d '\r' | grep -E "^/sdcard/Android/data/$pkg/files/bm-dump-pre-[a-z-]+\.(png|uix)$" || true); do
+  for candidate in $(adb shell "ls /sdcard/Android/data/$pkg/files/bm-dump-pre-*" 2>&1 | tr -d '\r' | grep -E "^/sdcard/Android/data/$pkg/files/bm-dump-pre-[a-z-]+\.(png|uix|trace)$" || true); do
     out="$logs/${candidate##*/}"
     if adb pull "$candidate" "$out.tmp" && [[ -s $out.tmp ]]; then mv "$out.tmp" "$out"; fi
   done
+  if [[ $class == com.bingemote.NotificationTapMatrixTest ]]; then
+    # The replacement control always writes a file, including on failure.
+    # Fail closed instead of another red run whose trace cannot be retrieved.
+    if ! grep -Eq '^events=[1-9][0-9]*$' "$logs/bm-dump-pre-optimistic-replacement.trace"; then
+      echo "SHADE_DIAG trace artifact was not written or was not readable"
+      failed=1
+    fi
+  fi
   if ! tr -d '\r' < "$report" | grep -Fqx "OK ($want tests)" || grep -Eq 'INSTRUMENTATION_FAILED|Process crashed|INSTRUMENTATION_STATUS_CODE: -[34]' "$report"; then failed=1; fi
 done
 exit "$failed"

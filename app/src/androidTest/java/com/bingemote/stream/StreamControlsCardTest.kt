@@ -216,7 +216,7 @@ class StreamControlsCardTest {
             stop.click()
             waitFor("visible Stop ends the actual stream", 5000, { barDiag() }) { !StreamService.serving }
         } catch (e: Throwable) {
-            com.bingemote.ShadeFailureEvidence.record("shared-second-natural-clear")
+            runCatching { com.bingemote.ShadeFailureEvidence.record("shared-second-natural-clear") }
             throw e
         } finally {
             device.pressHome()
@@ -343,7 +343,7 @@ class StreamControlsCardTest {
             }
             assertFalse(ids().contains(101))
         } catch (e: Throwable) {
-            com.bingemote.ShadeFailureEvidence.record("shared-later-real-tap")
+            runCatching { com.bingemote.ShadeFailureEvidence.record("shared-later-real-tap") }
             throw e
         } finally {
             device.pressHome()
@@ -411,6 +411,9 @@ class StreamControlsCardTest {
             stub.state = "playing"
             poll()
             waitFor("only new Playing restores solo controls", 5000, { barDiag() }) { controlsCardOn(101) }
+        } catch (e: Throwable) {
+            runCatching { com.bingemote.ShadeFailureEvidence.record("shared-withdrawal-after-stream-ended") }
+            throw e
         } finally {
             device.pressHome()
             MediaControlsService.disablePeriodicPoll = false
@@ -479,7 +482,7 @@ class StreamControlsCardTest {
             org.junit.Assert.assertEquals(3, StreamService.testEvents.count { it == "stop-first-attempt" })
             assertFalse(com.bingemote.PlaybackCardDismissal.isDismissed(ctx))
         } catch (e: Throwable) {
-            com.bingemote.ShadeFailureEvidence.record("shared-ambiguous-withdrawal")
+            runCatching { com.bingemote.ShadeFailureEvidence.record("shared-ambiguous-withdrawal") }
             throw e
         } finally {
             device.pressHome()
@@ -1000,7 +1003,7 @@ class StreamControlsCardTest {
             poll()
             org.junit.Assert.assertEquals(3, StreamService.testEvents.count { it == "stop-first-attempt" })
         } catch (e: Throwable) {
-            com.bingemote.ShadeFailureEvidence.record("shared-natural-exact-clear")
+            runCatching { com.bingemote.ShadeFailureEvidence.record("shared-natural-exact-clear") }
             throw e
         } finally {
             device.pressHome()

@@ -131,6 +131,9 @@ class NotificationTapMatrixTest {
             poll("startup", stub)
             awaitCard()
             assertEquals("no commands before the first connected poll", beforeCommands, stub.commands.size)
+        } catch (e: Throwable) {
+            runCatching { com.bingemote.ShadeFailureEvidence.record("solo-unexpected-startup-row") }
+            throw e
         } finally { stop(); stub.stop() }
     }
     private fun swipeCard(button: String) {
@@ -197,7 +200,7 @@ class NotificationTapMatrixTest {
             body.click()
             await("rendered notification opens this app") { device.currentPackageName == ctx.packageName }
         } catch (e: Throwable) {
-            ShadeFailureEvidence.record("solo-restore-content-tap")
+            runCatching { ShadeFailureEvidence.record("solo-restore-content-tap") }
             throw e
         } finally {
             MediaControlsService.beforePollCommit = null
@@ -224,7 +227,6 @@ class NotificationTapMatrixTest {
         try {
             device.executeShellCommand("wm dismiss-keyguard")
             HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
-            MediaControlsService.disablePeriodicPoll = true
             MediaControlsService.observeRenderedPlay = { if (it != null) issued.set(it) }
             ctx.startService(Intent(ctx, MediaControlsService::class.java))
             await("discovery ready before first toggle") { MediaControlsService.requestObservedPoll != null }
@@ -270,7 +272,7 @@ class NotificationTapMatrixTest {
             assertTrue("exact retained action reached playback admission", secondResolved.await(4, TimeUnit.SECONDS))
             if (changeItem) {
                 assertEquals("old optimistic action rejected for replacement item", false, secondResolution.get())
-                ShadeFixtureTrace.snapshot().forEach { println("SHADE_DIAG optimistic-replacement $it") }
+                ShadeFailureEvidence.record("optimistic-replacement", pixels = false)
                 assertEquals(1, stub.commands.count { it.contains("pl_pause") })
                 assertEquals("playing", stub.state)
             } else {
@@ -280,12 +282,11 @@ class NotificationTapMatrixTest {
                 assertEquals("paused", stub.state)
             }
         } catch (e: Throwable) {
-            ShadeFailureEvidence.record(if (changeItem) "optimistic-replacement" else "optimistic-same-item")
+            runCatching { ShadeFailureEvidence.record(if (changeItem) "optimistic-replacement" else "optimistic-same-item") }
             throw e
         } finally {
             releaseReply.countDown()
             MediaControlsService.playbackResolutionForTest = null
-            MediaControlsService.disablePeriodicPoll = false
             MediaControlsService.beforePlaybackDelivery = null
             MediaControlsService.playbackCompleted = null
             MediaControlsService.pollCommitted = null

@@ -587,7 +587,7 @@ class ImmediateFlipTest {
             assertEquals("two toggles return the PC to paused", "paused", stub.state)
             assertTrue("final glyph must match the PC", posts.isNotEmpty() && !posts.last().playing)
         } catch (e: Throwable) {
-            ShadeFailureEvidence.record("rapid-double-toggle")
+            runCatching { ShadeFailureEvidence.record("rapid-double-toggle") }
             throw e
         } finally {
             ShadeFixtureTrace.stop()
