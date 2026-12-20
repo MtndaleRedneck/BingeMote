@@ -27,7 +27,7 @@ internal object PlaybackCardDismissal {
 
     /** Retire the accepted delete signal only on a new verified Playing render. */
     fun rearm(context: Context) {
-        if (isDismissed(context)) prefs(context).edit().putBoolean(KEY, false).putString(COHORT, newCohort()).apply()
+        prefs(context).edit().putBoolean(KEY, false).putString(COHORT, newCohort()).apply()
     }
 
     fun accept(context: Context, data: Uri?): Boolean {

@@ -110,11 +110,26 @@ class StreamControlsCardTest {
             }
             poll()
             waitFor("playing controls on shared ID", 5000, { barDiag() }) { controlsCardOn(StreamService.NOTIF_ID) }
-            device.openNotification()
-            val pause = device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.desc("Pause")), 5000)
+            MediaControlsService.ignoreDeleteDeliveryForTest = true
+            val priorDelete = card(StreamService.NOTIF_ID)!!.deleteIntent
+            fun swipe() {
+                device.openNotification()
+                val pause = device.wait(androidx.test.uiautomator.Until.findObject(androidx.test.uiautomator.By.desc("Pause")), 5000)
                 ?: error("Pause button was not on the shared card")
-            val y = pause.visibleCenter.y
-            assertTrue(device.swipe(device.displayWidth * 8 / 10, y, device.displayWidth / 20, y, 10))
+                val y = pause.visibleCenter.y
+                assertTrue(device.swipe(device.displayWidth * 8 / 10, y, device.displayWidth / 20, y, 10))
+            }
+            swipe()
+            waitFor("original controls are absent", 5000, { barDiag() }) { !controlsCardOn(StreamService.NOTIF_ID) }
+            poll() // Detect disappearance, never use this sample for restore.
+            poll() // A subsequent confirmed Playing result restores with a new delete cohort.
+            waitFor("new shared controls on Playing", 5000, { barDiag() }) { controlsCardOn(StreamService.NOTIF_ID) }
+            assertTrue("new card has a distinct delete intent", priorDelete != card(StreamService.NOTIF_ID)!!.deleteIntent)
+            MediaControlsService.ignoreDeleteDeliveryForTest = false
+            priorDelete.send()
+            poll()
+            assertTrue("prior delete did not retire the replacement", controlsCardOn(StreamService.NOTIF_ID))
+            swipe()
             waitFor("documented user-clear delivery", 5000, { barDiag() }) { com.bingemote.PlaybackCardDismissal.isDismissed(ctx) }
             stub.state = "paused"
             repeat(2) { i ->
@@ -127,6 +142,7 @@ class StreamControlsCardTest {
             }
         } finally {
             device.pressHome()
+            MediaControlsService.ignoreDeleteDeliveryForTest = false
             MediaControlsService.disablePeriodicPoll = false
             ctx.stopService(bar)
             runCatching { bound?.let { StreamCoordinator.release(ctx, it) } }

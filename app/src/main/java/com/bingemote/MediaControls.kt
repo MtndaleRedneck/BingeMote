@@ -595,8 +595,10 @@ class MediaControlsService : Service() {
         }
         if (!demo && shadeDismissed()) {
             if (!fromFreshPoll || !ongoing) {
-                clearCardActions()
-                restoreMissingStreamFallback()
+                if (controlsPresent && !ongoing) withdrawCard() else {
+                    clearCardActions()
+                    restoreMissingStreamFallback()
+                }
                 return
             }
             possibleDismissal = false
@@ -753,6 +755,15 @@ class MediaControlsService : Service() {
     // Controls may temporarily disappear while a local transfer is live. Leave the
     // shared foreground ID with the stream's own Stop notification, not a placeholder.
     private fun withdrawCard() {
+        // Expiry or loss can withdraw before the main render branch checks for a
+        // user-cleared row. Preserve the transient fence before clearing markers.
+        if (!shadeDismissed() && foregroundStarted && lastRender != null &&
+            getSystemService(NotificationManager::class.java).activeNotifications.none {
+                it.id == fgId && it.notification.channelId == CHANNEL_ID
+            }) {
+            possibleDismissal = true
+            invalidateDismissedActions()
+        }
         clearCardActions()
         mainHandler.removeCallbacks(reevaluateFreshness)
         val hadCard = lastRender != null
