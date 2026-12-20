@@ -10,8 +10,9 @@ import org.junit.Assert.assertTrue
 /** Device fixture: anchor physical gestures to the actual SystemUI row. */
 internal object ShadeFixture {
     fun rowSelector(glyph: String, packageName: String? = null): androidx.test.uiautomator.BySelector {
-        val control = By.desc(glyph)
-        if (packageName != null) control.pkg(packageName)
+        // SystemUI hosts the RemoteViews node; its resource ID still names the app.
+        val control = if (packageName == null) By.desc(glyph)
+            else By.res(packageName, "btn_play_pause").desc(glyph)
         return By.res("com.android.systemui", "expandableNotificationRow").hasDescendant(control)
     }
 

@@ -280,7 +280,7 @@ class StreamControlsCardTest {
             assertTrue("Android snapshot still holds the earlier shared row", retained == sharedSwipeFrame())
             val oldShadeRow = ShadeFixture.row(device, "Pause", packageName = ctx.packageName)
             assertTrue("the earlier controls really remain visible before receiver delivery", oldShadeRow.hasObject(
-                androidx.test.uiautomator.By.desc("Forward $oldSkip seconds").pkg(ctx.packageName)))
+                androidx.test.uiautomator.By.res(ctx.packageName, "btn_forward").desc("Forward $oldSkip seconds")))
             val retainedClear = java.util.concurrent.LinkedBlockingQueue<SharedClear>()
             MediaControlsService.deleteDispositionForTest = { if (it) retainedClear.add(acceptedSharedClear()) }
             retained.delete.send()
