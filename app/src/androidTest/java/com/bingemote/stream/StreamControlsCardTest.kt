@@ -642,7 +642,7 @@ class StreamControlsCardTest {
 
     private fun checkRePairDuringRepair(duringAdopt: Boolean) {
         val vlc = HapticTickTest.StatusStub().apply { state = "playing"; start() }
-        val original = HapticTickTest.StatusStub(com.bingemote.AutoSetupCheckTest.HelperTls.context).apply { start() }
+        val original = HapticTickTest.StatusStub(com.bingemote.AutoSetupCheckTest.HelperTls.context, offerAdoption = true).apply { start() }
         val replacement = HapticTickTest.StatusStub(com.bingemote.AutoSetupCheckTest.HelperTls.context).apply { start() }
         val bar = Intent(ctx, MediaControlsService::class.java)
         val held = java.util.concurrent.CountDownLatch(1)
@@ -693,7 +693,7 @@ class StreamControlsCardTest {
 
     private fun checkGenerationOnlyRepairFence(stage: String) {
         val vlc = HapticTickTest.StatusStub().apply { state = "playing"; start() }
-        val helper = HapticTickTest.StatusStub(com.bingemote.AutoSetupCheckTest.HelperTls.context).apply { start() }
+        val helper = HapticTickTest.StatusStub(com.bingemote.AutoSetupCheckTest.HelperTls.context, offerAdoption = true).apply { start() }
         val bar = Intent(ctx, MediaControlsService::class.java)
         val held = java.util.concurrent.CountDownLatch(1)
         val release = java.util.concurrent.CountDownLatch(1)

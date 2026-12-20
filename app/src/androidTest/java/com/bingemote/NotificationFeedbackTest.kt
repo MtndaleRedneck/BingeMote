@@ -197,7 +197,7 @@ class HapticTickTest {
      * (commandDelayMs); a status request snapshots state at ARRIVAL and can answer
      * late (statusDelayMs), which is how a stale in-flight poll is reproduced.
      */
-    class StatusStub(tls: javax.net.ssl.SSLContext? = null) {
+    class StatusStub(tls: javax.net.ssl.SSLContext? = null, private val offerAdoption: Boolean = false) {
         companion object {
             /** The most recently started PLAINTEXT stub: the fake PC helper's /vlc/relay
              *  forwards here, mirroring the real helper's loopback relay to VLC (the phone's
@@ -281,10 +281,19 @@ class HapticTickTest {
                                     }
                                     val ack = JSONObject(String(request, 0, read)).optBoolean("ack", false)
                                     adoptionCalls += if (ack) "ack" else "fetch"
-                                    if (!ack) beforeAdoptReply?.invoke() else beforeAdoptAckReply?.invoke()
-                                    val body = if (ack) "{\"ok\":true}" else "{\"password\":\"fixture-adoption\"}"
+                                    // Only the ownership-race fixtures have a repair grant. The shared
+                                    // helper must let genuine refusal tests reach the refused UI branch.
+                                    if (offerAdoption) {
+                                        if (!ack) beforeAdoptReply?.invoke() else beforeAdoptAckReply?.invoke()
+                                    }
+                                    val response = if (!offerAdoption) "410 Gone" else "200 OK"
+                                    val body = when {
+                                        !offerAdoption -> "{\"error\":\"adopt refused\"}"
+                                        ack -> "{\"ok\":true}"
+                                        else -> "{\"password\":\"fixture-adoption\"}"
+                                    }
                                     val o = sock.getOutputStream()
-                                    o.write("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body".toByteArray())
+                                    o.write("HTTP/1.1 $response\r\nContent-Type: application/json\r\nContent-Length: ${body.toByteArray().size}\r\nConnection: close\r\n\r\n$body".toByteArray())
                                     o.flush(); sock.close(); return@thread
                                 }
                                 if (line.contains("/vlc/relay")) {
