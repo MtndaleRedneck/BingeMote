@@ -835,6 +835,82 @@ class StreamControlsCardTest {
         }
     }
 
+    @Test fun sameItemVisiblePlayingRestorationCanLoseControlsAndRestoreStopAgain() {
+        val stub = HapticTickTest.StatusStub().apply { state = "playing"; start() }
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val device = androidx.test.uiautomator.UiDevice.getInstance(inst)
+        val bar = Intent(ctx, MediaControlsService::class.java)
+        val stream = Intent(ctx, StreamService::class.java)
+        var bound: StreamCoordinator.Bound? = null
+        fun poll() {
+            val done = java.util.concurrent.CountDownLatch(1)
+            MediaControlsService.requestObservedPoll!! { done.countDown() }
+            assertTrue(done.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        }
+        fun expectVisibleControls() {
+            device.openNotification()
+            assertTrue("system shade actually shows Pause", device.findObject(androidx.test.uiautomator.UiSelector().description("Pause")).waitForExists(5000))
+            device.pressHome()
+        }
+        fun expectStop() {
+            waitFor("real Stop after loss of controls", 8000, { barDiag() }) {
+                !StreamService.controlsReplacementBlocked() &&
+                    card(StreamService.NOTIF_ID)?.actions?.any { it.title.toString() == "Stop" } == true &&
+                    !controlsCardOn(StreamService.NOTIF_ID)
+            }
+            device.openNotification()
+            val stop = device.findObject(androidx.test.uiautomator.UiSelector().text("Stop"))
+            if (!stop.waitForExists(1000)) {
+                val title = ctx.applicationInfo.loadLabel(ctx.packageManager).toString()
+                val row = device.findObject(androidx.test.uiautomator.UiSelector().text(title))
+                assertTrue("the stream app card is visible", row.waitForExists(5000))
+                val b = row.bounds
+                assertTrue(device.swipe(b.centerX(), b.centerY(), b.centerX(), b.centerY() + 250, 12))
+            }
+            assertTrue("Stop is visible in the actual shade", stop.waitForExists(5000))
+            assertFalse(ids().contains(101))
+            device.pressHome()
+        }
+        try {
+            HapticTickTest.seedPrefsPaired(ctx, false, stub.port)
+            MediaControlsService.disablePeriodicPoll = true
+            bound = runBlocking { StreamCoordinator.bind(ctx) }
+            ctx.startService(bar)
+            waitFor("controls discovery ready", 5000, { barDiag() }) { MediaControlsService.requestObservedPoll != null }
+            poll()
+            expectVisibleControls()
+            val first = card(StreamService.NOTIF_ID)!!.deleteIntent
+            val before = StreamService.testEvents.count { it == "stop-first-attempt" }
+            stub.failStatus = true
+            poll()
+            expectStop()
+            org.junit.Assert.assertEquals(before + 3, StreamService.testEvents.count { it == "stop-first-attempt" })
+
+            // Same playback item and no button press, no owner recreation or
+            // Paused->Playing edge. A successful render starts a new local lease.
+            stub.failStatus = false
+            poll()
+            expectVisibleControls()
+            assertTrue("actual restored controls own a new render", card(StreamService.NOTIF_ID)?.deleteIntent != first)
+            assertTrue(MediaControlsService.testServiceAlive)
+            stub.failStatus = true
+            poll()
+            expectStop()
+            org.junit.Assert.assertEquals(before + 6, StreamService.testEvents.count { it == "stop-first-attempt" })
+            repeat(2) { poll() }
+            org.junit.Assert.assertEquals("unanswered repeated polls do not spend another phase", before + 6,
+                StreamService.testEvents.count { it == "stop-first-attempt" })
+        } finally {
+            device.pressHome()
+            MediaControlsService.disablePeriodicPoll = false
+            ctx.stopService(bar)
+            bound?.let { StreamCoordinator.release(ctx, it) }
+            ctx.stopService(stream)
+            HapticTickTest.clearPairingAndPrefs(ctx)
+            stub.stop()
+        }
+    }
+
     @Test fun oneCardNoForegroundGapAcrossTheWholeLifecycle() {
         // Post-pairing-rework the phone reaches VLC ONLY through the paired helper's /vlc/relay:
         // an unpaired seed makes every poll fail closed and the service stops itself after 5

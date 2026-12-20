@@ -66,6 +66,7 @@ class StreamService : Service() {
     private var stopFirstRequiresPlaying = false
     private var stopFirstAttemptsLeft = 0
     private var ownerExitPending = false
+    private var lastEndedPlayingLease = 0L
     private val stopBudget = com.bingemote.SharedStopBudget()
     private val stopFirstRetry = Runnable {
         if (canAssertCard() && stopFirstActive) assertStopInPhase()
@@ -152,6 +153,14 @@ class StreamService : Service() {
     private fun canAssertCard(): Boolean = !destroyed && !fgRefused && token.isCurrent(this, stamp)
 
     private fun onControlsDetached(ownershipEnded: Boolean) = beginStopFirst(null, ownershipEnded)
+
+    private fun onPlayingLeaseEnded(serial: Long) {
+        if (!canAssertCard() || serial <= lastEndedPlayingLease) return
+        lastEndedPlayingLease = serial
+        // A local lease surrendered once is a distinct owner transition,
+        // not repeated reconciliation of the same unanswered absence.
+        beginStopFirst(null, ownershipEnded = true)
+    }
 
     /** A genuine clear can cancel another same-key submission. Don't read the
      * merged app snapshot or infer delivery from startForeground returning.
@@ -375,6 +384,10 @@ class StreamService : Service() {
          * foreground hold in onDestroy, not when a queried row seems absent. */
         internal fun controlsOwnerRelinquished(generation: String) {
             token.current()?.takeIf { it.notificationGeneration == generation }?.onControlsDetached(ownershipEnded = true)
+        }
+
+        internal fun controlsPlayingLeaseEnded(generation: String, serial: Long) {
+            token.current()?.takeIf { it.notificationGeneration == generation }?.onPlayingLeaseEnded(serial)
         }
 
         internal fun currentNotificationGeneration(): String? =

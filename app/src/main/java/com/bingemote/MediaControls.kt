@@ -129,6 +129,8 @@ class MediaControlsService : Service() {
      *  startForeground re-assert on the new id, so foreground state is never dropped. */
     @Volatile private var fgId = NOTIF_ID
     private var heldStreamGeneration: String? = null
+    private data class SharedPlayingLease(val generation: String, val serial: Long)
+    private var sharedPlayingLease: SharedPlayingLease? = null
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -908,6 +910,14 @@ class MediaControlsService : Service() {
         }
         fgId = targetId
         heldStreamGeneration = if (targetId == MediaControlsStream.notificationId) MediaControlsStream.generation() else null
+        val generation = heldStreamGeneration
+        if (generation == null || sharedPlayingLease?.generation != generation) sharedPlayingLease = null
+        if (!simulateSuppressed && generation != null && fromFreshPoll && ongoing) {
+            val renderSerial = n.extras.getLong(EXTRA_RENDER_SERIAL, 0L)
+            // A complete Playing decision took this service's local shared
+            // render lease. This is not a SystemUI delivery receipt.
+            if (renderSerial > 0L) sharedPlayingLease = SharedPlayingLease(generation, renderSerial)
+        }
         if (wasForeground && oldId != targetId) nm.cancel(oldId)
         foregroundStarted = true
         foregroundUp = true
@@ -1021,12 +1031,15 @@ class MediaControlsService : Service() {
         clearCardActions()
         mainHandler.removeCallbacks(reevaluateFreshness)
         val hadCard = lastRender != null
+        val retiredLease = sharedPlayingLease
+        sharedPlayingLease = null
         lastRender = null
         renderedSerial = 0L
         attemptedPlayingSerial = 0L
         stopFirstRecovery = false
         if (foregroundStarted && fgId == MediaControlsStream.notificationId && MediaControlsStream.active) {
-            if (hadCard) heldStreamGeneration?.let(MediaControlsStream::detached)
+            if (retiredLease != null) MediaControlsStream.playingLeaseEnded(retiredLease.generation, retiredLease.serial)
+            else if (hadCard) heldStreamGeneration?.let(MediaControlsStream::detached)
             return
         }
         if (foregroundStarted) stopForeground(STOP_FOREGROUND_REMOVE)
