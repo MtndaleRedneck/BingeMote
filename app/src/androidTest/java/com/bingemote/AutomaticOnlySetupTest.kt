@@ -184,6 +184,17 @@ class AutomaticOnlySetupTest {
             }
         }
         assertTrue(device.hasObject(By.text("Or type the PC's address:")))
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val preWindowId = run {
+            val root = requireNotNull(automation.rootInActiveWindow) { "setup app window unreadable before the Pair proof" }
+            try {
+                assertEquals("setup app window required before the Pair proof", ctx.packageName, root.packageName?.toString())
+                root.windowId
+            } finally {
+                @Suppress("DEPRECATION")
+                if (android.os.Build.VERSION.SDK_INT < 33) root.recycle()
+            }
+        }
         // Pre-typing only. A hot suite can expose the Pair heading while the
         // actual editor is clipped at the bottom (run 50722271567). Verify
         // the exact placeholder and its editor together in the effective viewport.
@@ -192,7 +203,7 @@ class AutomaticOnlySetupTest {
         var pinPass = 0
         var pairPin: SetupView? = null
         while (pinPass <= 12 && android.os.SystemClock.elapsedRealtime() < pinDeadline) {
-            val sample = readSetup(maxWalkAttempts = 1, deadlineElapsed = pinDeadline)
+            val sample = readSetup(expectedWindowId = preWindowId, maxWalkAttempts = 1, deadlineElapsed = pinDeadline)
             val why = sample?.pairEditorProblem() ?: if (sample == null) "no snapshot" else null
             pinTrace.append("pass#").append(pinPass).append(": ").append(why ?: "full Pair editor visible").append('\n')
             if (sample?.complete == true && why == null && android.os.SystemClock.elapsedRealtime() < pinDeadline) {
@@ -249,8 +260,17 @@ class AutomaticOnlySetupTest {
         fun uniqueTexts(): Boolean = try {
             listOf("Or type the PC's address:", "Use this address", PAIR_CODE_LABEL).all { device.findObjects(By.text(it)).size == 1 }
         } catch (e: Exception) { false }
-        while (nudges <= 10) {
-            before = readSetup()
+        val viewportDeadline = android.os.SystemClock.elapsedRealtime() + 18000L
+        fun viewportTimeLeft() = viewportDeadline - android.os.SystemClock.elapsedRealtime()
+        fun pauseViewport(millis: Long) {
+            val time = viewportTimeLeft().coerceAtMost(millis)
+            if (time > 0L) Thread.sleep(time)
+        }
+        fun readPreViewport() = readSetup(expectedWindowId = preWindowId, deadlineElapsed = viewportDeadline)
+        var acceptedStable: SetupView? = null
+        var finalRead: SetupView? = null
+        while (nudges <= 10 && viewportTimeLeft() > 0L) {
+            before = readPreViewport()
             trace.append("read#").append(nudges).append(": ")
                 .append(if (before == null) "no snapshot" else before.describe()).append(" problem=")
                 .append(if (before == null) "n/a" else before.preconditionProblem()?.substringBefore(": complete=")).append('\n')
@@ -259,23 +279,38 @@ class AutomaticOnlySetupTest {
                 // pair-code label gone, and the saved hierarchy mixed scrolled and unscrolled positions, so the page
                 // was still moving or the tree was mid-update (cause not observed).
                 val b0: SetupView = before
-                // Motion trace: 4 fresh reads 250 ms apart. The state is accepted only if every read satisfies the
-                // precondition with the same address-label and pair-code-label bounds as read#N; each sample's
-                // address-label top and pair-code-label presence is traced so a moving page is visible in the failure.
-                device.waitForIdle()
+                // Four fresh samples spaced apart must keep the whole
+                // geometry. A fifth, final read must independently agree.
+                device.waitForIdle(viewportTimeLeft().coerceAtLeast(0L))
                 var stable = true
                 val samples = StringBuilder()
-                repeat(4) { k ->
-                    Thread.sleep(250)
-                    val again = readSetup()
+                for (k in 0 until 4) {
+                    if (viewportTimeLeft() < 250L) { stable = false; break }
+                    pauseViewport(250L)
+                    val again = readPreViewport()
                     val same = again != null && again.preconditionProblem() == null &&
-                        again.f?.rect == b0.f?.rect && again.l.firstOrNull()?.rect == b0.l.firstOrNull()?.rect &&
-                        again.pairEditorBounds() == b0.pairEditorBounds()
-                    samples.append(" s").append(k).append("=").append(if (again == null) "none" else "Ftop:" + again.f?.rect?.top + ",L:" + (again.l.firstOrNull() != null) + ",ok:" + same)
-                    if (!same) stable = false
+                        again.samePreGeometry(b0) && viewportTimeLeft() > 0L
+                    samples.append(" s").append(k).append("=").append(same)
+                    if (!same) { stable = false; break }
                 }
                 trace.append("settle-check#").append(nudges).append(": stable=").append(stable).append(samples).append('\n')
-                if (stable) break
+                if (stable && viewportTimeLeft() > 0L) {
+                    val finalCandidate = readPreViewport()
+                    val finalProblem = when {
+                        finalCandidate == null -> "no pinned final snapshot"
+                        finalCandidate.preconditionProblem() != null -> finalCandidate.preconditionProblem()
+                        !finalCandidate.complete && !uniqueTexts() -> "partial final tree and independent uniqueness not established"
+                        !finalCandidate.samePreGeometry(b0) -> "final viewport/field geometry changed"
+                        viewportTimeLeft() <= 0L -> "final snapshot finished after deadline"
+                        else -> null
+                    }
+                    trace.append(" final=").append(finalProblem ?: "matches stable snapshot").append('\n')
+                    if (finalCandidate != null && finalProblem == null) {
+                        acceptedStable = b0
+                        finalRead = finalCandidate
+                        break
+                    }
+                }
                 nudges++; continue
             }
             // Run 46156779127: read#0 came ~0.5 s after the swipe back to the top; the Compose tree was mid-update
@@ -284,7 +319,7 @@ class AutomaticOnlySetupTest {
             // shows the viewport may steer the swipes (navigation only), and acceptance still needs the precondition (all three
             // nodes present inside Ve), the 4-sample check and the unchanged final gate.
             if (before == null || before.ve == null || before.ve.isEmpty) {
-                device.waitForIdle(); Thread.sleep(300); nudges++; continue
+                device.waitForIdle(viewportTimeLeft().coerceAtLeast(0L)); pauseViewport(300L); nudges++; continue
             }
             val vr = before.ve
             val margin = Math.round(48 * dp)
@@ -312,14 +347,14 @@ class AutomaticOnlySetupTest {
             val steps = Math.max(40, Math.abs(dy) / 6)
             trace.append("swipe#").append(nudges).append(": dy=").append(dy).append(" y ").append(y0).append("->").append(y1)
                 .append(" steps=").append(steps).append('\n')
+            if (viewportTimeLeft() <= 0L) break
             device.swipe(x, y0, x, y1, steps)
-            device.waitForIdle()
-            Thread.sleep(500)
+            device.waitForIdle(viewportTimeLeft().coerceAtLeast(0L))
+            pauseViewport(500L)
             nudges++
         }
-        val finalRead = readSetup()
-        val preWhy = if (finalRead == null) "no accessibility snapshot"
-            else finalRead.preconditionProblem() ?: if (!finalRead.complete && !uniqueTexts()) "partial tree walk and the three texts are not each unique by UiAutomator query" else null
+        val preWhy = if (acceptedStable == null || finalRead == null)
+            "no accepted stable pinned snapshot with matching fresh final geometry" else null
         if (preWhy != null) {
             run {
                 try { device.dumpWindowHierarchy(java.io.File(ctx.getExternalFilesDir(null), "bm-setup-viewport-trace.xml")) } catch (e: Exception) {}
@@ -328,12 +363,11 @@ class AutomaticOnlySetupTest {
             }
             fail("same-viewport precondition not established before typing (fail closed): $preWhy | trace: ${trace.toString().take(3500)}")
         }
-        val pre = finalRead!!
+        val pre = requireNotNull(finalRead)
         // Resolve the manual field by its position between its own label and button
         // in one current accessibility tree. Do not keep UiObject2s across updates
         // or identify it as the first EditText (the PIN is another EditText).
-        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
-        var setupWindowId: Int? = null
+        val setupWindowId: Int? = preWindowId
         var addressStage = "not queried"
         fun <T> withManualAddress(use: (AccessibilityNodeInfo, AccessibilityNodeInfo) -> T): T? {
             val nodes = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<AccessibilityNodeInfo, Boolean>())
@@ -407,7 +441,6 @@ class AutomaticOnlySetupTest {
                         box.left <= buttonBounds.centerX() && buttonBounds.centerX() < box.right
                 }
                 val field = matches.singleOrNull() ?: return null
-                if (pinned == null) setupWindowId = root.windowId
                 return use(field, button)
             } finally {
                 // API 33 removed AccessibilityNodeInfo pooling; release only on older devices.
@@ -909,6 +942,10 @@ class AutomaticOnlySetupTest {
         /** Before typing: label, button label and tile fully inside the effective viewport; the pair-code label present and inside it. */
         private fun pairEditor(): N? = l.singleOrNull()?.ancestors()?.firstOrNull { it.cls == "android.widget.EditText" }
         fun pairEditorBounds(): Rect? = pairEditor()?.rect
+        fun samePreGeometry(other: SetupView): Boolean =
+            window == other.window && vId == other.vId && vFp == other.vFp && ve == other.ve &&
+                f?.rect == other.f?.rect && bt?.rect == other.bt?.rect && tile == other.tile && tileSource == other.tileSource &&
+                l.singleOrNull()?.rect == other.l.singleOrNull()?.rect && pairEditorBounds() == other.pairEditorBounds()
         fun pairEditorProblem(): String? {
             val viewport = ve ?: return "Pair editor effective viewport unavailable"
             if (viewport.isEmpty) return "Pair editor effective viewport empty"
