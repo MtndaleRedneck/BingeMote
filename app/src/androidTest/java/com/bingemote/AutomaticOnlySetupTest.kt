@@ -340,7 +340,7 @@ class AutomaticOnlySetupTest {
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         var setupWindowId: Int? = null
         var addressStage = "not queried"
-        fun <T> withManualAddress(use: (AccessibilityNodeInfo) -> T): T? {
+        fun <T> withManualAddress(use: (AccessibilityNodeInfo, AccessibilityNodeInfo) -> T): T? {
             val nodes = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<AccessibilityNodeInfo, Boolean>())
             fun track(node: AccessibilityNodeInfo?) = node?.also { nodes.add(it) }
             try {
@@ -412,7 +412,7 @@ class AutomaticOnlySetupTest {
                 }
                 val field = matches.singleOrNull() ?: return null
                 setupWindowId = root.windowId
-                return use(field)
+                return use(field, button)
             } finally {
                 // API 33 removed AccessibilityNodeInfo pooling; release only on older devices.
                 @Suppress("DEPRECATION")
@@ -426,7 +426,7 @@ class AutomaticOnlySetupTest {
         var tapped = false
         var focused = false
         do {
-            focused = withManualAddress { field ->
+            focused = withManualAddress { field, _ ->
                 addressStage = "manual field did not gain input focus"
                 if (field.isFocused) true else {
                     if (!tapped) {
@@ -446,7 +446,7 @@ class AutomaticOnlySetupTest {
         val writeDeadline = android.os.SystemClock.elapsedRealtime() + 4000L
         var written = false
         do {
-            written = withManualAddress { field ->
+            written = withManualAddress { field, _ ->
                 addressStage = "anchored manual field refresh failed"
                 if (!field.refresh()) false else {
                     addressStage = "refreshed manual field was not visible, editable, enabled and focused"
@@ -461,49 +461,76 @@ class AutomaticOnlySetupTest {
         assertTrue("manual address field accepted text before the pair-gate assertions: $addressStage", written)
         // Read the same anchored field from a new tree on every attempt, since
         // setting text removes the selected-PC section and can recreate the node.
-        fun imeShown(stage: String): Boolean {
-            val pinned = requireNotNull(setupWindowId) { "$stage: setup app window was not pinned" }
+        fun imeWindowState(): Boolean? {
+            val pinned = setupWindowId ?: return null
             val windows = automation.windows
             try {
-                assertEquals("$stage: pinned app window not uniquely readable", 1, windows.count {
+                if (windows.count {
                     it.id == pinned && it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
-                })
+                } != 1) return null
                 return windows.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }
             } finally {
                 @Suppress("DEPRECATION")
                 if (android.os.Build.VERSION.SDK_INT < 33) windows.forEach { it.recycle() }
             }
         }
-        // A focus tap can start a delayed IME transition. Prove a quiet interval
-        // before reading/gesturing, and never send Back on a merely missing window.
-        fun settleWithoutIme(stage: String) {
-            val deadline = android.os.SystemClock.elapsedRealtime() + 3000L
+        fun imeShown(stage: String): Boolean = checkNotNull(imeWindowState()) {
+            "$stage: pinned app window not uniquely readable"
+        }
+        fun elapsed() = android.os.SystemClock.elapsedRealtime()
+        class ImePhase(val deadline: Long) { var hideRequested = false }
+        fun requestAppImeHide(deadline: Long): Boolean {
+            val done = java.util.concurrent.CountDownLatch(1)
+            val requested = java.util.concurrent.atomic.AtomicBoolean(false)
+            val main = android.os.Handler(android.os.Looper.getMainLooper())
+            if (!main.post {
+                try {
+                    if (elapsed() >= deadline) return@post
+                    val resumed = androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+                        .getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED)
+                        .filterIsInstance<MainActivity>().singleOrNull() ?: return@post
+                    if (resumed.packageName != ctx.packageName || resumed.isFinishing ||
+                        resumed.isDestroyed || !resumed.hasWindowFocus()) return@post
+                    val view = resumed.window.decorView
+                    val ime = android.view.WindowInsets.Type.ime()
+                    if (!view.isAttachedToWindow || view.windowToken == null ||
+                        view.rootWindowInsets?.isVisible(ime) != true) return@post
+                    val controller = view.windowInsetsController ?: return@post
+                    if (elapsed() < deadline) {
+                        controller.hide(ime)
+                        requested.set(true)
+                    }
+                } finally { done.countDown() }
+            }) return false
+            val remaining = deadline - elapsed()
+            return remaining > 0L && done.await(remaining, java.util.concurrent.TimeUnit.MILLISECONDS) && requested.get()
+        }
+        // One app-window-scoped hide per logical phase, never global Back.
+        // Polling and settling use that phase's existing monotonic deadline.
+        fun settleWithoutIme(stage: String, phase: ImePhase) {
             var quietSamples = 0
-            var backSentForCurrentIme = false
-            var dismissals = 0
-            while (quietSamples < 3 && android.os.SystemClock.elapsedRealtime() < deadline) {
+            while (quietSamples < 3 && elapsed() < phase.deadline) {
                 if (imeShown(stage)) {
                     quietSamples = 0
-                    if (!backSentForCurrentIme && dismissals < 2) {
-                        assertTrue("$stage: keyboard dismissal Back was not injected", device.pressBack())
-                        dismissals++
-                        backSentForCurrentIme = true
-                    }
-                } else {
-                    quietSamples++
-                    backSentForCurrentIme = false
+                    if (!phase.hideRequested) phase.hideRequested = requestAppImeHide(phase.deadline)
+                } else quietSamples++
+                if (quietSamples < 3) {
+                    val remaining = phase.deadline - elapsed()
+                    if (remaining < 120L) break
+                    Thread.sleep(120)
                 }
-                if (quietSamples < 3) Thread.sleep(120)
             }
-            assertTrue("$stage: keyboard did not remain absent (quietSamples=$quietSamples, dismissals=$dismissals)",
-                quietSamples == 3 && !imeShown(stage))
+            assertTrue("$stage: keyboard did not remain absent (quietSamples=$quietSamples, appHide=${phase.hideRequested})",
+                quietSamples == 3 && elapsed() < phase.deadline && !imeShown(stage))
         }
-        settleWithoutIme("before exact address readback")
-        val textDeadline = android.os.SystemClock.elapsedRealtime() + 3000L
+        val readbackPhase = ImePhase(elapsed() + 3000L)
+        settleWithoutIme("before exact address readback", readbackPhase)
         var readBack: String? = null
-        while (readBack != typed && android.os.SystemClock.elapsedRealtime() < textDeadline) {
-            if (imeShown("exact address readback")) settleWithoutIme("keyboard returned before exact readback")
-            val candidate = withManualAddress { field -> field.text?.toString() }
+        while (readBack != typed && elapsed() < readbackPhase.deadline) {
+            if (imeShown("exact address readback")) {
+                settleWithoutIme("keyboard returned before exact readback", readbackPhase)
+            }
+            val candidate = withManualAddress { field, _ -> field.text?.toString() }
             if (!imeShown("after exact address readback")) readBack = candidate else readBack = null
             if (readBack != typed) Thread.sleep(100)
         }
@@ -521,7 +548,8 @@ class AutomaticOnlySetupTest {
         // pins the same selector and gone poll from the presence side.
         // Keyboard absence is checked again around each proof sample, without
         // scrolling. A clipped viewport cannot satisfy the absence proof.
-        settleWithoutIme("before no-scroll selection proof")
+        val proofPhase = ImePhase(elapsed() + 10000L)
+        settleWithoutIme("before no-scroll selection proof", proofPhase)
         // Verdict, from fresh single-tree reads only, no scrolling. The bug (typing does not clear the
         // selection) keeps chosen set, which (SetupScreen L267-269 and L273) shows a "Selected: host:port" row
         // 8dp under the button tile AND the pair card. Both absent is required. Absence only counts when
@@ -534,18 +562,17 @@ class AutomaticOnlySetupTest {
         // never a pass, and a timeout fails. Two consecutive equal reads are required. This is a
         // conservative visibility HEURISTIC: Compose/UiAutomator exposure of clipped nodes is unproven,
         // so nothing here claims a false PASS is impossible; the clamp case may fail RED by design.
-        val verdictBy = System.currentTimeMillis() + 10000
         var verdict: SetupView? = null
         var lastWhy = "no accessibility snapshot"
         var prevKey: String? = null
-        while (verdict == null && System.currentTimeMillis() < verdictBy) {
-            device.waitForIdle()
+        while (verdict == null && elapsed() < proofPhase.deadline) {
+            device.waitForIdle((proofPhase.deadline - elapsed()).coerceAtLeast(0L))
             if (imeShown("before no-scroll proof sample")) {
                 prevKey = null
-                settleWithoutIme("keyboard returned during no-scroll proof")
+                settleWithoutIme("keyboard returned during no-scroll proof", proofPhase)
                 continue
             }
-            val now = readSetup()
+            val now = readSetup(expectedWindowId = requireNotNull(setupWindowId))
             if (now == null || imeShown("after no-scroll proof sample")) {
                 prevKey = null; Thread.sleep(250); continue
             }
@@ -559,33 +586,68 @@ class AutomaticOnlySetupTest {
             if (key == prevKey) verdict = now else { prevKey = key; Thread.sleep(250) }
         }
         assertNotNull("address typing did not clear the selection, or the absence was not observable: $lastWhy", verdict)
-        fun guardedRevealSwipe(stage: String, target: String, endY: Int) {
-            settleWithoutIme(stage)
-            // Re-check after Back; it can expose the target without a gesture.
+        fun guardedRevealSwipe(stage: String, target: String, divisor: Int, phase: ImePhase) {
+            settleWithoutIme(stage, phase)
+            // Back can expose the target without a gesture. Compute all coordinates
+            // before the final pinned-window/IME sample, not inside swipe arguments.
             if (device.hasObject(By.text(target))) return
+            val width = device.displayWidth
+            val height = device.displayHeight
+            val x = width / 2
+            val startY = height * 4 / 5
+            val endY = height / divisor
+            assertTrue("$stage: phase deadline reached before swipe", elapsed() < phase.deadline)
             assertFalse("$stage: keyboard returned before the reveal swipe", imeShown(stage))
-            device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5,
-                device.displayWidth / 2, endY, 20)
+            val injected = device.swipe(x, startY, x, endY, 20)
+            // No window read is atomic with dispatch. Fail on a transition we
+            // can observe rather than trusting an injection return as delivery.
+            assertFalse("$stage: keyboard present after the reveal swipe", imeShown(stage))
+            assertTrue("$stage: reveal swipe was not injected", injected)
         }
+        val confirmationPhase = ImePhase(elapsed() + 6000L)
         repeat(3) {
             if (!device.hasObject(By.text("Use this address"))) {
-                guardedRevealSwipe("reveal confirmation", "Use this address", device.displayHeight / 3)
+                guardedRevealSwipe("reveal confirmation", "Use this address", 3, confirmationPhase)
                 Thread.sleep(250)
             }
         }
-        settleWithoutIme("before confirmation tap")
-        assertTrue(device.wait(Until.hasObject(By.text("Use this address")), 3000))
-        val confirmation = device.findObject(By.text("Use this address"))
+        settleWithoutIme("before confirmation tap", confirmationPhase)
+        // Resolve the exact visible confirmation from the already-pinned app
+        // tree. Use its measured center, not a multi-window query or a click path
+        // that waits for idle/recomputes the target after the final IME sample.
+        var tapBounds: Rect? = null
+        while (tapBounds == null && elapsed() < confirmationPhase.deadline) {
+            if (imeShown("confirmation lookup")) settleWithoutIme("confirmation lookup", confirmationPhase)
+            tapBounds = withManualAddress { field, button ->
+                if (field.text?.toString() == typed && button.isEnabled)
+                    Rect().also(button::getBoundsInScreen).takeUnless { it.isEmpty } else null
+            }
+            if (tapBounds == null) Thread.sleep(100)
+        }
+        val tap = requireNotNull(tapBounds) { "exact-address confirmation not visible on the pinned app window" }
+        val tapX = tap.centerX().toFloat()
+        val tapY = tap.centerY().toFloat()
+        val downAt = android.os.SystemClock.uptimeMillis()
+        fun injectTouch(action: Int): Boolean {
+            val event = android.view.MotionEvent.obtain(downAt, android.os.SystemClock.uptimeMillis(), action, tapX, tapY, 0)
+            event.source = android.view.InputDevice.SOURCE_TOUCHSCREEN
+            return try { automation.injectInputEvent(event, true) } finally { event.recycle() }
+        }
+        assertTrue("confirmation deadline reached before tap", elapsed() < confirmationPhase.deadline)
         assertFalse("keyboard returned before confirmation tap", imeShown("confirmation tap"))
-        confirmation.click()
+        assertTrue("confirmation touch-down not injected", injectTouch(android.view.MotionEvent.ACTION_DOWN))
+        assertTrue("confirmation touch-up not injected", injectTouch(android.view.MotionEvent.ACTION_UP))
         // This is observation only. An offscreen Selected row can be temporarily
         // absent from accessibility, so the existing positive control still rules.
         val expectedSelected = "Selected: $typed:${HelperClient.DEFAULT_PORT}"
         fun noteConfirmation(stage: String) {
+            // Single pinned-root snapshot, with no UiDevice idle wait or retry.
             runCatching {
-                android.util.Log.i("BMAddressSetup", "$stage: selectedVisible=" +
-                    device.hasObject(By.text(expectedSelected)) + " pairVisible=" +
-                    device.hasObject(By.text(PAIR_CODE_LABEL)) + " ime=" + imeShown(stage))
+                val now = readSetup(expectedWindowId = setupWindowId, maxWalkAttempts = 1)
+                if (now?.complete != true) android.util.Log.i("BMAddressSetup", "$stage: snapshot unavailable")
+                else android.util.Log.i("BMAddressSetup", "$stage: selectedVisible=" +
+                    now.selected.any { it.text == expectedSelected } + " pairVisible=" +
+                    now.l.isNotEmpty() + " ime=" + (imeWindowState()?.toString() ?: "unreadable"))
             }.onFailure { android.util.Log.i("BMAddressSetup", "$stage: snapshot unavailable") }
         }
         noteConfirmation("immediately after confirmation tap")
@@ -593,11 +655,13 @@ class AutomaticOnlySetupTest {
         // address is confirmed the pair-code entry returns (with the Selected row),
         // and the fixed sleep+swipe pattern missed it in publish runs 45445415420 /
         // 45445418591 (line-126 assert, sibling jobs green on the same tree).
-        val confirmRevealBy = System.currentTimeMillis() + 10000
-        while (!device.hasObject(By.text(PAIR_CODE_LABEL)) && System.currentTimeMillis() < confirmRevealBy) {
-            device.wait(Until.hasObject(By.text(PAIR_CODE_LABEL)), 700)
-            if (!device.hasObject(By.text(PAIR_CODE_LABEL))) {
-                guardedRevealSwipe("reveal Pair card", PAIR_CODE_LABEL, device.displayHeight / 2)
+        val pairPhase = ImePhase(elapsed() + 10000L)
+        while (!device.hasObject(By.text(PAIR_CODE_LABEL))) {
+            val remaining = pairPhase.deadline - elapsed()
+            if (remaining <= 0L) break
+            device.wait(Until.hasObject(By.text(PAIR_CODE_LABEL)), remaining.coerceAtMost(700L))
+            if (!device.hasObject(By.text(PAIR_CODE_LABEL)) && elapsed() < pairPhase.deadline) {
+                guardedRevealSwipe("reveal Pair card", PAIR_CODE_LABEL, 2, pairPhase)
                 noteConfirmation("after Pair reveal attempt")
             }
         }
@@ -615,7 +679,7 @@ class AutomaticOnlySetupTest {
         val controlBy = System.currentTimeMillis() + 6000
         while (control == null && System.currentTimeMillis() < controlBy) {
             device.waitForIdle()
-            val now = readSetup()
+            val now = readSetup(expectedWindowId = requireNotNull(setupWindowId))
             controlWhy = now?.controlProblem(typed, expectedSelected, pre) ?: "no accessibility snapshot"
             if (now != null && controlWhy == "ok") control = now else Thread.sleep(300)
         }
@@ -819,7 +883,7 @@ class AutomaticOnlySetupTest {
         }
     }
 
-    private fun readSetup(): SetupView? {
+    private fun readSetup(expectedWindowId: Int? = null, maxWalkAttempts: Int = 8): SetupView? {
         val ui = InstrumentationRegistry.getInstrumentation().uiAutomation
         // A full-tree walk takes long enough on a loaded emulator to race Compose recomposition: a
         // child vanishes mid-walk ("Null child 10/11") and the tick would be invalid even though the
@@ -829,9 +893,11 @@ class AutomaticOnlySetupTest {
         var nodes = ArrayList<N>()
         var complete = false
         var walkAttempts = 0
-        while (walkAttempts < 8 && !complete) {
+        while (walkAttempts < maxWalkAttempts && !complete) {
             if (walkAttempts > 0) Thread.sleep(150)
             val r = ui.rootInActiveWindow ?: return null
+            if (expectedWindowId != null && (r.windowId != expectedWindowId ||
+                r.packageName?.toString() != InstrumentationRegistry.getInstrumentation().targetContext.packageName)) return null
             val ns = ArrayList<N>()
             complete = walk(r, null, ns, 0, 0)
             root = r
