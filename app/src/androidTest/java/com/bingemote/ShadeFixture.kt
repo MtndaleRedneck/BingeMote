@@ -102,18 +102,62 @@ internal object ShadeFixture {
         fun sameLease(candidate: android.service.notification.StatusBarNotification?): String =
             if (exactKey == null || beforeFrame == null || candidate == null) "unverified"
             else (candidate.key == exactKey && candidate.notification.deleteIntent == beforeFrame).toString()
-        val eventReasons = if (exactKey == null) "unverified-key" else runCatching {
+        val events = runCatching {
+            device.executeShellCommand("logcat -b events -d -v epoch -s notification_canceled:I jank_cuj_events_begin_request:I jank_cuj_events_end_request:I jank_cuj_events_cancel_request:I")
+                .lineSequence().filter { line ->
+                    val epochSec = line.trimStart().substringBefore(' ').toDoubleOrNull() ?: return@filter false
+                    epochSec * 1000.0 in start.toDouble()..finish.toDouble()
+                }.toList()
+        }.getOrNull()
+        val eventReasons = if (exactKey == null) "unverified-key" else if (events == null) "unavailable" else {
             val mark = Regex("notification_canceled\\s*:\\s*\\[" + Regex.escape(exactKey) + ",([0-9]+),")
-            device.executeShellCommand("logcat -b events -d -v epoch -s notification_canceled:I")
-                .lineSequence().mapNotNull { line ->
-                    val epochSec = line.trimStart().substringBefore(' ').toDoubleOrNull() ?: return@mapNotNull null
-                    if (epochSec * 1000.0 !in start.toDouble()..finish.toDouble()) return@mapNotNull null
-                    mark.find(line)?.groupValues?.get(1)
-                }.take(8).joinToString(",").ifEmpty { "not-observed" }
-        }.getOrDefault("unavailable")
+            events.asSequence().mapNotNull { mark.find(it)?.groupValues?.get(1) }
+                .take(8).joinToString(",").ifEmpty { "not-observed" }
+        }
+        // Android 14 labels CUJ 4 as a notification-shade row swipe. It is a
+        // framework-wide interaction signal, not a decision about this key.
+        val cujEvents = events?.let { lines ->
+            val marker = Regex("jank_cuj_events_(begin|end|cancel)_request\\s*:\\s*\\[4,[0-9]+,[0-9]+,([0-9]+)(?:,|\\])")
+            lines.asSequence().mapNotNull { line ->
+                val match = marker.find(line) ?: return@mapNotNull null
+                val uptimeNs = match.groupValues[2].toLongOrNull() ?: return@mapNotNull null
+                match.groupValues[1] to uptimeNs
+            }.toList()
+        }
+        val swipeCuj = cujEvents?.take(8)?.joinToString(",") { it.first }?.ifEmpty { "not-observed" } ?: "unavailable"
+        // The window uses log-write time, not the payload request time; async
+        // logging can move requests across its edges. No PID or session is
+        // paired. Report observed record spacing only, not verified duration,
+        // input timing, notification-key attribution, or causality.
+        val cujObservedSpanMs = if (cujEvents?.size == 2 && cujEvents[0].first == "begin" && cujEvents[1].first != "begin") {
+            (cujEvents[1].second - cujEvents[0].second).takeIf { it in 0L..60_000_000_000L }
+                ?.let { (it / 1_000_000L).toString() } ?: "unverified"
+        } else "unverified"
+        // Query only a failed case, after the original verdict and before cleanup.
+        // Match the exact synthetic row in memory; never record its raw dump or key.
+        val rowPolicy = if (!gone && exactKey != null) runCatching { retainedRowPolicy(device, exactKey) }
+            .getOrDefault("unavailable") else "not-sampled"
         Log.i("PausedShadeProof", "run=$run stage=$stage phase=result recordObservedImmediately=${immediate != null} sameLeaseImmediately=${sameLease(immediate)} seenAfterWait=${!gone} " +
             "recordObservedAfterWait=${after != null} sameLeaseAfterWait=${sameLease(after)} " +
-            "afterFlags=${after?.notification?.flags} reasons=$eventReasons")
+            "afterFlags=${after?.notification?.flags} reasons=$eventReasons swipeCuj=$swipeCuj swipeCujCount=${cujEvents?.size} cujObservedSpanMs=$cujObservedSpanMs rowPolicyAfterWait=$rowPolicy")
         return gone
     }
+
+    private fun retainedRowPolicy(device: UiDevice, key: String): String {
+        val rows = device.executeShellCommand(
+            "dumpsys -t 2 activity service com.android.systemui/.SystemUIService NotificationStackScrollLayout",
+        ).lineSequence().map(String::trim).toList()
+        val anchors = rows.indices.filter { rows[it] == "Notification: $key" }
+        if (anchors.isEmpty()) return "not-observed"
+        if (anchors.size != 1) return "ambiguous"
+        val metadata = rows.drop(anchors.single() + 1).asSequence().take(4)
+            .takeWhile { !it.startsWith("Notification: ") }
+            .firstOrNull { it.startsWith("visibility: ") && ", entry dismissable: " in it } ?: return "unavailable"
+        fun boolean(name: String) = Regex(", " + Regex.escape(name) + ": (true|false)(?:,|$)")
+            .find(metadata)?.groupValues?.get(1) ?: "unverified"
+        val translation = Regex(", translation: (-?[0-9]{1,5}(?:\\.[0-9]{1,6})?)(?:,|$)")
+            .find(metadata)?.groupValues?.get(1) ?: "unverified"
+        return "dismissable:${boolean("entry dismissable")},removed:${boolean("removed")},translation:$translation"
+    }
+
 }
