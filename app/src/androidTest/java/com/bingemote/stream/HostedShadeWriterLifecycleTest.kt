@@ -668,6 +668,27 @@ class HostedShadeWriterLifecycleTest {
         }
     }
 
+    // Separate diagnostic entry point. Not a @Test in this class: its 14 release
+    // assertions and their invocation are unchanged.
+    internal fun calibrateActualPausedSwipe(probe: (Int, () -> String) -> Unit) =
+        withHostedFixture { (stub, url, bytes, generation) ->
+            stub.state = "paused"
+            eventually("one actual hosted Paused notification on the shared key") {
+                controls(false) != null && nm.activeNotifications.size == 1 &&
+                    StreamService.currentNotificationGeneration() == generation
+            }
+            val before = PlaybackCardDismissal.dismissedThrough(ctx)
+            val commands = stub.commands.toList()
+            probe(key) {
+                val serving = servingCard()
+                val transport = if (serving) runCatching { range(url, 150, bytes) }.isSuccess.toString() else "not-sampled"
+                "appState=${if (serving) "serving" else if (controls(false) != null) "paused" else "other"} " +
+                    "sameGeneration=${StreamService.currentNotificationGeneration() == generation} " +
+                    "notificationCount=${nm.activeNotifications.size} clearAdvanced=${PlaybackCardDismissal.dismissedThrough(ctx) > before} " +
+                    "playbackCommandsUnchanged=${stub.commands.toList() == commands} rangeStillServed=$transport"
+            }
+        }
+
     private fun servingCard(): Boolean = nm.activeNotifications.singleOrNull()?.let {
         it.id == key && it.tag == null && it.notification.channelId == StreamService.CHANNEL
     } == true

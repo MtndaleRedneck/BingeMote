@@ -170,4 +170,11 @@ for entry in com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipN
     diagnostic_failed=1
   fi
 done
+# Diagnostic ref and manual dispatch must both match. Other event paths
+# keep the prior suite semantics and are not considered calibration failures.
+if [[ "${GITHUB_REF:-}" == refs/heads/rc/paused-notification-proof-20261221 && "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ]]; then
+  if ! bash scripts/shade-swipe-calibration.sh com.bingemote com.bingemote.test focused-ui; then
+    diagnostic_failed=1
+  fi
+fi
 exit "$diagnostic_failed"
