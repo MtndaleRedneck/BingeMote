@@ -337,26 +337,39 @@ class AutomaticOnlySetupTest {
         // Resolve the manual field by its position between its own label and button
         // in one current accessibility tree. Do not keep UiObject2s across updates
         // or identify it as the first EditText (the PIN is another EditText).
-        fun findManualAddress(): AccessibilityNodeInfo? {
-            val root = InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow ?: return null
-            if (root.packageName?.toString() != ctx.packageName) return null
-            fun exactVisibleText(text: String) = root.findAccessibilityNodeInfosByText(text)
-                .singleOrNull { it.isVisibleToUser && it.text?.toString() == text }
-            val label = exactVisibleText("Or type the PC's address:") ?: return null
-            val button = exactVisibleText("Use this address") ?: return null
-            val section = label.parent ?: return null
-            val labelBounds = Rect().also(label::getBoundsInScreen)
-            val buttonBounds = Rect().also(button::getBoundsInScreen)
-            if (labelBounds.isEmpty || buttonBounds.isEmpty) return null
-            val matches = (0 until section.childCount).mapNotNull(section::getChild).filter { node ->
-                val box = Rect().also(node::getBoundsInScreen)
-                node.packageName?.toString() == ctx.packageName && node.isVisibleToUser &&
-                    node.className?.toString() == "android.widget.EditText" && node.isEditable && node.isEnabled &&
-                    !box.isEmpty && box.top >= labelBounds.bottom && box.bottom <= buttonBounds.top &&
-                    box.left < labelBounds.right && labelBounds.left < box.right &&
-                    box.left <= buttonBounds.centerX() && buttonBounds.centerX() < box.right
+        fun <T> withManualAddress(use: (AccessibilityNodeInfo) -> T): T? {
+            val nodes = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<AccessibilityNodeInfo, Boolean>())
+            fun track(node: AccessibilityNodeInfo?) = node?.also { nodes.add(it) }
+            try {
+                val root = track(InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow) ?: return null
+                if (root.packageName?.toString() != ctx.packageName) return null
+                fun exactVisibleText(text: String) = root.findAccessibilityNodeInfosByText(text)
+                    .mapNotNull(::track).singleOrNull { it.isVisibleToUser && it.text?.toString() == text }
+                val label = exactVisibleText("Or type the PC's address:") ?: return null
+                val button = exactVisibleText("Use this address") ?: return null
+                val section = track(label.parent) ?: return null
+                // The button text is wrapped by Compose. Require its ancestry to
+                // reach the label's actual section, not just fall below it on screen.
+                val sameSection = generateSequence(track(button.parent)) { track(it.parent) }
+                    .take(12).any { it == section }
+                if (!sameSection) return null
+                val labelBounds = Rect().also(label::getBoundsInScreen)
+                val buttonBounds = Rect().also(button::getBoundsInScreen)
+                if (labelBounds.isEmpty || buttonBounds.isEmpty) return null
+                val matches = (0 until section.childCount).mapNotNull { track(section.getChild(it)) }.filter { node ->
+                    val box = Rect().also(node::getBoundsInScreen)
+                    node.packageName?.toString() == ctx.packageName && node.isVisibleToUser &&
+                        node.className?.toString() == "android.widget.EditText" && node.isEditable && node.isEnabled &&
+                        !box.isEmpty && box.top >= labelBounds.bottom && box.bottom <= buttonBounds.top &&
+                        box.left < labelBounds.right && labelBounds.left < box.right &&
+                        box.left <= buttonBounds.centerX() && buttonBounds.centerX() < box.right
+                }
+                return matches.singleOrNull()?.let(use)
+            } finally {
+                // API 33 removed AccessibilityNodeInfo pooling; release only on older devices.
+                @Suppress("DEPRECATION")
+                if (android.os.Build.VERSION.SDK_INT < 33) nodes.forEach { it.recycle() }
             }
-            return matches.singleOrNull()
         }
         val setText = android.os.Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, typed)
@@ -364,8 +377,10 @@ class AutomaticOnlySetupTest {
         val writeDeadline = android.os.SystemClock.elapsedRealtime() + 4000L
         var written = false
         do {
-            val field = findManualAddress()
-            written = field != null && field.refresh() && field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setText)
+            written = withManualAddress { field ->
+                field.refresh() && field.isVisibleToUser && field.isEditable && field.isEnabled &&
+                    field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setText)
+            } == true
             if (!written) Thread.sleep(100)
         } while (!written && android.os.SystemClock.elapsedRealtime() < writeDeadline)
         assertTrue("manual address field accepted text before the pair-gate assertions", written)
@@ -374,7 +389,7 @@ class AutomaticOnlySetupTest {
         val textDeadline = System.currentTimeMillis() + 3000
         var readBack: String? = null
         while (readBack != typed && System.currentTimeMillis() < textDeadline) {
-            readBack = findManualAddress()?.text?.toString()
+            readBack = withManualAddress { field -> field.text?.toString() }
             if (readBack != typed) Thread.sleep(100)
         }
         assertEquals("192.0.2.20", readBack)
