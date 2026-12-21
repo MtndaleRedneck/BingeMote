@@ -363,11 +363,34 @@ class AutomaticOnlySetupTest {
                     }
                 } else null
                 if (root == null || root.packageName?.toString() != ctx.packageName) return null
-                addressStage = "manual label or confirmation not uniquely visible"
-                fun exactVisibleText(text: String) = root.findAccessibilityNodeInfosByText(text)
-                    .mapNotNull(::track).singleOrNull { it.isVisibleToUser && it.text?.toString() == text }
-                val label = exactVisibleText("Or type the PC's address:") ?: return null
-                val button = exactVisibleText("Use this address") ?: return null
+                // Native by-text lookup returned zero for both anchors on this
+                // app root while direct enumeration found both on the emulator.
+                // Walk the same loaned root; never certify uniqueness from a
+                // partial tree. Match only exact visible text from this app.
+                addressStage = "manual address anchor tree incomplete"
+                val pending = java.util.ArrayDeque<AccessibilityNodeInfo>()
+                pending.add(root)
+                var edges = 0
+                val labels = mutableListOf<AccessibilityNodeInfo>()
+                val buttons = mutableListOf<AccessibilityNodeInfo>()
+                while (pending.isNotEmpty()) {
+                    val node = pending.removeFirst()
+                    if (node.packageName?.toString() == ctx.packageName && node.isVisibleToUser) {
+                        when (node.text?.toString()) {
+                            "Or type the PC's address:" -> labels.add(node)
+                            "Use this address" -> buttons.add(node)
+                        }
+                    }
+                    for (i in 0 until node.childCount) {
+                        if (edges == 256) return null
+                        edges++
+                        val child = track(node.getChild(i)) ?: return null
+                        pending.add(child)
+                    }
+                }
+                addressStage = "manual label or confirmation not uniquely visible (label=${labels.size}, confirmation=${buttons.size})"
+                val label = labels.singleOrNull() ?: return null
+                val button = buttons.singleOrNull() ?: return null
                 addressStage = "manual label and confirmation do not share a section"
                 val section = track(label.parent) ?: return null
                 // The button text is wrapped by Compose. Require its ancestry to
