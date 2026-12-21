@@ -184,55 +184,48 @@ class AutomaticOnlySetupTest {
             }
         }
         assertTrue(device.hasObject(By.text("Or type the PC's address:")))
-        // Pre-condition pin (review-driven): the gone poll after setText is only
-        // meaningful if the pair-code entry was present, with the selection still
-        // standing, immediately before the address clears it - otherwise the poll
-        // proves nothing. The pair card renders below the address section, so reveal
-        // it again with the same condition loop, pin both facts, then return to the
-        // field. Scrolling cannot clear the selection; only the setText below can
-        // (SetupScreen.kt address onValueChange clears chosen).
-        // Bounded search in BOTH directions (a swipe can fling past the card, so one-way scrolling cannot be
-        // trusted to reach it), same condition, same 10 s budget; the assert below is unchanged. On failure
-        // capture the real screen and hierarchy so the cause is read from evidence, not guessed (run 46145000387
-        // failed here with no capture).
-        // Targeted reach (run 46151536096: the swipe loop above ended with the page at the top and the Pair card's
-        // code field below the fold; the hierarchy shows ONE scrollable android.widget.ScrollView spanning the page).
-        // Scroll that container itself with UiObject2.scroll (its own gesture, inside its bounds), re-finding it
-        // fresh each pass, until the label is present; every pass is traced. The assert below is unchanged.
-        // Run 679 (publish): 8 one-way half-page container scrolls never surfaced the label on a hot
-        // emulator - a 0.5-page scroll can fling PAST the card, and every later one-way pass then moves
-        // further away from it. Search BOTH directions like this file's other reveal loops: passes run
-        // DOWN,DOWN,UP, repeating (net downward drift with a periodic up-check) at 0.35-page amplitude so
-        // one pass cannot jump past the card, widening to 0.5 only if the first 6 passes find nothing.
-        // Budget 12 passes, same 700 ms render wait each; the assert below is unchanged.
+        // Pre-typing only. A hot suite can expose the Pair heading while the
+        // actual editor is clipped at the bottom (run 50722271567). Verify
+        // the exact placeholder and its editor together in the effective viewport.
         val pinTrace = StringBuilder()
+        val pinDeadline = android.os.SystemClock.elapsedRealtime() + 12000L
         var pinPass = 0
-        while (!device.hasObject(By.text(PAIR_CODE_LABEL)) && pinPass < 12) {
-            try {
-                val sc = device.findObject(By.scrollable(true))
-                if (sc == null) { pinTrace.append("pass#").append(pinPass).append(": no scrollable container\n") }
-                else {
-                    val dir = if (pinPass % 3 == 2) androidx.test.uiautomator.Direction.UP else androidx.test.uiautomator.Direction.DOWN
-                    val pct = if (pinPass < 6) 0.35f else 0.5f
-                    val more = sc.scroll(dir, pct)
-                    pinTrace.append("pass#").append(pinPass).append(": container=").append(sc.visibleBounds)
-                        .append(" scroll(").append(dir).append(",").append(pct).append(")=").append(more).append('\n')
-                }
-            } catch (e: androidx.test.uiautomator.StaleObjectException) {
-                pinTrace.append("pass#").append(pinPass).append(": stale container, re-find\n")
+        var pairPin: SetupView? = null
+        while (pinPass <= 12 && android.os.SystemClock.elapsedRealtime() < pinDeadline) {
+            val sample = readSetup(maxWalkAttempts = 1, deadlineElapsed = pinDeadline)
+            val why = sample?.pairEditorProblem() ?: if (sample == null) "no snapshot" else null
+            pinTrace.append("pass#").append(pinPass).append(": ").append(why ?: "full Pair editor visible").append('\n')
+            if (sample?.complete == true && why == null && android.os.SystemClock.elapsedRealtime() < pinDeadline) {
+                pairPin = sample
+                break
             }
-            device.waitForIdle()
-            device.wait(Until.hasObject(By.text(PAIR_CODE_LABEL)), 700)
+            if (pinPass == 12 || android.os.SystemClock.elapsedRealtime() >= pinDeadline) break
+            val viewport = sample?.ve
+            if (sample?.complete == true && viewport != null && !viewport.isEmpty) {
+                val editor = sample.pairEditorBounds()
+                val amount = viewport.height() / 8
+                // Normally move toward the fields below; recover upward on an
+                // observed top clip or every third unlocated editor sample.
+                val up = editor?.top?.let { it <= viewport.top + 1 } ?: (pinPass % 3 == 2)
+                val x = viewport.centerX()
+                val y0 = viewport.centerY() + if (up) -amount else amount
+                val y1 = viewport.centerY() + if (up) amount else -amount
+                if (amount > 0 && android.os.SystemClock.elapsedRealtime() < pinDeadline) {
+                    val injected = device.swipe(x, y0, x, y1, 45)
+                    pinTrace.append("swipe y=").append(y0).append("->").append(y1)
+                        .append(" injected=").append(injected).append('\n')
+                }
+            }
+            val pause = (pinDeadline - android.os.SystemClock.elapsedRealtime()).coerceAtMost(250L)
+            if (pause > 0L) Thread.sleep(pause)
             pinPass++
         }
-        pinTrace.append("label present=").append(device.hasObject(By.text(PAIR_CODE_LABEL))).append(" after ").append(pinPass).append(" passes\n")
-        if (!device.hasObject(By.text(PAIR_CODE_LABEL))) {
+        if (pairPin == null) {
             device.takeScreenshot(java.io.File(ctx.getExternalFilesDir(null), "bm-setup-pin-fail.png"))
             device.dumpWindowHierarchy(java.io.File(ctx.getExternalFilesDir(null), "bm-setup-pin-fail.xml"))
             try { java.io.File(ctx.getExternalFilesDir(null), "bm-setup-pin-fail.trace.txt").writeText(pinTrace.toString()) } catch (e: Exception) {}
         }
-        assertTrue("pair-code entry not present immediately before the address clears the selection",
-            device.hasObject(By.text(PAIR_CODE_LABEL)))
+        assertNotNull("pair-code entry not fully visible immediately before the address clears the selection: ${pinTrace.toString().takeLast(1800)}", pairPin)
         assertTrue("pair card body missing - selection not standing before the clear",
             device.hasObject(By.textContains(PAIR_CARD_BODY)))
         // Same-viewport precondition (test-proof strategy, no scrolling proof needed). ONE accessibility
@@ -276,7 +269,8 @@ class AutomaticOnlySetupTest {
                     Thread.sleep(250)
                     val again = readSetup()
                     val same = again != null && again.preconditionProblem() == null &&
-                        again.f?.rect == b0.f?.rect && again.l.firstOrNull()?.rect == b0.l.firstOrNull()?.rect
+                        again.f?.rect == b0.f?.rect && again.l.firstOrNull()?.rect == b0.l.firstOrNull()?.rect &&
+                        again.pairEditorBounds() == b0.pairEditorBounds()
                     samples.append(" s").append(k).append("=").append(if (again == null) "none" else "Ftop:" + again.f?.rect?.top + ",L:" + (again.l.firstOrNull() != null) + ",ok:" + same)
                     if (!same) stable = false
                 }
@@ -294,13 +288,14 @@ class AutomaticOnlySetupTest {
             }
             val vr = before.ve
             val margin = Math.round(48 * dp)
-            val f0 = before.f; val t0 = before.tile; val l0 = before.l.firstOrNull()
+            val f0 = before.f; val t0 = before.tile
+            val pairBounds = before.pairEditorBounds() ?: before.l.firstOrNull()?.rect
             var dy = 0   // positive = scroll content UP (finger moves up, reveals what is below)
-            if (f0 == null && l0 != null) dy = -Math.round(vr.height() * 0.25f)       // label below visible, address above: go up
+            if (f0 == null && pairBounds != null) dy = -Math.round(vr.height() * 0.25f)       // label below visible, address above: go up
             else if (f0 == null) dy = -Math.round(vr.height() * 0.25f)                  // address not visible: go up toward the top
-            else if (l0 == null) dy = Math.round(vr.height() * 0.2f)                    // label below the fold: go down
-            else if (l0.rect.bottom >= vr.bottom - 1) dy = l0.rect.bottom - vr.bottom + margin
-            else if (l0.rect.top <= vr.top + 1) dy = l0.rect.top - vr.top - margin
+            else if (pairBounds == null) dy = Math.round(vr.height() * 0.2f)                    // label below the fold: go down
+            else if (pairBounds.bottom >= vr.bottom - 1) dy = pairBounds.bottom - vr.bottom + margin
+            else if (pairBounds.top <= vr.top + 1) dy = pairBounds.top - vr.top - margin
             else if (t0 != null && t0.bottom > vr.bottom) dy = t0.bottom - vr.bottom + margin
             else if (f0.rect.top <= vr.top + 1) dy = f0.rect.top - vr.top - margin
             // Headroom: scrolling down by dy moves the address label up by dy; keep it strictly inside with a margin.
@@ -912,6 +907,26 @@ class AutomaticOnlySetupTest {
         }
 
         /** Before typing: label, button label and tile fully inside the effective viewport; the pair-code label present and inside it. */
+        private fun pairEditor(): N? = l.singleOrNull()?.ancestors()?.firstOrNull { it.cls == "android.widget.EditText" }
+        fun pairEditorBounds(): Rect? = pairEditor()?.rect
+        fun pairEditorProblem(): String? {
+            val viewport = ve ?: return "Pair editor effective viewport unavailable"
+            if (viewport.isEmpty) return "Pair editor effective viewport empty"
+            val label = l.singleOrNull() ?: return "unique exact Pair-code placeholder not exposed"
+            val editor = pairEditor() ?: return "Pair-code placeholder is not inside an EditText"
+            if (!label.visible || !editor.visible) return "Pair placeholder or editor is not visible"
+            val clip = Rect(viewport)
+            for (ancestor in editor.ancestors()) {
+                if (!clip.intersect(ancestor.rect)) return "Pair editor ancestors do not intersect the viewport"
+            }
+            val minHeight = Math.round(androidx.compose.material3.OutlinedTextFieldDefaults.MinHeight.value * density)
+            if (editor.rect.height() < minHeight || !insideStrict(editor.rect, clip) ||
+                !insideStrict(label.rect, editor.rect)) {
+                return "Pair editor clipped: field=${rs(editor.rect)} label=${rs(label.rect)} clip=${rs(clip)} minHeight=$minHeight"
+            }
+            return null
+        }
+
         fun preconditionProblem(): String? {
             // CI publish runs #720-#722: the walk stayed complete=false across all passes while the address label, the button
             // label/tile and the pair-code label were all present with sane bounds (the tree has an unreadable child that is
@@ -929,7 +944,7 @@ class AutomaticOnlySetupTest {
             if (!insideStrict(bt.rect, vr)) return "button label not strictly inside Ve (clipped or on the edge): ${describe()}"
             if (!inside(tile, vr)) return "button tile not fully inside Ve: ${describe()}"
             if (!insideStrict(l[0].rect, vr)) return "pair-code label not strictly inside Ve (clipped or on the edge): ${describe()}"
-            return null
+            return pairEditorProblem()
         }
 
         /** After typing: the region where a still-present Selected row would start must be observable inside Ve. */
