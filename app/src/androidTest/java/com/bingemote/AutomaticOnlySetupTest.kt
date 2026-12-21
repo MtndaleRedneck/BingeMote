@@ -340,6 +340,18 @@ class AutomaticOnlySetupTest {
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         var setupWindowId: Int? = null
         var addressStage = "not queried"
+        val manualLabel = "Or type the PC's address:"
+        val manualConfirmation = "Use this address"
+        var probeAttempt = 0
+        var failedBeforeTapProbed = false
+        var failedAfterTapProbed = false
+        var matchedBeforeTapProbed = false
+        var matchedAfterTapProbed = false
+        var tapAttempts = 0
+        var tapped = false
+        fun probe(message: String) {
+            android.util.Log.i("BMAddressProbe", "elapsed=${android.os.SystemClock.elapsedRealtime()} $message")
+        }
         fun <T> withManualAddress(use: (AccessibilityNodeInfo) -> T): T? {
             val nodes = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<AccessibilityNodeInfo, Boolean>())
             fun track(node: AccessibilityNodeInfo?) = node?.also { nodes.add(it) }
@@ -362,12 +374,61 @@ class AutomaticOnlySetupTest {
                         if (android.os.Build.VERSION.SDK_INT < 33) windows.forEach { it.recycle() }
                     }
                 } else null
-                if (root == null || root.packageName?.toString() != ctx.packageName) return null
+                val attempt = ++probeAttempt
+                if (root == null || root.packageName?.toString() != ctx.packageName) {
+                    probe("attempt=$attempt windowUnavailable active=${active?.windowId} pinned=$pinned")
+                    return null
+                }
                 addressStage = "manual label or confirmation not uniquely visible"
-                fun exactVisibleText(text: String) = root.findAccessibilityNodeInfosByText(text)
-                    .mapNotNull(::track).singleOrNull { it.isVisibleToUser && it.text?.toString() == text }
-                val label = exactVisibleText("Or type the PC's address:") ?: return null
-                val button = exactVisibleText("Use this address") ?: return null
+                fun nativeText(text: String) = root.findAccessibilityNodeInfosByText(text).mapNotNull(::track)
+                fun visibleExact(nodes: List<AccessibilityNodeInfo>, text: String) =
+                    nodes.filter { it.isVisibleToUser && it.text?.toString() == text }
+                val nativeLabel = nativeText(manualLabel)
+                val nativeConfirmation = nativeText(manualConfirmation)
+                val labelMatches = visibleExact(nativeLabel, manualLabel)
+                val confirmationMatches = visibleExact(nativeConfirmation, manualConfirmation)
+                val nativeMatched = labelMatches.size == 1 && confirmationMatches.size == 1
+                val traceWalk = if (nativeMatched) {
+                    if (tapped) !matchedAfterTapProbed else !matchedBeforeTapProbed
+                } else {
+                    if (tapped) !failedAfterTapProbed else !failedBeforeTapProbed
+                }
+                probe("attempt=$attempt active=${active?.windowId} root=${root.windowId} pinned=$pinned " +
+                    "nativeRaw=${nativeLabel.size}/${nativeConfirmation.size} " +
+                    "nativeVisibleExact=${labelMatches.size}/${confirmationMatches.size} tapped=$tapped")
+                if (traceWalk) {
+                    if (nativeMatched) {
+                        if (tapped) matchedAfterTapProbed = true else matchedBeforeTapProbed = true
+                    } else {
+                        if (tapped) failedAfterTapProbed = true else failedBeforeTapProbed = true
+                    }
+                    // Compare a native query and direct enumeration on this same borrowed root.
+                    // This reads mutable UI sequentially, not an atomic snapshot. Do not use
+                    // the walk to pick the editor or relax the exact v37 gate.
+                    val walk = mutableListOf(root)
+                    var cursor = 0
+                    var edgeReads = 0
+                    var missingChild = 0
+                    var capped = false
+                    while (cursor < walk.size && edgeReads < 256) {
+                        val node = walk[cursor++]
+                        for (i in 0 until node.childCount) {
+                            if (edgeReads == 256) { capped = true; break }
+                            edgeReads++
+                            val child = track(node.getChild(i))
+                            if (child == null) missingChild++ else walk.add(child)
+                        }
+                    }
+                    if (cursor < walk.size) capped = true
+                    val visited = walk.take(cursor).filter { it.packageName?.toString() == ctx.packageName }
+                    probe("attempt=$attempt walkNodes=$cursor edges=$edgeReads capped=$capped missingChild=$missingChild " +
+                        "walkExact=${visited.count { it.text?.toString() == manualLabel }}/" +
+                        "${visited.count { it.text?.toString() == manualConfirmation }} " +
+                        "walkVisibleExact=${visibleExact(visited, manualLabel).size}/" +
+                        "${visibleExact(visited, manualConfirmation).size}")
+                }
+                val label = labelMatches.singleOrNull() ?: return null
+                val button = confirmationMatches.singleOrNull() ?: return null
                 addressStage = "manual label and confirmation do not share a section"
                 val section = track(label.parent) ?: return null
                 // The button text is wrapped by Compose. Require its ancestry to
@@ -400,7 +461,6 @@ class AutomaticOnlySetupTest {
         // recreate the tree and open the keyboard, so never reuse that node to
         // check focus or edit. Do not tap the PIN or click "Use this address" here.
         val focusDeadline = android.os.SystemClock.elapsedRealtime() + 4000L
-        var tapped = false
         var focused = false
         do {
             focused = withManualAddress { field ->
@@ -408,7 +468,9 @@ class AutomaticOnlySetupTest {
                 if (field.isFocused) true else {
                     if (!tapped) {
                         val box = Rect().also(field::getBoundsInScreen)
+                        tapAttempts++
                         tapped = device.click(box.centerX(), box.centerY())
+                        probe("tapAttempt=$tapAttempts injected=$tapped center=${box.centerX()},${box.centerY()}")
                         if (!tapped) addressStage = "manual field center tap was not injected"
                     }
                     false
@@ -416,6 +478,7 @@ class AutomaticOnlySetupTest {
             } == true
             if (!focused) Thread.sleep(100)
         } while (!focused && android.os.SystemClock.elapsedRealtime() < focusDeadline)
+        probe("focusResult=$focused tapAttempts=$tapAttempts tapInjected=$tapped lastStage=$addressStage")
         assertTrue("manual address field gained input focus in a fresh anchored read: $addressStage", focused)
         val setText = android.os.Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, typed)
