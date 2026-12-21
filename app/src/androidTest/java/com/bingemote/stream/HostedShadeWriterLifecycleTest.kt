@@ -113,6 +113,7 @@ class HostedShadeWriterLifecycleTest {
             } finally {
                 inst.runOnMainSync {
                     MediaControlsService.deleteDispositionForTest = null
+                    MediaControlsService.beforeFinalHostedPhaseSnapshotForTest = null
                     MediaControlsService.testHideHostedSnapshot = false
                     MediaControlsService.testReplaceHostedSnapshot = null
                     StreamService.testInterceptHostedFrame = null
@@ -127,14 +128,52 @@ class HostedShadeWriterLifecycleTest {
         }
     }
 
+    @Test fun vanishedPhasePredecessorCannotAdmitAPausedReplacement() = withHostedFixture { (stub, url, bytes, generation) ->
+        val observations = java.util.concurrent.atomic.AtomicInteger()
+        val pausedWrites = java.util.concurrent.atomic.AtomicInteger()
+        val ended = StreamService.testEvents.count { it == "controls-lease-ended" }
+        val cleared = PlaybackCardDismissal.dismissedThrough(ctx)
+        val commands = stub.commands.toList()
+        inst.runOnMainSync {
+            MediaControlsService.beforeFinalHostedPhaseSnapshotForTest = {
+                observations.incrementAndGet()
+                MediaControlsService.testHideHostedSnapshot = true
+            }
+            StreamService.testInterceptHostedFrame = { frame ->
+                if (frame.channelId == "remote_controls_v1" && frame.flags and Notification.FLAG_ONGOING_EVENT == 0)
+                    pausedWrites.incrementAndGet()
+                false
+            }
+        }
+        stub.state = "paused"
+        eventually("exact Playing row disappeared before the Paused submit; lease retires to Serving") {
+            observations.get() == 1 && StreamService.testEvents.count { it == "controls-lease-ended" } == ended + 1 && servingCard()
+        }
+        val pollsAfterAbsence = stub.polls.get()
+        eventually("same Paused playback is polled after the bounded fallback") {
+            !StreamService.controlsReplacementBlocked() && stub.polls.get() > pollsAfterAbsence
+        }
+        assertEquals("no Paused frame reached the writer", 0, pausedWrites.get())
+        assertEquals(1, observations.get())
+        assertTrue(servingCard())
+        assertEquals("a missing sample is not an authenticated clear", cleared, PlaybackCardDismissal.dismissedThrough(ctx))
+        assertEquals(commands, stub.commands.toList())
+        assertEquals(generation, StreamService.currentNotificationGeneration())
+        range(url, 25, bytes)
+    }
+
     @Test fun oneKeySurvivesRecentsAndPausingThenRestoresFreshPlayingWithoutCommand() = withHostedFixture { (stub, url, bytes, generation) ->
             inst.runOnMainSync { MediaControlsService.testRemoveTask() }
             eventually("task removal retains real playing controls and the serving generation") {
                 controls(true) != null && StreamService.currentNotificationGeneration() == generation
             }
             range(url, 32, bytes)
+            val leaseEndsBeforePause = StreamService.testEvents.count { it == "controls-lease-ended" }
             stub.state = "paused"
             eventually("hosted fresh Paused") { controls(false)?.deleteIntent != null }
+            assertEquals("a verified phase change does not retire the same live hosted row",
+                leaseEndsBeforePause, StreamService.testEvents.count { it == "controls-lease-ended" })
+            assertEquals("phase replacement keeps one notification", 1, nm.activeNotifications.size)
             val frame = checkNotNull(controls(false))
             val serial = frame.extras.getLong(renderSerial, 0L)
             assertTrue("exact issued Paused render", serial > 0L)

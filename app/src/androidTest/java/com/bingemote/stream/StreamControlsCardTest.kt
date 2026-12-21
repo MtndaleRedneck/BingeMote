@@ -205,9 +205,8 @@ class StreamControlsCardTest {
             val beforeClear = com.bingemote.PlaybackCardDismissal.dismissedThrough(ctx)
             val priorDelete = card(StreamService.NOTIF_ID)!!.deleteIntent
             val replayPrior = com.bingemote.PlaybackCardDismissal.holdNaturalForTest(ctx, priorDelete)
-            ShadeFixture.swipeAcrossBody(device, "Play", ctx.packageName)
-            assertTrue("old Paused controls disappear from the real shade", device.wait(
-                androidx.test.uiautomator.Until.gone(ShadeFixture.rowSelector("Play", ctx.packageName)), 2500))
+            assertTrue("old Paused controls disappear from the real shade", ShadeFixture.pausedClearWithEvidence(
+                device, ctx, "paused-clear", StreamService.NOTIF_ID, 2500))
             waitFor("original controls are absent", 5000, { barDiag() }) { !controlsCardOn(StreamService.NOTIF_ID) }
             org.junit.Assert.assertEquals("no clear credited before explicit replay or recovery", beforeClear,
                 com.bingemote.PlaybackCardDismissal.dismissedThrough(ctx))
@@ -559,9 +558,8 @@ class StreamControlsCardTest {
             // attempt 1 before any test-triggered follow-up poll starts.
             StreamService.testEvents.removeAll { it == "stop-first-attempt" }
             StreamService.testDropStopAssertions = 12
-            ShadeFixture.swipeAcrossBody(device, "Play", ctx.packageName)
-            assertTrue("the swiped control is no longer visible in the shade", device.wait(
-                androidx.test.uiautomator.Until.gone(ShadeFixture.rowSelector("Play", ctx.packageName)), 5000))
+            assertTrue("the swiped control is no longer visible in the shade", ShadeFixture.pausedClearWithEvidence(
+                device, ctx, "paused-unanswered", StreamService.NOTIF_ID, 5000))
             waitFor("row absent", 5000, { barDiag() }) { !controlsCardOn(StreamService.NOTIF_ID) }
             org.junit.Assert.assertEquals("no clear credited before explicit replay or recovery", beforeClear,
                 com.bingemote.PlaybackCardDismissal.dismissedThrough(ctx))
@@ -1087,9 +1085,8 @@ class StreamControlsCardTest {
             val selected = ShadeFixture.row(device, "Play", packageName = ctx.packageName)
             val lease = checkNotNull(sharedSwipeFrame())
             assertFalse(lease.ongoing)
-            ShadeFixture.swipeAcrossBody(device, selected)
-            assertTrue("leased controls disappear from the actual shade", device.wait(
-                androidx.test.uiautomator.Until.gone(ShadeFixture.rowSelector("Play", ctx.packageName)), 2500))
+            assertTrue("leased controls disappear from the actual shade", ShadeFixture.pausedClearWithEvidence(
+                device, ctx, "paused-exact-lease", StreamService.NOTIF_ID, 2500, selected))
             org.junit.Assert.assertEquals("SystemUI delivered the exact selected lease's authentic clear",
                 SharedClear(lease.serial, lease.generation), delivered.poll(3, java.util.concurrent.TimeUnit.SECONDS))
             waitFor("last allowed assertion has run but phase is settling", 8000, { barDiag() }) {

@@ -1,4 +1,5 @@
 set -euo pipefail
+rm -f -- focused-ui/paused-shade-proof.txt || exit 1
 mkdir -p focused-ui
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
@@ -139,19 +140,34 @@ echo "FOCUSED-UI GATE PASS: OK ($EXPECTED_TESTS tests)$([ "$FLAKE_RETRIED" -eq 1
 
 # Release regression coverage for the actual shade, owned/mixer actions, stream
 # fallback and retired Stop. Run separately: these have no flake allowance.
-for entry in com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipNotificationTest:2 com.bingemote.stream.StreamControlsCardTest:15 com.bingemote.stream.StreamServiceLifecycleTest:1 com.bingemote.stream.HostedShadeWriterLifecycleTest:13; do
+diagnostic_failed=0
+for entry in com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipNotificationTest:2 com.bingemote.stream.StreamControlsCardTest:15 com.bingemote.stream.StreamServiceLifecycleTest:1 com.bingemote.stream.HostedShadeWriterLifecycleTest:14; do
   class=${entry%:*}
   want=${entry##*:}
   report="focused-ui/${class##*.}.txt"
   adb shell am force-stop com.bingemote
-  if ! adb shell am instrument -w -r -e class "$class" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee "$report"; then
+  class_run_ok=1
+  proof_run=""
+  proof_args=()
+  if [ "$class" = com.bingemote.stream.StreamControlsCardTest ] && read -r proof_run < /proc/sys/kernel/random/uuid && [[ "$proof_run" =~ ^[0-9a-f-]{36}$ ]]; then
+    proof_args=(-e paused_shade_proof_run "$proof_run")
+  fi
+  if ! adb shell am instrument -w -r "${proof_args[@]}" -e class "$class" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee "$report"; then
+    class_run_ok=0
+  fi
+  if [ "${#proof_args[@]}" -ne 0 ]; then
+    adb logcat -d -b main -v brief -s PausedShadeProof:I | grep -E '^I/PausedShadeProof[[:space:]]*\(' | grep -F "run=$proof_run " | tail -6 | tee focused-ui/paused-shade-proof.txt || true
+  fi
+  if [ "$class_run_ok" -eq 0 ]; then
     pull_failure_dumps focused-ui
-    exit 1
+    diagnostic_failed=1
+    continue
   fi
   if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_RESULT: shortMsg|Process crashed|INSTRUMENTATION_STATUS_CODE: -[34]' "$report" ||
      ! tr -d '\r' < "$report" | grep -qx "OK ($want test$([ "$want" -eq 1 ] || echo s))"; then
     pull_failure_dumps focused-ui
     echo "NOTIFICATION-RUNTIME GATE FAIL: $class did not pass all $want tests"
-    exit 1
+    diagnostic_failed=1
   fi
 done
+exit "$diagnostic_failed"
