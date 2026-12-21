@@ -61,10 +61,10 @@ android {
 
 dependencies {
     // Tink references these class-retained build-time annotations; not runtime code.
-    compileOnly("com.google.errorprone:error_prone_annotations:2.53.0")
+    compileOnly("com.google.errorprone:error_prone_annotations:2.54.0")
     // The minified release androidTest APK has the same Tink/test-only annotation
     // references on its own classpath; keep them compile-only there too.
-    androidTestCompileOnly("com.google.errorprone:error_prone_annotations:2.53.0")
+    androidTestCompileOnly("com.google.errorprone:error_prone_annotations:2.54.0")
     // androidx.test.runner needs androidx.tracing at runtime. Debug gets it through
     // consistent resolution with the app classpath; the release androidTest APK does not
     // (NoClassDefFoundError: androidx.tracing.Trace in AndroidJUnitRunner.onCreate, run
@@ -78,28 +78,28 @@ dependencies {
     // resolves it for the shared instrumented classloader. A few KB; also
     // satisfies the existing strict 1.0.0 constraint natively.
     implementation("androidx.tracing:tracing:1.0.0")
-    implementation(platform("androidx.compose:compose-bom:2025.04.01"))
-    implementation("androidx.core:core-ktx:1.13.1")
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    implementation("androidx.core:core-ktx:1.20.0")
     implementation("androidx.activity:activity-compose:1.9.0")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0") // the live mouse WebSocket
+    implementation("com.squareup.okhttp3:okhttp:5.5.1") // the live mouse WebSocket
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.security:security-crypto:1.1.0")
-    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
-    androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation("com.squareup.okhttp3:mockwebserver:5.5.1")
+    androidTestImplementation("com.squareup.okhttp3:mockwebserver:5.5.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test:core:1.6.1")
     androidTestImplementation("junit:junit:4.13.2")
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20240303")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+    testImplementation("org.json:json:20261213")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     // Screenshot-rig only: drives the continuous hold-then-slide seek gesture as one touch.
     androidTestImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test:core:1.6.1")
     androidTestImplementation("androidx.test:runner:1.6.2")
-    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.4.1")
 }
