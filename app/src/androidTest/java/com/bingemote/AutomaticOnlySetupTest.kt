@@ -337,22 +337,45 @@ class AutomaticOnlySetupTest {
         // Resolve the manual field by its position between its own label and button
         // in one current accessibility tree. Do not keep UiObject2s across updates
         // or identify it as the first EditText (the PIN is another EditText).
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        var setupWindowId: Int? = null
+        var addressStage = "not queried"
         fun <T> withManualAddress(use: (AccessibilityNodeInfo) -> T): T? {
             val nodes = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<AccessibilityNodeInfo, Boolean>())
             fun track(node: AccessibilityNodeInfo?) = node?.also { nodes.add(it) }
             try {
-                val root = track(InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow) ?: return null
-                if (root.packageName?.toString() != ctx.packageName) return null
+                addressStage = "setup window unavailable"
+                val active = track(automation.rootInActiveWindow)
+                val pinned = setupWindowId
+                val root = if (active != null && active.packageName?.toString() == ctx.packageName &&
+                    (pinned == null || active.windowId == pinned)) {
+                    active
+                } else if (pinned != null) {
+                    // Focusing the editor can hand the active-window role to the IME.
+                    // Use only the application window already pinned by the anchored field.
+                    val windows = automation.windows
+                    try {
+                        track(windows.singleOrNull { it.id == pinned &&
+                            it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION }?.root)
+                    } finally {
+                        @Suppress("DEPRECATION")
+                        if (android.os.Build.VERSION.SDK_INT < 33) windows.forEach { it.recycle() }
+                    }
+                } else null
+                if (root == null || root.packageName?.toString() != ctx.packageName) return null
+                addressStage = "manual label or confirmation not uniquely visible"
                 fun exactVisibleText(text: String) = root.findAccessibilityNodeInfosByText(text)
                     .mapNotNull(::track).singleOrNull { it.isVisibleToUser && it.text?.toString() == text }
                 val label = exactVisibleText("Or type the PC's address:") ?: return null
                 val button = exactVisibleText("Use this address") ?: return null
+                addressStage = "manual label and confirmation do not share a section"
                 val section = track(label.parent) ?: return null
                 // The button text is wrapped by Compose. Require its ancestry to
                 // reach the label's actual section, not just fall below it on screen.
                 val sameSection = generateSequence(track(button.parent)) { track(it.parent) }
                     .take(12).any { it == section }
                 if (!sameSection) return null
+                addressStage = "manual field not uniquely editable between its anchors"
                 val labelBounds = Rect().also(label::getBoundsInScreen)
                 val buttonBounds = Rect().also(button::getBoundsInScreen)
                 if (labelBounds.isEmpty || buttonBounds.isEmpty) return null
@@ -364,13 +387,36 @@ class AutomaticOnlySetupTest {
                         box.left < labelBounds.right && labelBounds.left < box.right &&
                         box.left <= buttonBounds.centerX() && buttonBounds.centerX() < box.right
                 }
-                return matches.singleOrNull()?.let(use)
+                val field = matches.singleOrNull() ?: return null
+                setupWindowId = root.windowId
+                return use(field)
             } finally {
                 // API 33 removed AccessibilityNodeInfo pooling; release only on older devices.
                 @Suppress("DEPRECATION")
                 if (android.os.Build.VERSION.SDK_INT < 33) nodes.forEach { it.recycle() }
             }
         }
+        // Tap only the center of the currently anchored manual field. The tap can
+        // recreate the tree and open the keyboard, so never reuse that node to
+        // check focus or edit. Do not tap the PIN or click "Use this address" here.
+        val focusDeadline = android.os.SystemClock.elapsedRealtime() + 4000L
+        var tapped = false
+        var focused = false
+        do {
+            focused = withManualAddress { field ->
+                addressStage = "manual field did not gain input focus"
+                if (field.isFocused) true else {
+                    if (!tapped) {
+                        val box = Rect().also(field::getBoundsInScreen)
+                        tapped = device.click(box.centerX(), box.centerY())
+                        if (!tapped) addressStage = "manual field center tap was not injected"
+                    }
+                    false
+                }
+            } == true
+            if (!focused) Thread.sleep(100)
+        } while (!focused && android.os.SystemClock.elapsedRealtime() < focusDeadline)
+        assertTrue("manual address field gained input focus in a fresh anchored read: $addressStage", focused)
         val setText = android.os.Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, typed)
         }
@@ -378,12 +424,18 @@ class AutomaticOnlySetupTest {
         var written = false
         do {
             written = withManualAddress { field ->
-                field.refresh() && field.isVisibleToUser && field.isEditable && field.isEnabled &&
-                    field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setText)
+                addressStage = "anchored manual field refresh failed"
+                if (!field.refresh()) false else {
+                    addressStage = "refreshed manual field was not visible, editable, enabled and focused"
+                    if (!field.isVisibleToUser || !field.isEditable || !field.isEnabled || !field.isFocused) false else {
+                        addressStage = "focused manual field ACTION_SET_TEXT returned false"
+                        field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setText)
+                    }
+                }
             } == true
             if (!written) Thread.sleep(100)
         } while (!written && android.os.SystemClock.elapsedRealtime() < writeDeadline)
-        assertTrue("manual address field accepted text before the pair-gate assertions", written)
+        assertTrue("manual address field accepted text before the pair-gate assertions: $addressStage", written)
         // Read the same anchored field from a new tree on every attempt, since
         // setting text removes the selected-PC section and can recreate the node.
         val textDeadline = System.currentTimeMillis() + 3000
