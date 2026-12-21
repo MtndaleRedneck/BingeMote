@@ -48,6 +48,7 @@ class OwnershipNotificationTest {
         device.executeShellCommand("settings put system haptic_feedback_enabled 1")
         restoreHaptics = true
         MediaControlsService.disablePeriodicPoll = true
+        MediaControlsService.testVisibleDiscovery = true
         vlc = FakeVlc().apply { start() }
         helper = FakeHelper(vlc.port).apply { start() }
         val editor = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE).edit()
@@ -133,7 +134,7 @@ class OwnershipNotificationTest {
     @Test fun foreignSuppressesTitleAndActionsThenRecovers() {
         ctx.startService(Intent(ctx, MediaControlsService::class.java))
         // Own the exact item and require a visible title plus the transport row.
-        vlc.playlistBody = """{"uri":"$relayUri","itemId":3,"own":true,"title":"Owned movie"}"""
+        vlc.playlistBody = """{"uri":"$relayUri","itemId":3,"own":true,"title":"Owned movie","tapStamp":"${"a".repeat(64)}"}"""
         vlc.statusBody = status("playing", 3)
         pollAndRequirePlaylistRead()
         val active = waitForNotification("Owned movie", true)
@@ -146,22 +147,20 @@ class OwnershipNotificationTest {
         assertNoStaleCard(ownedCardId)
         assertEquals(0, vlc.commands.size)
         // A stale notification action is delivered but sends no VLC command.
-        val delivered = CountDownLatch(1)
+        val haptics = CountDownLatch(1)
         originalTick = MediaControlsService.performTick
-        MediaControlsService.performTick = { delivered.countDown() }
+        MediaControlsService.performTick = { haptics.countDown() }
         ctx.startService(Intent(ctx, MediaControlsService::class.java).setAction("com.bingemote.action.PLAY_PAUSE"))
-        assertTrue("stale action did not reach the service", delivered.await(5, TimeUnit.SECONDS))
-        // The tick is synchronous inside onStartCommand before eligibility checks.
-        // Drain the main callback, then give any erroneously launched network work time to hit the fixture.
         InstrumentationRegistry.getInstrumentation().waitForIdleSync()
-        assertTrue("the delivered stale action sent a VLC command", !vlc.commandReceived.await(1, TimeUnit.SECONDS))
+        assertTrue("stale action ticked", !haptics.await(1, TimeUnit.SECONDS))
+        assertEquals("stale action sent a VLC command", 0, vlc.commands.size)
         assertNoStaleCard(ownedCardId)
         // A blank playlist read does not revive the stale title or actions.
         vlc.playlistBody = "{}"
         pollAndRequirePlaylistRead()
         assertNoStaleCard(ownedCardId)
         // Ownership returns for the same item: title and actions recover on the next observed poll.
-        vlc.playlistBody = """{"uri":"$relayUri","itemId":3,"own":true,"title":"Owned movie"}"""
+        vlc.playlistBody = """{"uri":"$relayUri","itemId":3,"own":true,"title":"Owned movie","tapStamp":"${"a".repeat(64)}"}"""
         pollAndRequirePlaylistRead()
         val recovered = waitForNotification("Owned movie", true, expectedId = ownedCardId)
         assertNotNull(recovered.notification.contentView)
@@ -183,12 +182,12 @@ class OwnershipNotificationTest {
             pollAndRequirePlaylistRead()
             val current = checkNotNull(captured.get())
             org.junit.Assert.assertNotEquals("stale PendingIntent was reused", old, current)
-            val delivered = CountDownLatch(1)
+            val haptics = CountDownLatch(1)
             originalTick = MediaControlsService.performTick
-            MediaControlsService.performTick = { delivered.countDown() }
+            MediaControlsService.performTick = { haptics.countDown() }
             old.send()
-            assertTrue("old card action did not reach the service", delivered.await(5, TimeUnit.SECONDS))
-            assertTrue("old card reached the mutation route", !helper.itemWrite.await(1, TimeUnit.SECONDS))
+            assertTrue("old card ticked", !haptics.await(1, TimeUnit.SECONDS))
+            assertEquals("old card reached the mutation route", 1L, helper.itemWrite.count)
             assertEquals(0, vlc.commands.size)
             current.send()
             assertTrue("current card did not reach the mutation route", helper.itemWrite.await(5, TimeUnit.SECONDS))
@@ -210,7 +209,7 @@ class OwnershipNotificationTest {
         val playlistReads = java.util.concurrent.atomic.AtomicInteger()
         val commandReceived = CountDownLatch(1)
         @Volatile var statusBody = status("playing", 3)
-        @Volatile var playlistBody = """{"uri":"$relayUri","itemId":3,"own":true,"title":"Owned movie"}"""
+        @Volatile var playlistBody = """{"uri":"$relayUri","itemId":3,"own":true,"title":"Owned movie","tapStamp":"${"a".repeat(64)}"}"""
         fun start() = thread {
             while (!server.isClosed) try {
                 val s = server.accept()

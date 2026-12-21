@@ -38,7 +38,9 @@ private fun isCurrentLocked(store: Store, id: HealIdentity, expectedPassword: St
 }
 
 
-internal fun prepareVlcAdoption(store: Store, expectedRecord: String?, expectedPassword: String?, expectedToken: String?): VlcAuthRepair.Session? = synchronized(pairingLock) {
+internal fun prepareVlcAdoption(store: Store, expectedRecord: String?, expectedPassword: String?, expectedToken: String?,
+                                expectedGeneration: Long? = null): VlcAuthRepair.Session? = synchronized(pairingLock) {
+    if (expectedGeneration != null && store.pairingGeneration != expectedGeneration) return@synchronized null
     val id = captureHealIdentity(store) ?: return@synchronized null
     if ((expectedToken != null && expectedToken != id.token) ||
         (expectedRecord != null && expectedRecord != id.record) ||
@@ -57,11 +59,19 @@ internal fun prepareVlcAdoption(store: Store, expectedRecord: String?, expectedP
         override val token = id.token
         override val requestId = req
 
+        private var committedGeneration: Long? = null
+        private fun ownsAdoptLocked() = (expectedGeneration == null || store.pairingGeneration == expectedGeneration) &&
+            isCurrentLocked(store, id, id.vlcPassword) && store.vlcAdoptRequestId == requestId
+        override fun ownsAdopt(): Boolean = synchronized(pairingLock) { ownsAdoptLocked() }
+
         override fun persist(password: String) = synchronized(pairingLock) {
-            if (!isCurrentLocked(store, id, id.vlcPassword) || store.vlcAdoptRequestId != requestId) false
+            if (!ownsAdoptLocked()) false
             else {
                 store.vlcPassword = password
-                if (store.commitPairing()) true else {
+                if (store.commitPairing()) {
+                    committedGeneration = store.pairingGeneration
+                    true
+                } else {
                     // Retain the plain request id for replay; the disk rollback is best effort.
                     store.vlcPassword = id.vlcPassword
                     store.commitPairing()
@@ -70,7 +80,9 @@ internal fun prepareVlcAdoption(store: Store, expectedRecord: String?, expectedP
             }
         }
 
-        private fun ownsLocked(password: String) = isCurrentLocked(store, id, password) && store.vlcAdoptRequestId == requestId
+        private fun ownsLocked(password: String) =
+            (expectedGeneration == null || committedGeneration == store.pairingGeneration) &&
+                isCurrentLocked(store, id, password) && store.vlcAdoptRequestId == requestId
         override fun ownsAck(password: String) = synchronized(pairingLock) { ownsLocked(password) }
         override fun clearAck(password: String) {
             synchronized(pairingLock) { if (ownsLocked(password)) store.vlcAdoptRequestId = null }

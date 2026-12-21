@@ -136,3 +136,22 @@ if [ "$nt_all" -lt 1 ] || [ "$nt_bad" -ne 0 ]; then
   echo "FOCUSED-UI GATE FAIL: numtests missing ($nt_all) or != $EXPECTED_TESTS on $nt_bad block(s)"; exit 1
 fi
 echo "FOCUSED-UI GATE PASS: OK ($EXPECTED_TESTS tests)$([ "$FLAKE_RETRIED" -eq 1 ] && echo " after flake retry")"
+
+# Release regression coverage for the actual shade, owned/mixer actions, stream
+# fallback and retired Stop. Run separately: these have no flake allowance.
+for entry in com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipNotificationTest:2 com.bingemote.stream.StreamControlsCardTest:15 com.bingemote.stream.StreamServiceLifecycleTest:1 com.bingemote.stream.HostedShadeWriterLifecycleTest:13; do
+  class=${entry%:*}
+  want=${entry##*:}
+  report="focused-ui/${class##*.}.txt"
+  adb shell am force-stop com.bingemote
+  if ! adb shell am instrument -w -r -e class "$class" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee "$report"; then
+    pull_failure_dumps focused-ui
+    exit 1
+  fi
+  if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_RESULT: shortMsg|Process crashed|INSTRUMENTATION_STATUS_CODE: -[34]' "$report" ||
+     ! tr -d '\r' < "$report" | grep -qx "OK ($want test$([ "$want" -eq 1 ] || echo s))"; then
+    pull_failure_dumps focused-ui
+    echo "NOTIFICATION-RUNTIME GATE FAIL: $class did not pass all $want tests"
+    exit 1
+  fi
+done

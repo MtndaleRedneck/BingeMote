@@ -198,15 +198,43 @@ class MainActivity : ComponentActivity() {
         androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
     ) { MediaControls.sync(this, store) }
 
+    private fun deliverHostedOpen() {
+        // A recreated Activity may receive the same launch Intent. The stream owns
+        // the single-use proof, so no instance restore can make the old URI valid.
+        val uri = intent?.data?.takeIf { it.scheme == "stream-open" } ?: return
+        com.bingemote.stream.StreamService.requestedVisibleShadeReopen(uri)
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        if (intent.data?.scheme == "stream-open") {
+            setIntent(intent)
+            if (MediaControls.isActuallyResumed(this)) deliverHostedOpen()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        MediaControls.activityResumed(this)
+        deliverHostedOpen()
+    }
+
+    override fun onPause() {
+        if (MediaControls.activityPaused(this)) com.bingemote.stream.StreamService.hostedAppBackgrounded()
+        super.onPause()
+    }
+
     override fun onStart() {
         MediaControls.permissionRequest = { notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
         super.onStart()
+        MediaControls.activityStarted(this)
         if (::remote.isInitialized && store.setupDone) remote.start()
         MediaControlsService.activityTaskOpened()
         MediaControls.sync(this, store)
     }
 
     override fun onStop() {
+        MediaControls.activityStopped(this)
         if (::remote.isInitialized) remote.stop()
         if (::remote.isInitialized) remote.releaseOwnedMouseButtons()
         super.onStop()

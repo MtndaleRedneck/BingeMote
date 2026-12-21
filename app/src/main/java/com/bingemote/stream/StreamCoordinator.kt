@@ -77,7 +77,9 @@ object StreamCoordinator {
         catch (e: IllegalStateException) { if (cont.isActive) cont.resumeWithException(IllegalStateException("stream service could not start")); return@suspendCancellableCoroutine }
         if (!app.bindService(intent, conn, Context.BIND_AUTO_CREATE)) {
             runCatching { app.unbindService(conn) }
-            app.stopService(intent)
+            // A failed caller never obtained an instance and cannot know who owns a live server.
+            // Keep legacy behavior outside this private experiment.
+            if (!StreamService.hostedPrototypeEnabled()) app.stopService(intent)
             cont.resumeWithException(IllegalStateException("stream service bind failed"))
         }
         cont.invokeOnCancellation { runCatching { app.unbindService(conn) } }

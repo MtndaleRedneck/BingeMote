@@ -8,7 +8,7 @@ internal class VlcStreamReceiver(private val held: PairedCredential, private val
 
     fun state(): String? = HelperClient.streamReceiverState(held)
 
-    fun play(url: String, subs: List<String>, name: String?, beforeSend: () -> Unit) {
-        HelperClient.playStreamBound(held, url, phonePin(), subs, name, beforeSend)
+    fun play(url: String, subs: List<String>, name: String?, beforeSend: () -> Unit): String? {
+        return HelperClient.playStreamBound(held, url, phonePin(), subs, name, beforeSend)
     }
 }

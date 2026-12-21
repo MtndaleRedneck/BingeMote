@@ -18,6 +18,9 @@ public class PlaybackRecoveryTests : IDisposable
     private string? uri;
     private long id = 7;
     private bool auth = true;
+    private string? dispatchResult;
+    private long? statusId;
+    private int dispatches;
 
     public PlaybackRecoveryTests()
     {
@@ -36,7 +39,14 @@ public class PlaybackRecoveryTests : IDisposable
                 var path = ctx.Request.Url!.AbsolutePath;
                 string body;
                 if (path == "/requests/status.json")
-                    body = state == "stopped" ? "{\"state\":\"stopped\"}" : "{\"state\":\"" + state + "\",\"currentplid\":" + id + "}";
+                {
+                    if (ctx.Request.QueryString["command"] == "in_play")
+                    {
+                        Interlocked.Increment(ref dispatches);
+                        if (dispatchResult != null) { state = "playing"; uri = dispatchResult; id++; }
+                    }
+                    body = state == "stopped" ? "{\"state\":\"stopped\"}" : "{\"state\":\"" + state + "\",\"currentplid\":" + (statusId ?? id) + "}";
+                }
                 else if (path == "/requests/playlist.json")
                     body = uri == null ? "{\"children\":[]}" : "{\"children\":[{\"current\":\"current\",\"uri\":\"" + uri + "\",\"id\":\"" + id + "\"}]}";
                 else body = "{}";
@@ -58,6 +68,49 @@ public class PlaybackRecoveryTests : IDisposable
     {
         var m = typeof(CoordinatedVlc).GetMethod("Reconcile", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
         return (Task<bool>)m.Invoke(null, new object[] { Port, Pw, p, CancellationToken.None })!;
+    }
+
+    private async Task<PlaybackLane.Result> DispatchStart(string item, bool relayed)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            return await PlaybackLane.Run(Port, (scope, ct) => VlcRelay.DispatchStart(scope, Port, Pw,
+                new("status.json", "command=in_play&input=" + Uri.EscapeDataString(item)), item, relayed, ct),
+                (_, _) => Task.FromResult(false), testRoot: root.FullName, testBudget: TimeSpan.FromMilliseconds(1500));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    [Fact]
+    public async Task DispatchIdentityMatchesAuthenticatedPlaylistAndLegacyBodyIsUnchanged()
+    {
+        dispatchResult = Relay;
+        var accepted = await DispatchStart(Relay, relayed: true);
+        Assert.Equal(200, accepted.Status);
+        Assert.True(accepted.Definitive);
+        Assert.Equal("{\"state\":\"playing\",\"currentplid\":8}", accepted.Body);
+        Assert.True(VlcRelay.IsTapStamp(accepted.HostedPlaybackId));
+        var observed = await VlcRelay.Forward(Port, Pw, new("playlist.json", ""));
+        using var current = JsonDocument.Parse(observed.body);
+        Assert.Equal(accepted.HostedPlaybackId,
+            VlcRelay.TapStamp("4242:777333", current.RootElement.GetProperty("uri").GetString()!,
+                current.RootElement.GetProperty("itemId").GetInt64()));
+        Assert.Equal(1, dispatches);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RawSuccessCannotAcknowledgeAnUnchangedOrCrossedItem(bool crossed)
+    {
+        state = "playing";
+        uri = Relay;
+        if (crossed) { dispatchResult = Relay; statusId = id; }
+        var rejected = await DispatchStart(Relay, relayed: true);
+        Assert.Equal(503, rejected.Status);
+        Assert.Null(rejected.HostedPlaybackId);
+        Assert.Equal(1, dispatches); // bounded observation, never a repeat command
     }
 
     [Fact]

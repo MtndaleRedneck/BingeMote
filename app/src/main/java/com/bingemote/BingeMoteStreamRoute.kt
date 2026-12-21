@@ -10,8 +10,8 @@ internal fun bingemoteVlcTarget(record: PairedCredential, phonePin: () -> String
     return StreamTarget.Target(object : StreamTarget.Route {
         override val identity = receiver
         override fun state() = receiver.state()
-        override fun play(target: StreamTarget.Target, url: String, subs: List<String>, name: String?, beforeSend: () -> Unit) {
-            StreamTarget.playVlc(receiver, url, subs, name, beforeSend) {
+        override fun play(target: StreamTarget.Target, url: String, subs: List<String>, name: String?, beforeSend: () -> Unit): String? {
+            return StreamTarget.playVlc(receiver, url, subs, name, beforeSend) {
                 StreamCoordinator.servedReceivers.add(target)
                 StreamCoordinator.servedTarget = StreamCoordinator.ServedTarget.VLC
             }
