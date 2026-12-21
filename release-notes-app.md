@@ -1,3 +1,8 @@
+## v1.28.2 - (date stamped at publish)
+
+- Fixed blank playback notifications when there is nothing to control.
+- With BingeMote PC 1.22.1 or later, playback uses one card. It comes back if swiped away while a movie is playing, and tapping it reopens the app.
+
 ## v1.28.1 - (date stamped at publish)
 
 - Playback controls stay available after you swipe the app away while a movie from your phone keeps playing on your PC. The serving-only message no longer replaces them.

@@ -9,7 +9,10 @@ namespace PlaybackCoordination;
 // key or record format in only one product would silently break coordination.
 internal static class PlaybackLane
 {
-    internal sealed record Result(int Status, string Body, bool Definitive);
+    internal sealed record Result(int Status, string Body, bool Definitive)
+    {
+        internal string? HostedPlaybackId { get; init; }
+    }
     // Phase proves which stage wrote the record: 0 = a build before explicit phases (legacy),
     // 1 = startup, 2 = playback/relay write. Older records carry no Phase and read back as 0.
     // PreviousKey/PreviousId snapshot what was playing before a phase-2 dispatch ("" = nothing):

@@ -202,7 +202,7 @@ object HelperClient {
         return relayCallBound(c.host, c.port, c.token, path, body, connectMs, readMs)
     }
 
-    private fun relayCallBound(host: String, port: Int, token: String, path: String, body: JSONObject, connectMs: Int, readMs: Int, expectedRecord: PairedCredential? = null, beforeSend: () -> Unit = {}): String {
+    private fun relayCallBound(host: String, port: Int, token: String, path: String, body: JSONObject, connectMs: Int, readMs: Int, expectedRecord: PairedCredential? = null, responseIdentity: ((String?) -> Unit)? = null, beforeSend: () -> Unit = {}): String {
         val conn = secureOpen(host, port, path, token, connectMs, readMs, expectedRecord)
         try {
             conn.connectTimeout = connectMs
@@ -219,6 +219,7 @@ object HelperClient {
                     var n = ins.read(buf); var total = 0
                     while (n >= 0) { total += n; if (total > 2 * 1024 * 1024) throw java.io.IOException("too large"); out.write(buf, 0, n); n = ins.read(buf) }
                 }
+                responseIdentity?.invoke(HostedPlaybackIds.vlc(conn.getHeaderField("X-Hosted-Playback-Id")))
                 return out.toByteArray().toString(Charsets.UTF_8)
             }
             // Only 401 is a dead pairing token: the helper always answers token rejections 401.
@@ -291,10 +292,13 @@ object HelperClient {
         return json.opt("state") as? String
     }
 
-    internal fun playStreamBound(record: PairedCredential, url: String, pinHex: String, subs: List<String>, name: String?, beforeSend: () -> Unit = {}) {
+    internal fun playStreamBound(record: PairedCredential, url: String, pinHex: String, subs: List<String>, name: String?, beforeSend: () -> Unit = {}): String? {
         val body = JSONObject().put("url", url).put("pin", pinHex).put("subs", org.json.JSONArray(subs))
             .apply { if (!name.isNullOrBlank()) put("name", name) }
-        relayCallBound(record.host, record.port, record.token, "/vlc/play-stream", body, 4000, 25000, record, beforeSend)
+        var episode: String? = null
+        relayCallBound(record.host, record.port, record.token, "/vlc/play-stream", body, 4000, 25000, record,
+            responseIdentity = { episode = it }, beforeSend = beforeSend)
+        return episode
     }
 
     /** Play a movie held on this phone: the PC fetches it over the stream server's pinned key and VLC gets a loopback address.
@@ -570,8 +574,16 @@ object HelperClient {
      *  answer, is transient. Lets callers branch wording without a second call. */
     @Volatile internal var lastAdoptNoPasswordStatus: Int? = null
 
-    fun adoptVlcPassword(host: String, port: Int, token: String, requestId: String): String? {
-        val (status, o) = postJsonWithStatus(host, port, "/vlc/adopt", token, JSONObject().put("requestId", requestId))
+    fun adoptVlcPassword(host: String, port: Int, token: String, requestId: String): String? =
+        adoptVlcPasswordAt(host, port, token, requestId, null) { true }
+
+    internal fun adoptVlcPasswordHeld(record: PairedCredential, requestId: String, admitSend: () -> Boolean): String? =
+        adoptVlcPasswordAt(record.host, record.port, record.token, requestId, record, admitSend)
+
+    private fun adoptVlcPasswordAt(host: String, port: Int, token: String, requestId: String,
+                                   expectedRecord: PairedCredential?, admitSend: () -> Boolean): String? {
+        val (status, o) = postJsonWithStatus(host, port, "/vlc/adopt", token,
+            JSONObject().put("requestId", requestId), expectedRecord, admitSend)
         val pw = o?.optString("password", "")?.ifBlank { null }
         if (pw == null) lastAdoptNoPasswordStatus = status
         return pw
@@ -581,19 +593,29 @@ object HelperClient {
     fun ackVlcAdoption(host: String, port: Int, token: String, requestId: String): Boolean =
         postJson(host, port, "/vlc/adopt", token, JSONObject().put("requestId", requestId).put("ack", true)) != null
 
+    internal fun ackVlcAdoptionHeld(record: PairedCredential, requestId: String, admitSend: () -> Boolean): Boolean =
+        postJsonWithStatus(record.host, record.port, "/vlc/adopt", record.token,
+            JSONObject().put("requestId", requestId).put("ack", true), record, admitSend).second != null
+
     /** POST a JSON body with the pairing token; null on any refusal (401/404/409/410) or error. */
     private fun postJson(host: String, port: Int, path: String, token: String, body: JSONObject): JSONObject? =
         postJsonWithStatus(host, port, path, token, body).second
 
     /** Same POST, but the HTTP status travels with the body: (status, body), status 0 when no
      *  answer arrived at all, body null on any refusal or error. */
-    private fun postJsonWithStatus(host: String, port: Int, path: String, token: String, body: JSONObject): Pair<Int, JSONObject?> {
-        val c = try { secureOpen(host, port, path, token) } catch (e: Exception) { return 0 to null }
+    private fun postJsonWithStatus(host: String, port: Int, path: String, token: String, body: JSONObject,
+                                   expectedRecord: PairedCredential? = null,
+                                   admitSend: () -> Boolean = { true }): Pair<Int, JSONObject?> {
+        val c = try { secureOpen(host, port, path, token, expectedRecord = expectedRecord) } catch (e: Exception) { return 0 to null }
         try {
             c.connectTimeout = 4000; c.readTimeout = 4000
             c.requestMethod = "POST"; c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json")
-            c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+            val encoded = body.toString().toByteArray(Charsets.UTF_8)
+            // Last app-local admission. The connection is still bound to held
+            // A; a later pairing replacement cannot retarget admitted bytes.
+            if (!admitSend()) return 0 to null
+            c.outputStream.use { it.write(encoded) }
             val status = try { c.responseCode } catch (e: Exception) { 0 }
             if (status !in 200..299) return status to null
             val text = c.inputStream.use { s: InputStream -> s.readBytes().toString(Charsets.UTF_8) }

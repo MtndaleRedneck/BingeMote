@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">BingeMote</string>
+    <string name="live_stream_notification_status">Streaming to PC</string>
+    <string name="pc_playback_check_title">Checking PC playback</string>
+    <string name="pc_playback_check_text">Stream ended</string>
 </resources>

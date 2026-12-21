@@ -5,7 +5,7 @@ object StreamTarget {
     internal interface Route {
         val identity: Any
         fun state(): String?
-        fun play(target: Target, url: String, subs: List<String>, name: String?, beforeSend: () -> Unit)
+        fun play(target: Target, url: String, subs: List<String>, name: String?, beforeSend: () -> Unit): String?
     }
 
     class Target internal constructor(private val route: Route, internal val isPlayer: Boolean = false) {
@@ -22,8 +22,8 @@ object StreamTarget {
         target.dispatch(url, subs, name, beforeSend)
 
     internal fun playVlc(receiver: VlcStreamReceiver, url: String, subs: List<String>, name: String?,
-                         beforeSend: () -> Unit, register: () -> Unit) {
-        receiver.play(url, subs, name) {
+                         beforeSend: () -> Unit, register: () -> Unit): String? {
+        return receiver.play(url, subs, name) {
             // The local pairing gate passed. Register before the request can reach the PC.
             beforeSend()
             register()

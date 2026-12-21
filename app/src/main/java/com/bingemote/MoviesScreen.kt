@@ -297,7 +297,11 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
                     // for a file without an embedded title tag, VLC's window shows his saved
                     // file name instead of the relay id.
                     var admitted = false
-                    try {
+                    val server = tapBound.server
+                    val hostedHandoff = if (com.bingemote.stream.StreamService.hostedPrototypeEnabled())
+                        withContext(Dispatchers.Main.immediate) { com.bingemote.stream.StreamService.beginIdentityHandoff(server) }
+                    else null
+                    val playbackIdentity = try {
                         StreamTarget.play(receiver, url, subs, item.name) {
                             if (remote.store.pairingGeneration != tapGen) throw PairingChanged()
                             if (!tapBound.server.handoffGate.admit()) throw java.io.IOException("The stream service is stopping. Try again.")
@@ -315,6 +319,9 @@ fun MoviesScreen(remote: RemoteState, listState: LazyListState, onBack: () -> Un
                     // gave the file - so the now-playing card and shade bar show this name. The
                     // stamp tells the shade bar that VLC's slow answers while it opens the
                     // stream are expected, not a dead PC. And make sure the bar is running.
+                    if (hostedHandoff != null) withContext(Dispatchers.Main.immediate) {
+                        com.bingemote.stream.StreamService.confirmIdentityHandoff(server, hostedHandoff, receiver, tapGen, playbackIdentity)
+                    }
                     val played = Store(context)
                     played.lastStreamPlayName = item.name
                     played.lastStreamPlayAt = System.currentTimeMillis()

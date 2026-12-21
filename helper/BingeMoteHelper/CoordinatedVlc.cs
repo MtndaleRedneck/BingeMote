@@ -45,7 +45,13 @@ internal static class CoordinatedVlc
         catch (Exception ex) when (ex is JsonException or InvalidOperationException) { return null; }
     }
 
+    internal sealed record ConfirmedItem(Item Item, string Incarnation);
+
     internal static async Task<bool> AwaitItem(int port, string password, string intendedKey, Item? previous,
+        string? initialIncarnation, CancellationToken ct) =>
+        await AwaitConfirmedItem(port, password, intendedKey, previous, initialIncarnation, ct) != null;
+
+    internal static async Task<ConfirmedItem?> AwaitConfirmedItem(int port, string password, string intendedKey, Item? previous,
         string? initialIncarnation, CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
@@ -54,12 +60,13 @@ internal static class CoordinatedVlc
             if (process != null && (initialIncarnation == null || process == initialIncarnation))
             {
                 var after = await ReadItem(port, password, ct);
-                if (after is { Playing: true } && after.Key == intendedKey &&
-                    (previous == null || previous.Key != after.Key || previous.Id != after.Id) && Incarnation(port) == process) return true;
+                if (after is { Playing: true, Id: not null } && after.Key == intendedKey &&
+                    (previous == null || previous.Key != after.Key || previous.Id != after.Id) && Incarnation(port) == process)
+                    return new ConfirmedItem(after, process);
             }
             await Task.Delay(90, ct);
         }
-        return false;
+        return null;
     }
 
     private static async Task<bool> Reconcile(int port, string password, PlaybackLane.Pending pending, CancellationToken ct)

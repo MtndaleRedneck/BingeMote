@@ -1,3 +1,7 @@
+## v1.22.1 - (date stamped at publish)
+
+- Keeps hosted playback controls tied to the current movie.
+
 ## v1.22.0 - (date stamped at publish)
 
 Playback started from a phone now keeps its controls with that phone's app.

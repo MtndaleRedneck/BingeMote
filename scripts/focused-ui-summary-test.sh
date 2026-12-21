@@ -4,7 +4,14 @@
 # Fixture counts mirror the EXPECTED_TESTS pin in focused-ui.sh (54, matching the EXPECTED_TESTS pin in focused-ui.sh):
 # update BOTH in the same commit as any androidTest class-size change.
 set -uo pipefail
-tail_part=$(sed -n '/^# Strict summary/,$p' scripts/focused-ui.sh)
+# Only the pure summary/retry block belongs in this emulator-free self-test.
+# Refuse a missing, repeated, or out-of-order boundary rather than executing a partial fixture.
+tail_part=$(awk '
+  /^# Strict summary:/ { if (started || ended) exit 2; started=1 }
+  /^# Release regression coverage/ { if (!started || ended) exit 2; ended=1 }
+  started && !ended { print }
+  END { if (!started || !ended) exit 2 }
+' scripts/focused-ui.sh) || { echo "BAD  focused-ui.sh summary boundaries"; exit 1; }
 hdr=$(sed -n '1p' scripts/focused-ui.sh)   # the script's own "set -euo pipefail"
 [ "$hdr" = "set -euo pipefail" ] || { echo "BAD  focused-ui.sh line 1 is not set -euo pipefail"; exit 1; }
 w=$(mktemp -d); mkdir -p "$w/focused-ui"; fail=0

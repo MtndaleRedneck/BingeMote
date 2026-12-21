@@ -7,15 +7,20 @@ plugins {
 android {
     namespace = "com.bingemote"
     compileSdk = 35
+    val prototypeCase = providers.gradleProperty("hostedShadePrototypeCase").isPresent
+    val hostedShadeProduction = providers.gradleProperty("hostedShadeProduction").orNull
+    if (prototypeCase) packaging.dex.useLegacyPackaging = true
     testBuildType = if (providers.gradleProperty("recoveryReleaseTest").isPresent) "release" else "debug"
 
     defaultConfig {
+        // Unscoped debug fixtures intentionally exercise the existing legacy setup.
+        buildConfigField("boolean", "HOSTED_SHADE_PRODUCTION", (hostedShadeProduction == "true").toString())
         applicationId = "com.bingemote"
         minSdk = 31
         targetSdk = 34
-        versionCode = 68
-        versionName = "1.28.1"
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        versionCode = 69
+        versionName = "1.28.2"
+        testInstrumentationRunner = if (prototypeCase) "com.bingemote.stream.HostedShadeWriterOnlyRunner" else "androidx.test.runner.AndroidJUnitRunner"
     }
 
     // Release signing key is private and never committed. CI passes it in through environment
@@ -33,6 +38,8 @@ android {
     }
     buildTypes {
         getByName("release") {
+            // The shipped APK enables the hosted owner unless explicitly opted out.
+            buildConfigField("boolean", "HOSTED_SHADE_PRODUCTION", (hostedShadeProduction != "false").toString())
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")

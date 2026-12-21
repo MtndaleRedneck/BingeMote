@@ -300,7 +300,12 @@ internal sealed partial class HttpServer
                         var answer = await CoordinatedVlc.Run(vport, vpw, (scope, ct) =>
                             VlcRelay.DispatchStart(scope, vport, vpw, new("status.json", query), item, isRelay: true, ct));
                         // Once the exact stream is playing, preserve the original subtitles-off default.
-                        if (answer.Status == 200) _ = SubtitlesOffOnceStarted(vport, vpw, playGen, item);
+                        if (answer.Status == 200)
+                        {
+                            if (answer.HostedPlaybackId is { } episode) res.Headers["X-Hosted-Playback-Id"] = episode;
+                            _ = SubtitlesOffOnceStarted(vport, vpw, playGen, item);
+                        }
+                        // Old phones still receive the original VLC JSON and status code.
                         Reply(res, answer.Status, answer.Body);
                     }
                     return;
