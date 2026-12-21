@@ -461,10 +461,50 @@ class AutomaticOnlySetupTest {
         assertTrue("manual address field accepted text before the pair-gate assertions: $addressStage", written)
         // Read the same anchored field from a new tree on every attempt, since
         // setting text removes the selected-PC section and can recreate the node.
-        val textDeadline = System.currentTimeMillis() + 3000
+        fun imeShown(stage: String): Boolean {
+            val pinned = requireNotNull(setupWindowId) { "$stage: setup app window was not pinned" }
+            val windows = automation.windows
+            try {
+                assertEquals("$stage: pinned app window not uniquely readable", 1, windows.count {
+                    it.id == pinned && it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
+                })
+                return windows.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }
+            } finally {
+                @Suppress("DEPRECATION")
+                if (android.os.Build.VERSION.SDK_INT < 33) windows.forEach { it.recycle() }
+            }
+        }
+        // A focus tap can start a delayed IME transition. Prove a quiet interval
+        // before reading/gesturing, and never send Back on a merely missing window.
+        fun settleWithoutIme(stage: String) {
+            val deadline = android.os.SystemClock.elapsedRealtime() + 3000L
+            var quietSamples = 0
+            var backSentForCurrentIme = false
+            var dismissals = 0
+            while (quietSamples < 3 && android.os.SystemClock.elapsedRealtime() < deadline) {
+                if (imeShown(stage)) {
+                    quietSamples = 0
+                    if (!backSentForCurrentIme && dismissals < 2) {
+                        assertTrue("$stage: keyboard dismissal Back was not injected", device.pressBack())
+                        dismissals++
+                        backSentForCurrentIme = true
+                    }
+                } else {
+                    quietSamples++
+                    backSentForCurrentIme = false
+                }
+                if (quietSamples < 3) Thread.sleep(120)
+            }
+            assertTrue("$stage: keyboard did not remain absent (quietSamples=$quietSamples, dismissals=$dismissals)",
+                quietSamples == 3 && !imeShown(stage))
+        }
+        settleWithoutIme("before exact address readback")
+        val textDeadline = android.os.SystemClock.elapsedRealtime() + 3000L
         var readBack: String? = null
-        while (readBack != typed && System.currentTimeMillis() < textDeadline) {
-            readBack = withManualAddress { field -> field.text?.toString() }
+        while (readBack != typed && android.os.SystemClock.elapsedRealtime() < textDeadline) {
+            if (imeShown("exact address readback")) settleWithoutIme("keyboard returned before exact readback")
+            val candidate = withManualAddress { field -> field.text?.toString() }
+            if (!imeShown("after exact address readback")) readBack = candidate else readBack = null
             if (readBack != typed) Thread.sleep(100)
         }
         assertEquals("192.0.2.20", readBack)
@@ -479,23 +519,9 @@ class AutomaticOnlySetupTest {
         // not a product-latency measurement; a healthy transition converges in the
         // first slices. The positive control (pairCodeEntryPresenceTracksSelection)
         // pins the same selector and gone poll from the presence side.
-        // IME first: setText can raise the keyboard over the lower half of the screen
-        // (where the pair card renders), distorting the tree the poll reads.
-        device.waitForIdle()
-        // Dismiss the keyboard only if it is shown (a blind back could leave the screen), and fail
-        // closed if its state cannot be read: a keyboard over the card region would make an absence
-        // read meaningless. (Window-list reads can lag a frame: one waitForIdle after the back.)
-        fun imeShown(): Boolean {
-            // Interactive window list (API 34 emulator, same source UiDevice reads its roots from): a
-            // readable list always contains the app's own window, so an empty list means "not
-            // readable" and fails closed instead of reading as "no keyboard".
-            val windows = InstrumentationRegistry.getInstrumentation().uiAutomation.windows
-            assertTrue("window list not readable - cannot rule out a keyboard over the card region",
-                windows.isNotEmpty())
-            return windows.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }
-        }
-        if (imeShown()) { device.pressBack(); device.waitForIdle() }
-        assertFalse("keyboard still shown - the card region may be covered", imeShown())
+        // Keyboard absence is checked again around each proof sample, without
+        // scrolling. A clipped viewport cannot satisfy the absence proof.
+        settleWithoutIme("before no-scroll selection proof")
         // Verdict, from fresh single-tree reads only, no scrolling. The bug (typing does not clear the
         // selection) keeps chosen set, which (SetupScreen L267-269 and L273) shows a "Selected: host:port" row
         // 8dp under the button tile AND the pair card. Both absent is required. Absence only counts when
@@ -514,8 +540,15 @@ class AutomaticOnlySetupTest {
         var prevKey: String? = null
         while (verdict == null && System.currentTimeMillis() < verdictBy) {
             device.waitForIdle()
+            if (imeShown("before no-scroll proof sample")) {
+                prevKey = null
+                settleWithoutIme("keyboard returned during no-scroll proof")
+                continue
+            }
             val now = readSetup()
-            if (now == null) { prevKey = null; Thread.sleep(250); continue }
+            if (now == null || imeShown("after no-scroll proof sample")) {
+                prevKey = null; Thread.sleep(250); continue
+            }
             val why = now.postProblem(typed, pre)
             if (why != null) { lastWhy = why; prevKey = null; Thread.sleep(250); continue }
             if (now.selected.isNotEmpty() || now.l.isNotEmpty()) {
@@ -526,15 +559,36 @@ class AutomaticOnlySetupTest {
             if (key == prevKey) verdict = now else { prevKey = key; Thread.sleep(250) }
         }
         assertNotNull("address typing did not clear the selection, or the absence was not observable: $lastWhy", verdict)
+        fun guardedRevealSwipe(stage: String, target: String, endY: Int) {
+            settleWithoutIme(stage)
+            // Re-check after Back; it can expose the target without a gesture.
+            if (device.hasObject(By.text(target))) return
+            assertFalse("$stage: keyboard returned before the reveal swipe", imeShown(stage))
+            device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5,
+                device.displayWidth / 2, endY, 20)
+        }
         repeat(3) {
             if (!device.hasObject(By.text("Use this address"))) {
-                device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5,
-                    device.displayWidth / 2, device.displayHeight / 3, 20)
+                guardedRevealSwipe("reveal confirmation", "Use this address", device.displayHeight / 3)
                 Thread.sleep(250)
             }
         }
+        settleWithoutIme("before confirmation tap")
         assertTrue(device.wait(Until.hasObject(By.text("Use this address")), 3000))
-        device.findObject(By.text("Use this address")).click()
+        val confirmation = device.findObject(By.text("Use this address"))
+        assertFalse("keyboard returned before confirmation tap", imeShown("confirmation tap"))
+        confirmation.click()
+        // This is observation only. An offscreen Selected row can be temporarily
+        // absent from accessibility, so the existing positive control still rules.
+        val expectedSelected = "Selected: $typed:${HelperClient.DEFAULT_PORT}"
+        fun noteConfirmation(stage: String) {
+            runCatching {
+                android.util.Log.i("BMAddressSetup", "$stage: selectedVisible=" +
+                    device.hasObject(By.text(expectedSelected)) + " pairVisible=" +
+                    device.hasObject(By.text(PAIR_CODE_LABEL)) + " ime=" + imeShown(stage))
+            }.onFailure { android.util.Log.i("BMAddressSetup", "$stage: snapshot unavailable") }
+        }
+        noteConfirmation("immediately after confirmation tap")
         // Same condition-driven reveal as the selection case above: after the
         // address is confirmed the pair-code entry returns (with the Selected row),
         // and the fixed sleep+swipe pattern missed it in publish runs 45445415420 /
@@ -543,8 +597,8 @@ class AutomaticOnlySetupTest {
         while (!device.hasObject(By.text(PAIR_CODE_LABEL)) && System.currentTimeMillis() < confirmRevealBy) {
             device.wait(Until.hasObject(By.text(PAIR_CODE_LABEL)), 700)
             if (!device.hasObject(By.text(PAIR_CODE_LABEL))) {
-                device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5,
-                    device.displayWidth / 2, device.displayHeight / 2, 20)
+                guardedRevealSwipe("reveal Pair card", PAIR_CODE_LABEL, device.displayHeight / 2)
+                noteConfirmation("after Pair reveal attempt")
             }
         }
         if (!device.hasObject(By.text(PAIR_CODE_LABEL))) {
@@ -562,7 +616,7 @@ class AutomaticOnlySetupTest {
         while (control == null && System.currentTimeMillis() < controlBy) {
             device.waitForIdle()
             val now = readSetup()
-            controlWhy = now?.controlProblem(typed, "Selected: $typed:${HelperClient.DEFAULT_PORT}", pre) ?: "no accessibility snapshot"
+            controlWhy = now?.controlProblem(typed, expectedSelected, pre) ?: "no accessibility snapshot"
             if (now != null && controlWhy == "ok") control = now else Thread.sleep(300)
         }
         assertNotNull("positive control failed: $controlWhy", control)
