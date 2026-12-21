@@ -334,29 +334,48 @@ class AutomaticOnlySetupTest {
             fail("same-viewport precondition not established before typing (fail closed): $preWhy | trace: ${trace.toString().take(3500)}")
         }
         val pre = finalRead!!
-        // findObjects nodes can go stale between the query and the bounds read when a
-        // recomposition lands in between (run 46097348603: StaleObjectException on
-        // getVisibleBounds right here). Re-query fresh on stale - same discipline as
-        // this file's single-tree reads - worst case 3 attempts.
-        var addressField: androidx.test.uiautomator.UiObject2? = null
-        var fieldAttempts = 0
-        while (addressField == null && fieldAttempts < 3) {
-            fieldAttempts++
-            try {
-                val f = device.findObjects(By.clazz("android.widget.EditText")).minBy { it.visibleBounds.top }
-                f.text = typed
-                addressField = f
-            } catch (s: androidx.test.uiautomator.StaleObjectException) { device.waitForIdle() }
+        // Resolve the manual field by its position between its own label and button
+        // in one current accessibility tree. Do not keep UiObject2s across updates
+        // or identify it as the first EditText (the PIN is another EditText).
+        fun findManualAddress(): AccessibilityNodeInfo? {
+            val root = InstrumentationRegistry.getInstrumentation().uiAutomation.rootInActiveWindow ?: return null
+            if (root.packageName?.toString() != ctx.packageName) return null
+            fun exactVisibleText(text: String) = root.findAccessibilityNodeInfosByText(text)
+                .singleOrNull { it.isVisibleToUser && it.text?.toString() == text }
+            val label = exactVisibleText("Or type the PC's address:") ?: return null
+            val button = exactVisibleText("Use this address") ?: return null
+            val section = label.parent ?: return null
+            val labelBounds = Rect().also(label::getBoundsInScreen)
+            val buttonBounds = Rect().also(button::getBoundsInScreen)
+            if (labelBounds.isEmpty || buttonBounds.isEmpty) return null
+            val matches = (0 until section.childCount).mapNotNull(section::getChild).filter { node ->
+                val box = Rect().also(node::getBoundsInScreen)
+                node.packageName?.toString() == ctx.packageName && node.isVisibleToUser &&
+                    node.className?.toString() == "android.widget.EditText" && node.isEditable && node.isEnabled &&
+                    !box.isEmpty && box.top >= labelBounds.bottom && box.bottom <= buttonBounds.top &&
+                    box.left < labelBounds.right && labelBounds.left < box.right &&
+                    box.left <= buttonBounds.centerX() && buttonBounds.centerX() < box.right
+            }
+            return matches.singleOrNull()
         }
-        assertNotNull("address field unreadable across 3 fresh queries", addressField)
-        // ACTION_SET_TEXT applies asynchronously through the IME/accessibility path, so a
-        // read on the very next frame can race the state update (saw one CI run read back
-        // empty while the identical tree passed in its sibling run). Poll briefly instead.
+        val setText = android.os.Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, typed)
+        }
+        val writeDeadline = android.os.SystemClock.elapsedRealtime() + 4000L
+        var written = false
+        do {
+            val field = findManualAddress()
+            written = field != null && field.refresh() && field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setText)
+            if (!written) Thread.sleep(100)
+        } while (!written && android.os.SystemClock.elapsedRealtime() < writeDeadline)
+        assertTrue("manual address field accepted text before the pair-gate assertions", written)
+        // Read the same anchored field from a new tree on every attempt, since
+        // setting text removes the selected-PC section and can recreate the node.
         val textDeadline = System.currentTimeMillis() + 3000
         var readBack: String? = null
-        while (readBack != "192.0.2.20" && System.currentTimeMillis() < textDeadline) {
-            readBack = try { addressField!!.text } catch (s: androidx.test.uiautomator.StaleObjectException) { break }
-            if (readBack != "192.0.2.20") Thread.sleep(100)
+        while (readBack != typed && System.currentTimeMillis() < textDeadline) {
+            readBack = findManualAddress()?.text?.toString()
+            if (readBack != typed) Thread.sleep(100)
         }
         assertEquals("192.0.2.20", readBack)
         // Same async timing class as the setText read-back above: typing the address
