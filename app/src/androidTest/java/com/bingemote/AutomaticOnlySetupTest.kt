@@ -340,6 +340,42 @@ class AutomaticOnlySetupTest {
         val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
         var setupWindowId: Int? = null
         var addressStage = "not queried"
+        var phase = "focus"
+        var previousObservation: String? = null
+        fun traceState(message: String) {
+            android.util.Log.i("BMAddrTrace", "elapsedNs=${android.os.SystemClock.elapsedRealtimeNanos()} phase=$phase $message")
+        }
+        fun <T> traceInput(name: String, action: () -> T): T {
+            traceState("actionStart=$name")
+            android.os.Trace.beginSection("BMAddrTrace:$name")
+            try { return action() } finally {
+                android.os.Trace.endSection()
+                traceState("actionEnd=$name")
+            }
+        }
+        fun traceWindows(tag: String) = runCatching {
+            val windows = automation.windows
+            try {
+                fun box(w: android.view.accessibility.AccessibilityWindowInfo) =
+                    Rect().also(w::getBoundsInScreen).toShortString()
+                traceState("state=$tag pinned=$setupWindowId app=" + windows.filter {
+                    it.id == setupWindowId && it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION
+                }.joinToString { "${it.id}:${box(it)}" } + " ime=" + windows.filter {
+                    it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD
+                }.joinToString { "${it.id}:${box(it)}" } + " windows=${windows.size}")
+            } finally {
+                @Suppress("DEPRECATION")
+                if (android.os.Build.VERSION.SDK_INT < 33) windows.forEach { it.recycle() }
+            }
+        }.onFailure { traceState("state=$tag windowsUnreadable=${it.javaClass.simpleName}") }
+        fun observedText(text: CharSequence?): String {
+            val value = text?.toString() ?: return "<null>"
+            return when {
+                value.isEmpty() -> "<empty>"
+                value.startsWith(typed) -> value.take(64).replace('\n', ' ')
+                else -> "<unexpected ${value.length} chars>"
+            }
+        }
         fun <T> withManualAddress(use: (AccessibilityNodeInfo) -> T): T? {
             val nodes = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<AccessibilityNodeInfo, Boolean>())
             fun track(node: AccessibilityNodeInfo?) = node?.also { nodes.add(it) }
@@ -373,12 +409,17 @@ class AutomaticOnlySetupTest {
                 var edges = 0
                 val labels = mutableListOf<AccessibilityNodeInfo>()
                 val buttons = mutableListOf<AccessibilityNodeInfo>()
+                val editorObservations = mutableListOf<String>()
                 while (pending.isNotEmpty()) {
                     val node = pending.removeFirst()
                     if (node.packageName?.toString() == ctx.packageName && node.isVisibleToUser) {
                         when (node.text?.toString()) {
                             "Or type the PC's address:" -> labels.add(node)
                             "Use this address" -> buttons.add(node)
+                        }
+                        if (node.className?.toString() == "android.widget.EditText") {
+                            val bounds = Rect().also(node::getBoundsInScreen)
+                            editorObservations.add("${bounds.toShortString()}/focus=${node.isFocused}/text=${observedText(node.text)}")
                         }
                     }
                     for (i in 0 until node.childCount) {
@@ -387,6 +428,13 @@ class AutomaticOnlySetupTest {
                         val child = track(node.getChild(i)) ?: return null
                         pending.add(child)
                     }
+                }
+                val observation = "root=${root.windowId} label=${labels.size} confirmation=${buttons.size} " +
+                    "confirmationBounds=${buttons.joinToString { Rect().also(it::getBoundsInScreen).toShortString() }} " +
+                    "visibleEditors=$editorObservations"
+                if (previousObservation != "$phase:$observation") {
+                    previousObservation = "$phase:$observation"
+                    traceState(observation)
                 }
                 addressStage = "manual label or confirmation not uniquely visible (label=${labels.size}, confirmation=${buttons.size})"
                 val label = labels.singleOrNull() ?: return null
@@ -431,7 +479,9 @@ class AutomaticOnlySetupTest {
                 if (field.isFocused) true else {
                     if (!tapped) {
                         val box = Rect().also(field::getBoundsInScreen)
-                        tapped = device.click(box.centerX(), box.centerY())
+                        traceState("focusTapCenter=${box.centerX()},${box.centerY()}")
+                        tapped = traceInput("focus-tap") { device.click(box.centerX(), box.centerY()) }
+                        traceState("focusTapInjected=$tapped")
                         if (!tapped) addressStage = "manual field center tap was not injected"
                     }
                     false
@@ -440,6 +490,8 @@ class AutomaticOnlySetupTest {
             if (!focused) Thread.sleep(100)
         } while (!focused && android.os.SystemClock.elapsedRealtime() < focusDeadline)
         assertTrue("manual address field gained input focus in a fresh anchored read: $addressStage", focused)
+        phase = "write"
+        traceWindows("before-write")
         val setText = android.os.Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, typed)
         }
@@ -452,13 +504,16 @@ class AutomaticOnlySetupTest {
                     addressStage = "refreshed manual field was not visible, editable, enabled and focused"
                     if (!field.isVisibleToUser || !field.isEditable || !field.isEnabled || !field.isFocused) false else {
                         addressStage = "focused manual field ACTION_SET_TEXT returned false"
-                        field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setText)
+                        traceInput("set-text") { field.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, setText) }
                     }
                 }
             } == true
             if (!written) Thread.sleep(100)
         } while (!written && android.os.SystemClock.elapsedRealtime() < writeDeadline)
         assertTrue("manual address field accepted text before the pair-gate assertions: $addressStage", written)
+        traceState("writeAccepted=$written lastStage=$addressStage")
+        phase = "readback"
+        traceWindows("after-write-before-readback")
         // Read the same anchored field from a new tree on every attempt, since
         // setting text removes the selected-PC section and can recreate the node.
         val textDeadline = System.currentTimeMillis() + 3000
@@ -467,7 +522,10 @@ class AutomaticOnlySetupTest {
             readBack = withManualAddress { field -> field.text?.toString() }
             if (readBack != typed) Thread.sleep(100)
         }
+        traceState("readback=${observedText(readBack)} lastStage=$addressStage")
+        traceWindows("after-readback")
         assertEquals("192.0.2.20", readBack)
+        phase = "dismiss-ime"
         // Same async timing class as the setText read-back above: typing the address
         // clears the selection, which removes the pair card, but the accessibility
         // SetText -> onValueChange -> recomposition chain is several asynchronous hops
@@ -494,7 +552,8 @@ class AutomaticOnlySetupTest {
                 windows.isNotEmpty())
             return windows.any { it.type == android.view.accessibility.AccessibilityWindowInfo.TYPE_INPUT_METHOD }
         }
-        if (imeShown()) { device.pressBack(); device.waitForIdle() }
+        traceWindows("before-dismiss")
+        if (imeShown()) { traceInput("dismiss-ime-back") { device.pressBack() }; device.waitForIdle() }
         assertFalse("keyboard still shown - the card region may be covered", imeShown())
         // Verdict, from fresh single-tree reads only, no scrolling. The bug (typing does not clear the
         // selection) keeps chosen set, which (SetupScreen L267-269 and L273) shows a "Selected: host:port" row
@@ -508,6 +567,8 @@ class AutomaticOnlySetupTest {
         // never a pass, and a timeout fails. Two consecutive equal reads are required. This is a
         // conservative visibility HEURISTIC: Compose/UiAutomator exposure of clipped nodes is unproven,
         // so nothing here claims a false PASS is impossible; the clamp case may fail RED by design.
+        traceWindows("after-dismiss")
+        phase = "absence-proof"
         val verdictBy = System.currentTimeMillis() + 10000
         var verdict: SetupView? = null
         var lastWhy = "no accessibility snapshot"
@@ -526,15 +587,28 @@ class AutomaticOnlySetupTest {
             if (key == prevKey) verdict = now else { prevKey = key; Thread.sleep(250) }
         }
         assertNotNull("address typing did not clear the selection, or the absence was not observable: $lastWhy", verdict)
+        phase = "confirmation"
+        traceState("absencePassed=${verdict?.describe()}")
+        traceWindows("before-confirmation-reveal")
         repeat(3) {
             if (!device.hasObject(By.text("Use this address"))) {
-                device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5,
-                    device.displayWidth / 2, device.displayHeight / 3, 20)
+                traceWindows("before-confirmation-reveal-swipe")
+                traceInput("confirmation-reveal-swipe") {
+                    device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5,
+                        device.displayWidth / 2, device.displayHeight / 3, 20)
+                }
                 Thread.sleep(250)
             }
         }
         assertTrue(device.wait(Until.hasObject(By.text("Use this address")), 3000))
-        device.findObject(By.text("Use this address")).click()
+        val confirmation = device.findObject(By.text("Use this address"))
+        traceWindows("before-confirmation-tap")
+        runCatching {
+            val bounds = confirmation.visibleBounds
+            traceState("confirmationBounds=${bounds.toShortString()} center=${bounds.centerX()},${bounds.centerY()} enabled=${confirmation.isEnabled}")
+        }.onFailure { traceState("confirmationSnapshotUnreadable=${it.javaClass.simpleName}") }
+        traceInput("confirmation-tap") { confirmation.click() }
+        traceWindows("after-confirmation-tap")
         // Same condition-driven reveal as the selection case above: after the
         // address is confirmed the pair-code entry returns (with the Selected row),
         // and the fixed sleep+swipe pattern missed it in publish runs 45445415420 /
@@ -543,8 +617,11 @@ class AutomaticOnlySetupTest {
         while (!device.hasObject(By.text(PAIR_CODE_LABEL)) && System.currentTimeMillis() < confirmRevealBy) {
             device.wait(Until.hasObject(By.text(PAIR_CODE_LABEL)), 700)
             if (!device.hasObject(By.text(PAIR_CODE_LABEL))) {
-                device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5,
-                    device.displayWidth / 2, device.displayHeight / 2, 20)
+                traceWindows("before-pair-reveal-swipe")
+                traceInput("pair-reveal-swipe") {
+                    device.swipe(device.displayWidth / 2, device.displayHeight * 4 / 5,
+                        device.displayWidth / 2, device.displayHeight / 2, 20)
+                }
             }
         }
         if (!device.hasObject(By.text(PAIR_CODE_LABEL))) {

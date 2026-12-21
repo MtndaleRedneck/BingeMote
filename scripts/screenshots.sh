@@ -331,6 +331,11 @@ for f in cancel-inside-ring.png cancel-after-ring.png \
   fi
 done
 # Automatic-only setup: keep the PC-address fallback and Done, with no manual VLC fields.
+# Diagnostic only: input-publisher trace marks actual Android window channels.
+ADDRESS_ATRACE=0
+if adb shell atrace --async_start -a com.bingemote -b 16384 input > screenshots/automatic-setup-atrace-status.txt 2>&1; then
+  ADDRESS_ATRACE=1
+fi
 adb shell am instrument -w -e class com.bingemote.AutomaticOnlySetupTest,com.bingemote.AutoSetupCheckTest,com.bingemote.HelperMoveFixtureTest \
   com.bingemote.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee screenshots/automatic-setup-instrument.txt \
   || echo "INSTRUMENT DIAG: adb/instrument pipeline failed (rc=$?) - partial output above; the grep assert below records the failure"
@@ -363,6 +368,15 @@ if ! grep -q '^OK (' screenshots/automatic-setup-instrument.txt; then
   else
     echo 'ASSERT FAIL: automatic-only setup tests failed'; SEEK_FAIL=1
   fi
+fi
+# Preserve the original instrumentation/retry verdict even if tracing is unavailable.
+adb logcat -d -s BMAddrTrace:I > screenshots/automatic-setup-address-probe.txt || true
+if [ "$ADDRESS_ATRACE" -eq 1 ]; then
+  trace_file=$(mktemp)
+  if adb shell atrace --async_stop input > "$trace_file" 2>> screenshots/automatic-setup-atrace-status.txt; then
+    grep -E 'entries-in-buffer|BMAddrTrace:|publishMotionEvent\(inputChannel=|publishKeyEvent\(inputChannel=|prepareDispatchCycleLocked\(inputChannel=' "$trace_file" > screenshots/automatic-setup-input-targets.txt || true
+  fi
+  rm -f "$trace_file"
 fi
 # Counter-region pixel proof: the seed counters after cancel/interruption must
 # match the pre-gesture baseline exactly. This is the tree-independent check -
