@@ -23,7 +23,11 @@ adb shell uiautomator dump /sdcard/focused-ui.xml
 sleep 3
 adb exec-out screencap -p > focused-ui/reconnect.png
 adb exec-out cat /sdcard/focused-ui.xml > focused-ui/reconnect.xml
-adb shell am instrument -w -r -e class com.bingemote.AutomaticOnlySetupTest,com.bingemote.AutoSetupCheckTest,com.bingemote.HelperMoveFixtureTest,com.bingemote.ImmediateFlipTest,com.bingemote.DisconnectedPlaybackTest,com.bingemote.HapticTickTest,com.bingemote.DisconnectedHomeUiTest,com.bingemote.SettingsScrollNavTest,com.bingemote.HeaderGeometryTest com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee focused-ui/tests.txt || echo "INSTRUMENT DIAG: adb/instrument pipeline failed (rc=$?) - partial output above; the grep assert below records the failure"
+# These are the exact nine scheduled selectors; the same pin drives raw validation.
+FOCUSED_CLASS_COUNTS='com.bingemote.AutomaticOnlySetupTest:5,com.bingemote.AutoSetupCheckTest:19,com.bingemote.HelperMoveFixtureTest:1,com.bingemote.ImmediateFlipTest:14,com.bingemote.DisconnectedPlaybackTest:3,com.bingemote.HapticTickTest:4,com.bingemote.DisconnectedHomeUiTest:3,com.bingemote.SettingsScrollNavTest:1,com.bingemote.HeaderGeometryTest:4'
+FOCUSED_CLASSES=$(printf '%s' "$FOCUSED_CLASS_COUNTS" | sed -E 's/:[0-9]+//g')
+FOCUSED_PIPE_RC=0
+adb shell am instrument -w -r -e class "$FOCUSED_CLASSES" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee focused-ui/tests.txt || { FOCUSED_PIPE_RC=$?; echo "INSTRUMENT DIAG: adb/instrument pipeline failed (rc=$FOCUSED_PIPE_RC) - partial output above"; }
 # Verified pull from the app's files dir (where FailureDumpRule and the setup tests
 # write, via getExternalFilesDir): temp name, per-type signature check, keep-or-log.
 # A failed or error-text pull is deleted and logged, never kept as a fake capture.
@@ -91,9 +95,9 @@ sleep 3
 adb exec-out screencap -p > focused-ui/status-icon-shade.png
 adb shell cmd statusbar collapse
 # Strict summary: exactly the expected count, and no failure markers anywhere.
-# EXPECTED_TESTS is pinned from SOURCE ENUMERATION of the 8 classes named in the
+# EXPECTED_TESTS is pinned from SOURCE ENUMERATION of the 9 classes named in the
 # -e class list above (never derived from a run's own summary, which could hide
-# omitted tests): AutomaticOnlySetupTest 5 + AutoSetupCheckTest + HelperMoveFixtureTest 20 +
+# omitted tests): AutomaticOnlySetupTest 5 + AutoSetupCheckTest 19 + HelperMoveFixtureTest 1 +
 # DisconnectedPlaybackTest 3 + DisconnectedHomeUiTest 3 + SettingsScrollNavTest 1 +
 # ImmediateFlipTest 14 + HapticTickTest 4 (last two live in NotificationFeedbackTest.kt) +
 # HeaderGeometryTest 4 = 54 @Test methods, no parameterized runners. Update this count
@@ -103,10 +107,20 @@ EXPECTED_TESTS=54
 # when re-run alone is accepted, loudly. The run must still have executed all $EXPECTED_TESTS tests, the only
 # failure markers allowed are the plain test-failure ones, and the original output stays as evidence.
 FLAKE_RETRIED=0
-if grep -Eq 'INSTRUMENTATION_FAILED|INSTRUMENTATION_RESULT: shortMsg|Process crashed' focused-ui/tests.txt; then
-  echo "FOCUSED-UI GATE FAIL: crash or instrumentation failure marker in output"; exit 1
+FOCUSED_GATE_FAILED=0
+NOTIFICATION_GATE_FAILED=0
+
+# Neither a counted summary nor a zero adb exit proves normal runner completion.
+classify_raw() { awk -v want="$2" -v expected_class="${3:-}" -v expected_scope="${4:-}" -f "$(dirname "$0")/classify-raw-instrumentation.awk" "$1"; }
+if [ "$FOCUSED_PIPE_RC" -ne 0 ]; then
+  echo "FOCUSED-UI GATE FAIL: runner pipeline failed (rc=$FOCUSED_PIPE_RC)"; exit 1
 fi
-if grep -Eq 'FAILURES!!!' focused-ui/tests.txt; then
+focused_result=$(classify_raw focused-ui/tests.txt "$EXPECTED_TESTS" "" "$FOCUSED_CLASS_COUNTS")
+case "$focused_result" in
+  pass|assertion-red) ;;
+  *) echo "FOCUSED-UI GATE FAIL: runner output is incomplete, inconsistent, or not an assertion failure"; exit 1 ;;
+esac
+if [ "$focused_result" = assertion-red ]; then
   # Initial evidence is already stored above. Clear only the shared disconnect
   # filenames so any second copies can be attributed to the isolated retry.
   retry_evidence_clean=0
@@ -115,43 +129,55 @@ if grep -Eq 'FAILURES!!!' focused-ui/tests.txt; then
   else
     echo "CLEAR RETRY DIAG: initial disconnect files could not be cleared"
   fi
-  if bash "$(dirname "$0")/flake-retry.sh" focused-ui/tests.txt focused-ui/flake-retry.txt "$EXPECTED_TESTS"; then
+  if FOCUSED_RAW_RETRY=1 bash "$(dirname "$0")/flake-retry.sh" focused-ui/tests.txt focused-ui/flake-retry.txt "$EXPECTED_TESTS"; then
     FLAKE_RETRIED=1; echo "FOCUSED-UI NOTE: known flake(s) passed on retry; see focused-ui/flake-retry.txt"
   else
+    retry_rc=$?
     if [ "$retry_evidence_clean" -eq 1 ] && grep -Fq 'FLAKE RETRY: re-running com.bingemote.DisconnectedHomeUiTest#connectedThenDropReadsZeroThenReconnects once' focused-ui/flake-retry.txt; then
       pull_failure_dumps focused-ui/retry
     fi
-    echo "FOCUSED-UI GATE FAIL: failure marker in instrumentation output"; exit 1
+    if [ "$retry_rc" -ne 42 ]; then
+      echo "FOCUSED-UI GATE FAIL: retry incomplete or transport failed (rc=$retry_rc)"; exit 1
+    fi
+    echo "FOCUSED-UI GATE FAIL: complete assertion failure, not cleared by the existing retry allowance"
+    FOCUSED_GATE_FAILED=1
   fi
 fi
-if [ "$FLAKE_RETRIED" -eq 0 ] && ! tr -d "\r" < focused-ui/tests.txt | grep -qx "OK ($EXPECTED_TESTS tests)"; then
-  echo "FOCUSED-UI GATE FAIL: missing summary or test count != $EXPECTED_TESTS"; grep -E '^OK \(|Tests run' focused-ui/tests.txt || true; exit 1
+if [ "$FOCUSED_GATE_FAILED" -eq 0 ]; then
+  pass_note=""; if [ "$FLAKE_RETRIED" -eq 1 ]; then pass_note=" after flake retry"; fi
+  echo "FOCUSED-UI GATE PASS: OK ($EXPECTED_TESTS tests)$pass_note"
 fi
-# numtests (on every status block of the raw -r stream) must be present and equal the expected
-# count on EVERY block, so a silently shrunk or partial run cannot pass.
-# awk counts (always exit 0): a grep -v that selects nothing exits 1 and would kill the script
-# under set -e/pipefail on a HEALTHY run.
-read -r nt_all nt_bad < <(tr -d "\r" < focused-ui/tests.txt | awk -v want="$EXPECTED_TESTS" '/^INSTRUMENTATION_STATUS: numtests=/{a++; if ($0 != "INSTRUMENTATION_STATUS: numtests=" want) b++} END{print a+0, b+0}')
-if [ "$nt_all" -lt 1 ] || [ "$nt_bad" -ne 0 ]; then
-  echo "FOCUSED-UI GATE FAIL: numtests missing ($nt_all) or != $EXPECTED_TESTS on $nt_bad block(s)"; exit 1
-fi
-echo "FOCUSED-UI GATE PASS: OK ($EXPECTED_TESTS tests)$([ "$FLAKE_RETRIED" -eq 1 ] && echo " after flake retry")"
 
 # Release regression coverage for the actual shade, owned/mixer actions, stream
 # fallback and retired Stop. Run separately: these have no flake allowance.
-for entry in com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipNotificationTest:2 com.bingemote.stream.StreamControlsCardTest:15 com.bingemote.stream.StreamServiceLifecycleTest:1 com.bingemote.stream.HostedShadeWriterLifecycleTest:13; do
+for entry in com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipNotificationTest:2 com.bingemote.stream.StreamControlsCardTest:15 com.bingemote.stream.StreamServiceLifecycleTest:1 com.bingemote.stream.HostedShadeWriterLifecycleTest:14; do
   class=${entry%:*}
   want=${entry##*:}
   report="focused-ui/${class##*.}.txt"
   adb shell am force-stop com.bingemote
-  if ! adb shell am instrument -w -r -e class "$class" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee "$report"; then
+  if adb shell am instrument -w -r -e class "$class" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee "$report"; then
+    :
+  else
+    suite_rc=$?
     pull_failure_dumps focused-ui
+    echo "NOTIFICATION-RUNTIME GATE FAIL: $class runner pipeline failed (rc=$suite_rc)"
     exit 1
   fi
-  if grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|INSTRUMENTATION_RESULT: shortMsg|Process crashed|INSTRUMENTATION_STATUS_CODE: -[34]' "$report" ||
-     ! tr -d '\r' < "$report" | grep -qx "OK ($want test$([ "$want" -eq 1 ] || echo s))"; then
-    pull_failure_dumps focused-ui
-    echo "NOTIFICATION-RUNTIME GATE FAIL: $class did not pass all $want tests"
-    exit 1
-  fi
+  suite_result=$(classify_raw "$report" "$want" "$class")
+  case "$suite_result" in
+    pass) ;;
+    assertion-red)
+      pull_failure_dumps focused-ui
+      echo "NOTIFICATION-RUNTIME GATE FAIL: $class completed with assertion failure(s)"
+      NOTIFICATION_GATE_FAILED=1 ;;
+    *)
+      pull_failure_dumps focused-ui
+      echo "NOTIFICATION-RUNTIME GATE FAIL: $class output is incomplete, inconsistent, or not an assertion failure"
+      exit 1 ;;
+  esac
 done
+
+if [ "$FOCUSED_GATE_FAILED" -ne 0 ] || [ "$NOTIFICATION_GATE_FAILED" -ne 0 ]; then
+  echo "ANDROID RUNTIME GATE FAIL: completed remaining independent suites without overriding failed tests"
+  exit 1
+fi

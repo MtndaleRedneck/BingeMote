@@ -5,9 +5,11 @@ import android.app.NotificationManager
 import android.content.Intent
 import android.net.Uri
 import android.os.SystemClock
+import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
 import com.bingemote.HapticTickTest
+import com.bingemote.MainActivity
 import com.bingemote.MediaControlsService
 import com.bingemote.PlaybackCardDismissal
 import java.io.File
@@ -29,6 +31,56 @@ class HostedShadeWriterLifecycleTest {
     private val nm = ctx.getSystemService(NotificationManager::class.java)
     private val key = StreamService.NOTIF_ID
     private val renderSerial = "com.bingemote.playback_shade.RENDER_SERIAL"
+
+    private fun onHostedMain(block: () -> Unit) {
+        val failure = java.util.concurrent.atomic.AtomicReference<Throwable?>()
+        inst.runOnMainSync {
+            try { block() } catch (error: Throwable) { failure.set(error) }
+        }
+        failure.get()?.let { throw it }
+    }
+
+    // ActivityScenario 1.6.1 filters lifecycle callbacks against launch data. Track the
+    // matching fixture Activity independently, including recreation, so cleanup does
+    // not need an ActivityScenario.onActivity callback which can throw on Main.
+    private fun withHostedActivity(launch: Intent, block: (ActivityScenario<MainActivity>) -> Unit) {
+        val trackingIntent = Intent(launch)
+        val monitor = androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance()
+        var tracked: MainActivity? = null // main thread only
+        var trackingError: Throwable? = null
+        val observer = androidx.test.runner.lifecycle.ActivityLifecycleCallback { activity, stage ->
+            try {
+                if (stage == androidx.test.runner.lifecycle.Stage.DESTROYED && tracked === activity) {
+                    tracked = null
+                } else if (stage == androidx.test.runner.lifecycle.Stage.CREATED && activity is MainActivity &&
+                    activity.intent.filterEquals(trackingIntent)) {
+                    check(tracked == null || tracked === activity) { "More than one Activity matches the hosted fixture launch" }
+                    tracked = activity
+                }
+            } catch (error: Throwable) {
+                if (trackingError == null) trackingError = error
+            }
+        }
+        AutoCloseable { onHostedMain { monitor.removeLifecycleCallback(observer) } }.use {
+            onHostedMain { monitor.addLifecycleCallback(observer) }
+            ActivityScenario.launch<MainActivity>(launch).use { scenario ->
+                // Restore only before ActivityScenario's required close. Nested use retains
+                // a primary failure while still attempting restore, close and unregistration.
+                AutoCloseable {
+                    onHostedMain {
+                        trackingError?.let { throw it }
+                        tracked?.let { if (it.intent.data != trackingIntent.data) it.intent = Intent(trackingIntent) }
+                    }
+                }.use {
+                    onHostedMain {
+                        trackingError?.let { throw it }
+                        checkNotNull(tracked) { "Hosted fixture Activity was not tracked after launch" }
+                    }
+                    block(scenario)
+                }
+            }
+        }
+    }
 
     private fun eventually(label: String, match: () -> Boolean) {
         val until = SystemClock.elapsedRealtime() + 11000L
@@ -113,6 +165,7 @@ class HostedShadeWriterLifecycleTest {
             } finally {
                 inst.runOnMainSync {
                     MediaControlsService.deleteDispositionForTest = null
+                    MediaControlsService.beforeFinalHostedPhaseSnapshotForTest = null
                     MediaControlsService.testHideHostedSnapshot = false
                     MediaControlsService.testReplaceHostedSnapshot = null
                     StreamService.testInterceptHostedFrame = null
@@ -127,14 +180,52 @@ class HostedShadeWriterLifecycleTest {
         }
     }
 
+    @Test fun vanishedPhasePredecessorCannotAdmitAPausedReplacement() = withHostedFixture { (stub, url, bytes, generation) ->
+        val observations = java.util.concurrent.atomic.AtomicInteger()
+        val pausedWrites = java.util.concurrent.atomic.AtomicInteger()
+        val ended = StreamService.testEvents.count { it == "controls-lease-ended" }
+        val cleared = PlaybackCardDismissal.dismissedThrough(ctx)
+        val commands = stub.commands.toList()
+        inst.runOnMainSync {
+            MediaControlsService.beforeFinalHostedPhaseSnapshotForTest = {
+                observations.incrementAndGet()
+                MediaControlsService.testHideHostedSnapshot = true
+            }
+            StreamService.testInterceptHostedFrame = { frame ->
+                if (frame.channelId == "remote_controls_v1" && frame.flags and Notification.FLAG_ONGOING_EVENT == 0)
+                    pausedWrites.incrementAndGet()
+                false
+            }
+        }
+        stub.state = "paused"
+        eventually("exact Playing row disappeared before the Paused submit; lease retires to Serving") {
+            observations.get() == 1 && StreamService.testEvents.count { it == "controls-lease-ended" } == ended + 1 && servingCard()
+        }
+        val pollsAfterAbsence = stub.polls.get()
+        eventually("same Paused playback is polled after the bounded fallback") {
+            !StreamService.controlsReplacementBlocked() && stub.polls.get() > pollsAfterAbsence
+        }
+        assertEquals("no Paused frame reached the writer", 0, pausedWrites.get())
+        assertEquals(1, observations.get())
+        assertTrue(servingCard())
+        assertEquals("a missing sample is not an authenticated clear", cleared, PlaybackCardDismissal.dismissedThrough(ctx))
+        assertEquals(commands, stub.commands.toList())
+        assertEquals(generation, StreamService.currentNotificationGeneration())
+        range(url, 25, bytes)
+    }
+
     @Test fun oneKeySurvivesRecentsAndPausingThenRestoresFreshPlayingWithoutCommand() = withHostedFixture { (stub, url, bytes, generation) ->
             inst.runOnMainSync { MediaControlsService.testRemoveTask() }
             eventually("task removal retains real playing controls and the serving generation") {
                 controls(true) != null && StreamService.currentNotificationGeneration() == generation
             }
             range(url, 32, bytes)
+            val leaseEndsBeforePause = StreamService.testEvents.count { it == "controls-lease-ended" }
             stub.state = "paused"
             eventually("hosted fresh Paused") { controls(false)?.deleteIntent != null }
+            assertEquals("a verified phase change does not retire the same live hosted row",
+                leaseEndsBeforePause, StreamService.testEvents.count { it == "controls-lease-ended" })
+            assertEquals("phase replacement keeps one notification", 1, nm.activeNotifications.size)
             val frame = checkNotNull(controls(false))
             val serial = frame.extras.getLong(renderSerial, 0L)
             assertTrue("exact issued Paused render", serial > 0L)
@@ -339,7 +430,7 @@ class HostedShadeWriterLifecycleTest {
         eventually("quiet Serving with this clear's app entry") { servingCard() }
         val body = checkNotNull(nm.activeNotifications.single().notification.contentIntent)
         val launch = Intent(ctx, com.bingemote.MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        androidx.test.core.app.ActivityScenario.launch<com.bingemote.MainActivity>(launch).use {
+        withHostedActivity(launch) {
             assertNull("ordinary foreground launch alone is not this persistently cleared card's grant", controls(false))
             val beforeOpen = stub.polls.get()
             body.send() // already-resumed singleTop delivery; physical cold open remains a device criterion
@@ -360,7 +451,7 @@ class HostedShadeWriterLifecycleTest {
         checkNotNull(initial.deleteIntent).send() // synthetic clear, not a physical swipe
         eventually("Serving after clear") { servingCard() }
         val launch = Intent(ctx, com.bingemote.MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-        androidx.test.core.app.ActivityScenario.launch<com.bingemote.MainActivity>(launch).use {
+        withHostedActivity(launch) {
             val commands = stub.commands.toList()
             val attempts = java.util.concurrent.CopyOnWriteArrayList<Long>()
             val quietBefore = StreamService.testEvents.count { it == "controls-lease-ended" }
@@ -421,7 +512,7 @@ class HostedShadeWriterLifecycleTest {
         }
         val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
         val oldLaunch = java.util.concurrent.atomic.AtomicReference<Intent>()
-        androidx.test.core.app.ActivityScenario.launch<com.bingemote.MainActivity>(Intent(ctx, com.bingemote.MainActivity::class.java).addFlags(flags)).use { open ->
+        withHostedActivity(Intent(ctx, com.bingemote.MainActivity::class.java).addFlags(flags)) { open ->
             body.send()
             eventually("one failed delivery from the real Serving PendingIntent and quiet fallback") {
                 attempts.size == 1 && acceptedOpens() == initialOpens + 1 && servingCard() &&
@@ -434,7 +525,7 @@ class HostedShadeWriterLifecycleTest {
         }
         // Model task restoration with the exact original launch proof, then exercise Android recreation.
         val replay = checkNotNull(oldLaunch.get())
-        androidx.test.core.app.ActivityScenario.launch<com.bingemote.MainActivity>(replay).use { restored ->
+        withHostedActivity(replay) { restored ->
             restored.recreate()
             restored.onActivity { assertEquals(replay.data, it.intent.data) }
             val beforeRetry = stub.polls.get()
@@ -476,7 +567,7 @@ class HostedShadeWriterLifecycleTest {
         val endedBefore = events("controls-lease-ended")
         val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
         val retainedRejected = java.util.concurrent.atomic.AtomicReference<Intent>()
-        androidx.test.core.app.ActivityScenario.launch<com.bingemote.MainActivity>(Intent(ctx, com.bingemote.MainActivity::class.java).addFlags(flags)).use { scenario ->
+        withHostedActivity(Intent(ctx, com.bingemote.MainActivity::class.java).addFlags(flags)) { scenario ->
             inst.runOnMainSync {
                 MediaControlsService.disablePeriodicPoll = true
                 StreamService.testInterceptHostedFrame = { frame ->
@@ -502,7 +593,7 @@ class HostedShadeWriterLifecycleTest {
             }
         }
         val replay = checkNotNull(retainedRejected.get())
-        androidx.test.core.app.ActivityScenario.launch<com.bingemote.MainActivity>(replay).use { restored ->
+        withHostedActivity(replay) { restored ->
             restored.recreate()
             restored.onActivity { assertEquals(replay.data, it.intent.data) }
             inst.runOnMainSync { MediaControlsService.disablePeriodicPoll = false }
@@ -549,14 +640,14 @@ class HostedShadeWriterLifecycleTest {
         }
         val flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
         val originalUri = java.util.concurrent.atomic.AtomicReference<Uri>()
-        androidx.test.core.app.ActivityScenario.launch<com.bingemote.MainActivity>(Intent(ctx, com.bingemote.MainActivity::class.java).addFlags(flags)).use { first ->
+        withHostedActivity(Intent(ctx, com.bingemote.MainActivity::class.java).addFlags(flags)) { first ->
             oldBody.send()
             eventually("one refused Controls attempt and both quiet replacement writes") {
                 controlsWrites.get() == 1 && quietWrites.get() == 2 && accepted() == acceptedBefore + 1
             }
             first.onActivity { originalUri.set(checkNotNull(it.intent.data)) }
         }
-        androidx.test.core.app.ActivityScenario.launch<com.bingemote.MainActivity>(Intent(ctx, com.bingemote.MainActivity::class.java).addFlags(flags)).use { second ->
+        withHostedActivity(Intent(ctx, com.bingemote.MainActivity::class.java).addFlags(flags)) { second ->
             assertEquals(oldBody, nm.activeNotifications.single().notification.contentIntent)
             oldBody.send() // stays an ordinary immutable Activity launch, despite its spent refresh proof
             val opened = java.util.concurrent.atomic.AtomicBoolean()

@@ -16,7 +16,9 @@ ALLOW=(
 )
 MARKERS='INSTRUMENTATION_FAILED|INSTRUMENTATION_RESULT: shortMsg|Process crashed'
 ADB="${ADB:-adb}"
-refuse() { echo "FLAKE RETRY REFUSED: $1"; exit 1; }
+refuse() { echo "FLAKE RETRY REFUSED: $1"; if [ "${FOCUSED_RAW_RETRY:-0}" -eq 1 ]; then exit 42; else exit 1; fi; }
+# Focused-only raw mode reports 2 for unusable evidence, not a real assertion red.
+bad_retry() { echo "FLAKE RETRY INCOMPLETE: $1"; exit 2; }
 : > "$retry"
 clean=$(mktemp); one=$(mktemp); trap 'rm -f "$clean" "$one"' EXIT
 tr -d '\r' < "$out" > "$clean"   # files, not pipes: grep -q on a pipe can SIGPIPE the writer under pipefail
@@ -46,13 +48,26 @@ done
 for f in "${failed[@]}"; do
   m="${f% *}"; c="${f#* }"
   echo "FLAKE RETRY: re-running $c#$m once" | tee -a "$retry"
-  rc=0; "$ADB" shell am instrument -w -e class "$c#$m" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner > "$one" 2>&1 || rc=$?
-  tr -d '\r' < "$one" > "$clean"; cat "$clean" >> "$retry"; cat "$clean"
-  [ "$rc" -eq 0 ] || refuse "retry of $c#$m exited $rc"
-  ! grep -Eq "$MARKERS" "$clean" || refuse "failure marker in the retry output of $c#$m"
-  # OK (1 test) alone is not trusted: any failure summary, failure list or -2 status block in the same output refuses.
-  ! grep -Eq 'FAILURES!!!|^Tests run:.*Failures:|^There w(as|ere) [0-9]+ failure|^INSTRUMENTATION_STATUS_CODE: -2' "$clean" || refuse "retry of $c#$m output carries a failure summary or failed status block"
-  [ "$(grep -cx 'OK (1 test)' "$clean" || true)" -eq 1 ] || refuse "retry of $c#$m did not return OK (1 test)"
+  rc=0
+  if [ "${FOCUSED_RAW_RETRY:-0}" -eq 1 ]; then
+    "$ADB" shell am instrument -w -r -e class "$c#$m" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner > "$one" 2>&1 || rc=$?
+    tr -d '\r' < "$one" > "$clean"; cat "$clean" >> "$retry"; cat "$clean"
+    [ "$rc" -eq 0 ] || bad_retry "adb exited $rc"
+    result=$(awk -v want=1 -v expected_class="$c" -v expected_test="$m" -f "$(dirname "$0")/classify-raw-instrumentation.awk" "$clean") || bad_retry "could not classify output"
+    case "$result" in
+      pass) ;;
+      assertion-red) refuse "exact isolated retry completed with assertion failure" ;;
+      *) bad_retry "no terminal, complete assertion/green result" ;;
+    esac
+  else
+    rc=0; "$ADB" shell am instrument -w -e class "$c#$m" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner > "$one" 2>&1 || rc=$?
+    tr -d '\r' < "$one" > "$clean"; cat "$clean" >> "$retry"; cat "$clean"
+    [ "$rc" -eq 0 ] || refuse "retry of $c#$m exited $rc"
+    ! grep -Eq "$MARKERS" "$clean" || refuse "failure marker in the retry output of $c#$m"
+    # OK (1 test) alone is not trusted: any failure summary, failure list or -2 status block in the same output refuses.
+    ! grep -Eq 'FAILURES!!!|^Tests run:.*Failures:|^There w(as|ere) [0-9]+ failure|^INSTRUMENTATION_STATUS_CODE: -2' "$clean" || refuse "retry of $c#$m output carries a failure summary or failed status block"
+    [ "$(grep -cx 'OK (1 test)' "$clean" || true)" -eq 1 ] || refuse "retry of $c#$m did not return OK (1 test)"
+  fi
   msg="FLAKE RETRY used: $c#$m (failed once, passed alone; reported, not hidden)"
   echo "$msg" | tee -a "$retry"
   echo "::warning::$msg"

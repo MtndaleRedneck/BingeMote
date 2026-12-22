@@ -281,12 +281,17 @@ class MediaControlsService : Service() {
     private var observedHostedTicket: HostedShadeWriter.PollTicket? = null
 
     private fun isCurrentCard(card: RenderedCard): Boolean = synchronized(this) {
+        lastStatus?.playing == card.status.playing && sameCurrentCardOwner(card)
+    }
+
+    // Called under the service monitor. Ownership alone never authorizes transport:
+    // the same item's previous phase can still occupy the shared row.
+    private fun sameCurrentCardOwner(card: RenderedCard): Boolean {
         val store = Store(this)
         if (destroyed || haltRequested || possibleDismissal || !foregroundStarted || !playbackConnected() ||
             !store.lockScreenControls || !MediaControls.allowed(this) || store.pairingGeneration != card.generation ||
-            card.serial <= PlaybackCardDismissal.dismissedThrough(this) ||
-            lastStatus?.playing != card.status.playing) return false
-        card.status.tapStamp != null && lastStatus?.tapStamp == card.status.tapStamp
+            card.serial <= PlaybackCardDismissal.dismissedThrough(this)) return false
+        return card.status.tapStamp != null && lastStatus?.tapStamp == card.status.tapStamp
     }
 
     private fun confirmedToggleStillCurrent(toggle: ConfirmedVlcToggle): Boolean = synchronized(this) {
@@ -591,6 +596,7 @@ class MediaControlsService : Service() {
         @Volatile internal var suppressPlayingSubmissionForTest = false
         internal fun renderActionlessForTest() { if (BuildConfig.DEBUG) activeCtl?.renderCurrent() }
         @Volatile internal var includeQueuedControlsForTest = false
+        @Volatile internal var beforeFinalHostedPhaseSnapshotForTest: (() -> Unit)? = null
         @Volatile internal var testHideHostedSnapshot = false
         @Volatile internal var testReplaceHostedSnapshot: Long? = null
         @Volatile internal var testInterceptSoloFrame: ((Notification) -> Boolean)? = null
@@ -952,7 +958,18 @@ class MediaControlsService : Service() {
                 return
             }
         }
-        if (!demo && !postStreamReplacement && !stopFirstRecovery && !possibleDismissal && foregroundStarted && lastRender != null && !controlsPresent) {
+        // On a verified phase change the previous frame cannot take actions. An
+        // exact same-owner snapshot can still account for the row, without
+        // granting transport, bypassing the writer, or proving display.
+        val exactPhasePredecessor = prototypeHosted && fromFreshPoll && !controlsPresent && card != null &&
+            observedSerial != null && observedSerial > 0 && fgId == fgTarget &&
+            sharedControlsLease?.let { it.generation == streamGeneration && it.serial == observedSerial } == true &&
+            issuedFrames[observedSerial]?.let { frame ->
+                frame.id == fgTarget && frame.streamGeneration == streamGeneration &&
+                    frame.card?.let { prior -> prior.status.playing != ongoing && sameCurrentCardOwner(prior) } == true
+            } == true
+        if (!demo && !postStreamReplacement && !stopFirstRecovery && !possibleDismissal && foregroundStarted && lastRender != null &&
+            !controlsPresent && !exactPhasePredecessor) {
             // A missing row is ambiguous, but a sample already on this render's
             // stack must not restore it. This is not durable evidence of a swipe.
             possibleDismissal = true
@@ -978,6 +995,7 @@ class MediaControlsService : Service() {
                 lastRender = null // rebuild action tokens even if the visual key is unchanged
             }
         }
+        val expectedPausedPredecessor = observedSerial.takeIf { exactPhasePredecessor && !ongoing }
         val eligibleResume = confirmingResume?.takeIf { episode ->
             val deadline = if (BuildConfig.DEBUG)
                 minOf(episode.deadline, clampPreviousPauseDeadlineForTest ?: episode.deadline) else episode.deadline
@@ -1010,7 +1028,7 @@ class MediaControlsService : Service() {
             it.serial > PlaybackCardDismissal.dismissedThrough(this) && frameIsActionable(it.serial) }
         if (prior != null) {
             postProbe?.invoke(playing)
-            if (submit(nm, prior.notification, fgTarget, fromFreshPoll, ongoing, incompatibleRow)) {
+            if (submit(nm, prior.notification, fgTarget, fromFreshPoll, ongoing, incompatibleRow, expectedPausedPredecessor)) {
                 lastSubmissionAt = now
                 if (fromFreshPoll && ongoing) {
                     attemptedPlayingSerial = prior.serial
@@ -1111,7 +1129,7 @@ class MediaControlsService : Service() {
             }
             .build()
         postProbe?.invoke(playing)
-        if (!submit(nm, n, fgTarget, fromFreshPoll, ongoing, incompatibleRow)) return
+        if (!submit(nm, n, fgTarget, fromFreshPoll, ongoing, incompatibleRow, expectedPausedPredecessor)) return
         renderedSerial = serial
         lastSubmissionAt = now
         if (visiblePause) {
@@ -1147,7 +1165,7 @@ class MediaControlsService : Service() {
     )
 
     private fun submit(nm: NotificationManager, n: Notification, targetId: Int, fromFreshPoll: Boolean,
-                       ongoing: Boolean, forceForegroundUpdate: Boolean): Boolean {
+                       ongoing: Boolean, forceForegroundUpdate: Boolean, expectedPausedPredecessor: Long? = null): Boolean {
         val oldId = fgId
         val wasForeground = foregroundStarted
         val simulateSuppressed = BuildConfig.DEBUG && suppressPlayingSubmissionForTest && fromFreshPoll && ongoing
@@ -1163,7 +1181,18 @@ class MediaControlsService : Service() {
                     if (!fromFreshPoll || !admitPostStreamEffect("submit")) return false
                     val ticket = observedHostedTicket?.takeIf { it.authority.generation == sharedGeneration } ?: return false
                     val serial = n.extras.getLong(EXTRA_RENDER_SERIAL, 0L)
+                    if (BuildConfig.DEBUG && expectedPausedPredecessor != null) beforeFinalHostedPhaseSnapshotForTest?.invoke()
                     val snapshot = snapshotControlsSerial(nm)
+                    if (expectedPausedPredecessor != null && (snapshot != expectedPausedPredecessor ||
+                            sharedControlsLease?.let { it.generation == sharedGeneration && it.serial == snapshot } != true ||
+                            expectedPausedPredecessor <= PlaybackCardDismissal.dismissedThrough(this))) {
+                        // The first snapshot accounted for a non-actionable predecessor. If
+                        // it no longer accounts for the row, do not admit this fresh Paused
+                        // frame. Take the ordinary possible-absence path, not a durable clear.
+                        possibleDismissal = true
+                        invalidateDismissedActions()
+                        return false
+                    }
                     val seen = when {
                         snapshot == serial && !forceForegroundUpdate -> HostedShadeWriter.SeenRow.SAME_FRAME
                         !forceForegroundUpdate && snapshot != null && snapshot < serial && frameIsActionable(snapshot) ->
