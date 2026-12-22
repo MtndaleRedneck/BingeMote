@@ -1,6 +1,9 @@
 package com.bingemote
 
 import android.content.Intent
+import android.graphics.Rect
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.UiDevice
@@ -63,7 +66,67 @@ class DisconnectedHomeUiTest {
     // Failures are explained by the pre-stop observer, not hidden by synchronization.
     private fun awaitPlayingGlyph(phase: String) {
         assertTrue(has("0:30"))
-        assertTrue(device.hasObject(By.desc("Pause")))
+        try {
+            assertTrue(device.hasObject(By.desc("Pause")))
+        } catch (failure: AssertionError) {
+            // Mark only. The original observer must capture its full baseline
+            // before this test issues any direct accessibility refresh.
+            labelFailure = phase to SystemClock.uptimeMillis()
+            throw failure
+        }
+    }
+
+    private var labelFailure: Pair<String, Long>? = null
+
+    @Suppress("DEPRECATION") // recycle is a no-op on API 33+, needed in older test environments.
+    private fun sampleAfterBaseline(): String {
+        val began = SystemClock.uptimeMillis()
+        val root = inst.uiAutomation.rootInActiveWindow ?: return "no-root"
+        val owned = mutableListOf(root)
+        try {
+            val app = ctx.packageName
+            if (root.packageName?.toString() != app) return "other-window"
+            val window = root.windowId
+            val nodes = ArrayDeque<AccessibilityNodeInfo>().apply { addLast(root) }
+            val matches = mutableListOf<AccessibilityNodeInfo>()
+            var visited = 0
+            fun label(node: AccessibilityNodeInfo): String = when (node.contentDescription?.toString()) {
+                "Play" -> "Play"
+                "Pause" -> "Pause"
+                else -> "other"
+            }
+            fun button(node: AccessibilityNodeInfo) = node.packageName?.toString() == app &&
+                node.windowId == window && node.className?.toString() == "android.widget.Button" &&
+                node.isEnabled && node.isClickable && node.isVisibleToUser
+            while (nodes.isNotEmpty()) {
+                if (++visited > 128 || SystemClock.uptimeMillis() - began > 500) return "search-incomplete"
+                val node = nodes.removeFirst()
+                if (button(node) && label(node) != "other") matches += node
+                if (matches.size > 1) return "ambiguous"
+                val children = node.childCount
+                if (children > 128 - visited - nodes.size) return "search-incomplete"
+                for (i in 0 until children) {
+                    val child = node.getChild(i) ?: return "search-incomplete"
+                    owned += child
+                    nodes.addLast(child)
+                }
+            }
+            val target = matches.singleOrNull() ?: return "no-matching-button"
+            val beforeBounds = Rect().also(target::getBoundsInScreen)
+            if (beforeBounds.isEmpty) return "no-bounds"
+            val before = label(target)
+            val started = SystemClock.uptimeMillis()
+            if (started - began > 500) return "search-incomplete"
+            // Public API 34 refresh bypasses the accessibility client's node cache.
+            // This queries the same handle; it cannot prove a stable virtual node.
+            // A different read can also reflect a real update between the samples.
+            if (!target.refresh()) return "refresh-unavailable before=$before"
+            val duration = SystemClock.uptimeMillis() - started
+            if (!button(target) || Rect().also(target::getBoundsInScreen) != beforeBounds) return "identity-changed"
+            return "before=$before after=${label(target)} searchMs=${started - began} refreshMs=$duration"
+        } finally {
+            for (node in owned) node.recycle()
+        }
     }
 
     @Test fun connectedThenDropReadsZeroThenReconnects() {
@@ -162,6 +225,17 @@ class DisconnectedHomeUiTest {
         ts("png4") { device.takeScreenshot(File(dir, "bm-obs-4.png")).toString() }
         ts("uix4") { device.dumpWindowHierarchy(File(dir, "bm-obs-4.uix")); "" }
         stub.mark("observer-done")
+        labelFailure?.let { (phase, failureMs) ->
+            // Diagnostic only: a synchronous node call can block. Limits in
+            // sampleAfterBaseline bound search and classification, not a Binder call.
+            val started = SystemClock.uptimeMillis()
+            val sample = if (started - failureMs > 8_000) "skipped-after-budget" else
+                runCatching { sampleAfterBaseline() }.getOrDefault("unavailable")
+            val finished = SystemClock.uptimeMillis()
+            ts("ax-post-baseline-$phase") {
+                "failureToReadMs=${started - failureMs} readMs=${finished - started} $sample"
+            }
+        }
     }
     private fun diagWriteLog(stub: HapticTickTest.StatusStub) {
         val dir = ctx.getExternalFilesDir(null) ?: return
