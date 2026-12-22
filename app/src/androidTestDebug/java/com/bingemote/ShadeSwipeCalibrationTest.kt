@@ -16,15 +16,14 @@ import androidx.test.uiautomator.BySelector
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
-import java.util.concurrent.FutureTask
-import java.util.concurrent.TimeUnit
 import org.junit.Test
 
 /** Diagnostic-only. A completed comparison does not satisfy either legacy swipe gate. */
 class ShadeSwipeCalibrationTest {
     @Test fun compareOrdinaryForegroundAndActualPausedRows() {
         val probe = ShadeSwipeCalibration()
-        probe.comparators()
+        if (!probe.qualifyOrdinary()) return
+        probe.foreground()
         com.bingemote.stream.HostedShadeWriterLifecycleTest().calibrateActualPausedSwipe(probe::actualPaused)
     }
 }
@@ -46,38 +45,73 @@ internal class ShadeSwipeCalibration {
     }
 
     private data class Stroke(val bounds: Rect, val downX: Int, val upX: Int, val y: Int)
-    private data class Sample(val start: Long, val finish: Long, val value: String) {
-        // Millisecond resolution cannot order equal timestamps. Require an
-        // entire read envelope strictly after the completed first MOVE call
-        // and strictly before the timestamp of the injected UP.
-        fun within(firstMoveAck: Long, up: Long) = start > firstMoveAck && finish < up
+    // Two bounded, predeclared ordinary profiles; no retries of either profile.
+    // Relative geometry is identical. The second probe changes cadence only.
+    private enum class Plan(val code: String, val durationMs: Long, val moves: Int, val ordinaryId: Int) {
+        STANDARD("p360", 360L, 14, 6410), SHORT("p180", 180L, 8, 6412);
+        val stepMs get() = durationMs / (moves + 1)
     }
+
     private data class Input(
-        val down: Long, val up: Long, val firstMoveAck: Long, val peakOverrunMs: Long, val moveTimes: List<Long>,
-    )
+        val down: Long, val downReturn: Long, val up: Long, val upReturn: Long,
+        val epochBefore: Long, val peakOverrunMs: Long, val moveTimes: List<Long>,
+    ) {
+        fun timingWithin(plan: Plan): Boolean {
+            val offsets = listOf(0L) + moveTimes + (up - down)
+            return moveTimes.size == plan.moves && (up - down) in plan.durationMs..(plan.durationMs + plan.stepMs) &&
+                peakOverrunMs <= plan.stepMs && offsets.zipWithNext().all { (left, right) -> right - left >= plan.stepMs / 2 }
+        }
+    }
+
+    private data class ArmResult(
+        val timingWithinPlan: Boolean, val goneByWait: Boolean, val shownAfter: Boolean,
+        val exactKeyActiveAfter: Boolean, val activeSlotCount: Int, val reasons: String,
+    ) {
+        // Require all independent observations on the ordinary notification.
+        // Exactly one native user-clear reason 2, not app cancellation/teardown.
+        val ordinaryQualified: Boolean get() =
+            timingWithinPlan && goneByWait && !shownAfter && !exactKeyActiveAfter && activeSlotCount == 0 && reasons == "2"
+    }
+
+    private var qualifiedPlan: Plan? = null
 
     private fun emit(arm: String, state: String) = Log.i("ShadeCalibration", "run=$token arm=$arm $state")
-    private fun active(id: Int): StatusBarNotification? = nm.activeNotifications.singleOrNull {
-        it.id == id && it.tag == null && it.packageName == ctx.packageName
+    private fun activeSlot(id: Int, snapshot: Array<StatusBarNotification> = nm.activeNotifications): List<StatusBarNotification> =
+        snapshot.filter { it.id == id && it.tag == null && it.packageName == ctx.packageName }
+
+    fun qualifyOrdinary(): Boolean {
+        val fixture = ShadeCalibrationForeground.Companion
+        check(nm.activeNotifications.isEmpty()) { "Calibration requires a clean synthetic notification fixture" }
+        for (plan in Plan.entries) {
+            // Different IDs keep delayed cleanup of one trial out of the next
+            // trial's exact-key reason window. No comparator may start here.
+            val result = try {
+                nm.notify(plan.ordinaryId, fixture.notification(nm, ctx, fixture.STOCK_TITLE))
+                val stock = stockSelector(fixture.STOCK_TITLE)
+                runArm("ordinary", plan, plan.ordinaryId, stock, false) { row -> stockY(row, fixture.STOCK_TITLE) }
+            } finally {
+                nm.cancel(plan.ordinaryId)
+                device.pressBack()
+                waitInactive(plan.ordinaryId)
+            }
+            if (result.ordinaryQualified) {
+                qualifiedPlan = plan
+                emit("ordinary", "plan=${plan.code} phase=gate verdict=qualified")
+                return true
+            }
+        }
+        emit("ordinary", "plan=none phase=gate verdict=not-qualified")
+        return false
     }
 
-    fun comparators() {
+    fun foreground() {
+        val plan = checkNotNull(qualifiedPlan)
         val fixture = ShadeCalibrationForeground.Companion
         val foreground = Intent(ctx, ShadeCalibrationForeground::class.java).setAction(fixture.ACTION)
-        check(nm.activeNotifications.isEmpty()) { "Calibration requires a clean synthetic notification fixture" }
-        try {
-            nm.notify(fixture.STOCK_ID, fixture.notification(nm, ctx, fixture.STOCK_TITLE))
-            val stock = stockSelector(fixture.STOCK_TITLE)
-            runArm("ordinary", fixture.STOCK_ID, stock, false) { row -> stockY(row, fixture.STOCK_TITLE) }
-        } finally {
-            nm.cancel(fixture.STOCK_ID)
-            device.pressBack()
-        }
-        waitInactive(fixture.STOCK_ID)
         try {
             checkNotNull(ctx.startForegroundService(foreground))
             val fgs = stockSelector(fixture.FGS_TITLE)
-            runArm("foreground", fixture.FGS_ID, fgs, true) { row -> stockY(row, fixture.FGS_TITLE) }
+            runArm("foreground", plan, fixture.FGS_ID, fgs, true) { row -> stockY(row, fixture.FGS_TITLE) }
         } finally {
             ctx.stopService(foreground)
             device.pressBack()
@@ -88,8 +122,8 @@ internal class ShadeSwipeCalibration {
 
     private fun waitInactive(id: Int) {
         val deadline = SystemClock.uptimeMillis() + 4000
-        while (active(id) != null && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(40)
-        check(active(id) == null) { "Synthetic comparator cleanup did not complete" }
+        while (activeSlot(id).isNotEmpty() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(40)
+        check(activeSlot(id).isEmpty()) { "Synthetic comparator cleanup did not complete" }
     }
 
     private fun stockSelector(title: String): BySelector = By.res("com.android.systemui", "expandableNotificationRow")
@@ -100,7 +134,7 @@ internal class ShadeSwipeCalibration {
     fun actualPaused(id: Int, postAppState: () -> String) {
         try {
             val selector = ShadeFixture.rowSelector("Play", ctx.packageName)
-            runArm("paused", id, selector, true, postAppState) { row ->
+            runArm("paused", checkNotNull(qualifiedPlan), id, selector, true, postAppState) { row ->
                 val body = ShadeFixture.bodyPoint(row)
                 val left = checkNotNull(row.findObject(By.descStartsWith("Back "))).visibleBounds.left
                 check(strokeX(row.visibleBounds) in (row.visibleBounds.left + 3)..(left - 3)) {
@@ -116,9 +150,9 @@ internal class ShadeSwipeCalibration {
     private fun strokeX(bounds: Rect): Int = bounds.left + (bounds.width() * 85) / 1000
 
     private fun runArm(
-        arm: String, id: Int, selector: BySelector, expectedFgs: Boolean,
+        arm: String, plan: Plan, id: Int, selector: BySelector, expectedFgs: Boolean,
         postAppState: () -> String = { "appState=n/a" }, selectY: (UiObject2) -> Int,
-    ) {
+    ): ArmResult {
         check(device.openNotification()) { "The actual shade did not open" }
         check(device.wait(Until.hasObject(selector), 4250)) { "No unique calibration row was shown" }
         val row = device.findObjects(selector).single()
@@ -128,7 +162,7 @@ internal class ShadeSwipeCalibration {
         check(bounds.left == 48 && bounds.right == 1032 && y in (bounds.top + 12)..(bounds.bottom - 12)) {
             "Calibrated stroke requires the expected full-width CI notification body"
         }
-        val before = checkNotNull(active(id))
+        val before = activeSlot(id).single()
         val key = before.key
         check(key.matches(Regex("[0-9]+[|]" + Regex.escape(ctx.packageName) + "[|]$id[|]null[|][0-9]+")))
         val mask = Notification.FLAG_FOREGROUND_SERVICE or Notification.FLAG_NO_CLEAR or Notification.FLAG_ONGOING_EVENT
@@ -140,80 +174,70 @@ internal class ShadeSwipeCalibration {
         // proof of what isolates a cause: the actual row uses custom views and
         // the app's real channel, unlike the stock-style comparator pair.
         val rowBefore = runCatching { rowPolicy(key) }.getOrDefault("unavailable")
-        val downsAfter = SystemClock.uptimeMillis() + 100
-        // Read-only on dedicated threads. Record call envelopes; a late return
-        // cannot be accepted as a captured pre-UP row or touch state.
-        val midRow = sampleAt(downsAfter + 120) { rowPolicy(key) }
-        val midInput = sampleAt(downsAfter + 120) { touchedWindow() }
-        val epochBefore = System.currentTimeMillis()
-        val input = inject(stroke, downsAfter)
+        // No dumps, window inspection, shell actions or event-log reads between
+        // DOWN and UP. Those observations cannot perturb the input cadence.
+        val input = inject(stroke, plan)
         val afterDeadline = input.up + 2500L
         val gone = device.wait(Until.gone(selector), 2500L)
         SystemClock.sleep((afterDeadline - SystemClock.uptimeMillis()).coerceAtLeast(0L))
-        val epochAfter = System.currentTimeMillis()
-        val after = active(id)
+        val after = nm.activeNotifications
+        val exactKeyActive = after.any { it.key == key }
+        val sameSlot = activeSlot(id, after)
+        val sameKeyRecord = sameSlot.singleOrNull { it.key == key }
         val stillShown = device.hasObject(selector)
+        val epochAfter = System.currentTimeMillis()
         val rowAfter = runCatching { rowPolicy(key) }.getOrDefault("unavailable")
-        val captured = midRow.get(3, TimeUnit.SECONDS)
-        val dispatch = midInput.get(3, TimeUnit.SECONDS)
-        val reasons = reasons(key, epochBefore, epochAfter)
-        emit(arm, "phase=stroke flags=${before.notification.flags} clearable=${before.isClearable} " +
+        val reasons = reasons(key, input.epochBefore, epochAfter)
+        val timing = input.timingWithin(plan)
+        emit(arm, "plan=${plan.code} phase=stroke flags=${before.notification.flags} clearable=${before.isClearable} " +
             "bounds=${bounds.left},${bounds.top},${bounds.right},${bounds.bottom} path=${stroke.downX},${stroke.y},${stroke.upX} " +
-            "downUptimeMs=${input.down} firstMoveAckUptimeMs=${input.firstMoveAck} upUptimeMs=${input.up} ackMoves=${input.moveTimes.size} ackDown=true ackUp=true " +
+            "downUptimeMs=${input.down} upUptimeMs=${input.up} downCallMs=${input.downReturn - input.down} " +
+            "upCallMs=${input.upReturn - input.up} queuedMoves=${input.moveTimes.size} " +
             "moveOffsetsMs=${input.moveTimes.joinToString(",")} peakOverrunMs=${input.peakOverrunMs} " +
-            "timingWithinPlan=${input.peakOverrunMs <= 24L} " +
-            "rowBefore=$rowBefore rowMid=${captured.value} rowMidStartMs=${captured.start} rowMidEndMs=${captured.finish} " +
-            "rowMidWithinMove=${captured.within(input.firstMoveAck, input.up)} inputMid=${dispatch.value} " +
-            "inputMidStartMs=${dispatch.start} inputMidEndMs=${dispatch.finish} inputMidWithinMove=${dispatch.within(input.firstMoveAck, input.up)}")
-        emit(arm, "phase=result rowGoneByWait=$gone selectedRowVisibleAfter=$stillShown activeAfter=${after != null} sameKeyAfter=${after?.key == key} " +
-            "sameDeleteAfter=${after != null && before.notification.deleteIntent != null && after.notification.deleteIntent == before.notification.deleteIntent} " +
+            "timingWithinPlan=$timing rowBefore=$rowBefore")
+        emit(arm, "plan=${plan.code} phase=result timingWithinPlan=$timing rowGoneByWait=$gone " +
+            "selectedRowVisibleAfter=$stillShown exactKeyActiveAfter=$exactKeyActive activeSlotCount=${sameSlot.size} " +
+            "sameDeleteAfter=${sameKeyRecord != null && before.notification.deleteIntent != null && sameKeyRecord.notification.deleteIntent == before.notification.deleteIntent} " +
             "reasons=$reasons rowAfter=$rowAfter ${postAppState()}")
+        return ArmResult(timing, gone, stillShown, exactKeyActive, sameSlot.size, reasons)
     }
 
-    private fun sampleAt(whenMs: Long, value: () -> String): FutureTask<Sample> = FutureTask {
-        SystemClock.sleep((whenMs - SystemClock.uptimeMillis()).coerceAtLeast(0L))
-        val start = SystemClock.uptimeMillis()
-        val result = runCatching(value).getOrDefault("unavailable")
-        Sample(start, SystemClock.uptimeMillis(), result)
-    }.also { Thread(it, "shade-calibration-sample").apply { isDaemon = true }.start() }
-
-    private fun inject(stroke: Stroke, planDown: Long): Input {
+    private fun inject(stroke: Stroke, plan: Plan): Input {
         val automation = inst.uiAutomation
-        SystemClock.sleep((planDown - SystemClock.uptimeMillis()).coerceAtLeast(0L))
         var down = SystemClock.uptimeMillis()
         var peak = 0L
         val moves = ArrayList<Long>()
-        var firstMoveAck = 0L
-        fun send(action: Int, x: Int, at: Long): Long {
+        val epochBefore = System.currentTimeMillis()
+        fun send(action: Int, x: Int, at: Long, sync: Boolean): Pair<Long, Long> {
             SystemClock.sleep((at - SystemClock.uptimeMillis()).coerceAtLeast(0L))
             val t = SystemClock.uptimeMillis()
-            if (action == MotionEvent.ACTION_DOWN) down = t
-            peak = maxOf(peak, t - at)
+            if (action == MotionEvent.ACTION_DOWN) down = t else peak = maxOf(peak, t - at)
             val event = MotionEvent.obtain(down, t, action, x.toFloat(), stroke.y.toFloat(), 0)
             try {
                 event.source = InputDevice.SOURCE_TOUCHSCREEN
-                check(automation.injectInputEvent(event, true)) { "Input dispatcher did not acknowledge action $action" }
+                check(automation.injectInputEvent(event, sync)) { "Input injection call failed for action $action" }
+                return t to SystemClock.uptimeMillis()
             } finally {
                 event.recycle()
             }
-            return t
         }
         var attemptedDown = false
         var lastX = stroke.downX
         try {
             attemptedDown = true
-            send(MotionEvent.ACTION_DOWN, stroke.downX, down)
-            for (index in 1..14) {
-                lastX = stroke.downX + (stroke.upX - stroke.downX) * index / 15
-                val eventTime = send(MotionEvent.ACTION_MOVE, lastX, down + 24L * index)
-                if (index == 1) firstMoveAck = SystemClock.uptimeMillis()
+            val (_, downReturn) = send(MotionEvent.ACTION_DOWN, stroke.downX, down, sync = true)
+            for (index in 1..plan.moves) {
+                lastX = stroke.downX + (stroke.upX - stroke.downX) * index / (plan.moves + 1)
+                // Async MOVE submit means queued by input system, not per-view
+                // delivery acknowledgement. Native removal supplies the control.
+                val (eventTime, _) = send(MotionEvent.ACTION_MOVE, lastX, down + plan.stepMs * index, sync = false)
                 moves += eventTime - down
             }
-            val up = send(MotionEvent.ACTION_UP, stroke.upX, down + 360L)
+            val (up, upReturn) = send(MotionEvent.ACTION_UP, stroke.upX, down + plan.durationMs, sync = true)
             attemptedDown = false
-            return Input(down, up, firstMoveAck, peak, moves)
+            return Input(down, downReturn, up, upReturn, epochBefore, peak, moves)
         } finally {
-            if (attemptedDown) runCatching { send(MotionEvent.ACTION_CANCEL, lastX, SystemClock.uptimeMillis()) }
+            if (attemptedDown) runCatching { send(MotionEvent.ACTION_CANCEL, lastX, SystemClock.uptimeMillis(), sync = true) }
         }
     }
 
@@ -245,19 +269,6 @@ internal class ShadeSwipeCalibration {
             "$dismissable,$removed,$translation"
         }.distinct()
         return values.singleOrNull()?.let { "$it,${anchors.size}" } ?: "ambiguous"
-    }
-
-    private fun touchedWindow(): String {
-        val dump = shell("dumpsys -t 2 input")
-        if (!dump.contains("Input Dispatcher State:")) return "unavailable"
-        val touchState = dump.lineSequence().dropWhile { it.trim() != "TouchStatesByDisplay:" }
-            .drop(1).takeWhile { it.startsWith("    ") }.take(28).map(String::trim).toList()
-        val display0 = touchState.indexOfFirst { it.startsWith("0 : deviceId=") }
-        if (display0 < 0) return "not-observed"
-        val block = touchState.drop(display0 + 1).takeWhile { !it.contains(" : deviceId=") }
-        // This is an in-flight InputDispatcher touch target, not a log of each
-        // view callback. Only return typed evidence, never windows or raw dumps.
-        return if (block.any { "name='NotificationShade', pointerIds=" in it && "targetFlags=" in it }) "notification-shade" else "not-observed"
     }
 
     private fun reasons(key: String, first: Long, last: Long): String {

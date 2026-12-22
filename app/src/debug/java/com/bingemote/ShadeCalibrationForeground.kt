@@ -28,7 +28,6 @@ class ShadeCalibrationForeground : Service() {
 
     companion object {
         const val ACTION = "com.bingemote.shade.calibration.FOREGROUND"
-        const val STOCK_ID = 6410
         const val FGS_ID = 6411
         const val STOCK_TITLE = "Swipe calibration ordinary"
         const val FGS_TITLE = "Swipe calibration foreground"
