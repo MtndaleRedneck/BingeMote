@@ -1,11 +1,15 @@
 package com.bingemote
 
 import android.graphics.Point
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.MotionEvent
+import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Configurator
 import androidx.test.uiautomator.UiDevice
 import androidx.test.uiautomator.UiObject2
 import androidx.test.uiautomator.Until
-import org.junit.Assert.assertTrue
 
 /** Device fixture: anchor physical gestures to the actual SystemUI row. */
 internal object ShadeFixture {
@@ -53,7 +57,35 @@ internal object ShadeFixture {
         }
         // Start in the same blank body space that is physically tappable. The
         // old start was inside the expand target on Playing, or Forward on Paused.
-        assertTrue("horizontal drag issued across the actual notification body",
-            device.swipe(start.x, start.y, endX, start.y, 15))
+        val automation = InstrumentationRegistry.getInstrumentation().uiAutomation
+        val configuredToolType = Configurator.getInstance().toolType
+        AcknowledgedShadeSwipe.perform(start.x, start.y, endX, SystemClock::uptimeMillis, SystemClock::sleep) {
+                action, down, stamp, x, y ->
+            val platformAction = when (action) {
+                AcknowledgedShadeSwipe.Action.DOWN -> MotionEvent.ACTION_DOWN
+                AcknowledgedShadeSwipe.Action.MOVE -> MotionEvent.ACTION_MOVE
+                AcknowledgedShadeSwipe.Action.UP -> MotionEvent.ACTION_UP
+                AcknowledgedShadeSwipe.Action.CANCEL -> MotionEvent.ACTION_CANCEL
+            }
+            val properties = MotionEvent.PointerProperties().apply {
+                id = 0
+                toolType = configuredToolType
+            }
+            val coordinates = MotionEvent.PointerCoords().apply {
+                this.x = x.toFloat()
+                this.y = y.toFloat()
+                pressure = 1f
+                size = 1f
+            }
+            val event = MotionEvent.obtain(down, stamp, platformAction, 1, arrayOf(properties),
+                arrayOf(coordinates), 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+            try {
+                // WAIT_FOR_FINISH before issuing the next input prevents multiple
+                // outstanding injections. It does not trace SwipeHelper or row dismissal.
+                automation.injectInputEvent(event, true)
+            } finally {
+                event.recycle()
+            }
+        }
     }
 }
