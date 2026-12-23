@@ -14,9 +14,15 @@ import re, sys
 cases = ('DELAYED_CLEAR','UNANSWERED_DETACH','UNHELD_LEASE')
 phases = 'FIXTURE SHADE_OPEN SHADE_OPEN_FALSE READ_LEASE ROW_READY SELECT_LEASE FIND_ROW REFRESH_ROW CHECK_DISMISS_ACTION CHECK_ACTIVE_WINDOW DISPATCH SHADE_GONE OLD_CONTROLS_ABSENT OS_REASON_2 HELD_UNCREDITED REPLAY NATURAL_RECEIPT RECOVERY CLEANUP'.split()
 entries={case:[] for case in cases}
+order_pattern = re.compile(r'I/BingeStockPhase\(\s*[0-9]+\): STOCK_ORDER (playingSharedControlsStayOrReturnAfterPhysicalSwipe|delayedClearOfOldPausedCardRestoresOnlyTheStreamStop|newerPausedInteractionWinsAndASeparateClearRepairsWithoutControlsService|genuineSharedClearDeliveredAfterTeardownStillSuppressesSoloPaused|unansweredOrdinaryDetachDoesNotRenewItsAttemptsOnPausedPolls|heldSoloStatusCannotBeCommittedToANewStreamGeneration|realOwnerExitAfterTheFinalAssertionGetsOneFollowUpPhase|heldOldStreamFailuresCannotEnterRepairOrRetargetSuccessor|admittedBadAuthNeverRepairsReplacementPairing|repeatedRecordValuesDoNotCarryAdoptAckOrClearAcrossGenerations|negativePollCannotClearAfterAGenerationOnlyWriter|pairingWriterWaitsUntilFinalNegativeWithdrawalIsFinished|sameItemVisiblePlayingOrPausedRestorationCanLoseControlsAndRestoreStopAgain|stockUserDismissalRetiresTheExactPausedLeaseBeforeAnyLaterNegative|oneCardNoForegroundGapAcrossTheWholeLifecycle) (BEFORE|AFTER) ([01]{7}|UNKNOWN)')
 pattern = re.compile(r'I/BingeStockPhase\(\s*[0-9]+\): STOCK_PHASE ('+'|'.join(cases)+r') ('+'|'.join(phases)+r') (ENTERED|PASS|FAIL)')
+order_edges = {}
 with open(sys.argv[1], encoding='utf-8', errors='replace') as src:
     for line in src:
+        timing = order_pattern.fullmatch(line.rstrip('\r\n'))
+        if timing:
+            order_edges.setdefault(timing[1], []).append(timing[2])
+            print('Stock order method='+timing[1]+' edge='+timing[2]+' state='+timing[3])
         m=pattern.fullmatch(line.rstrip('\r\n'))
         if m: entries[m[1]].append(m.groups()[1:])
 fully_passed=True
@@ -33,7 +39,9 @@ for case, seq in entries.items():
             print('Stock diagnostic case='+case+' shade returned false')
     print('Stock diagnostic case='+case+' last='+phase+' result='+result)
     fully_passed &= result == 'PASS' and ('OS_REASON_2','ENTERED') in seq
-if sys.argv[2]=='0' and not fully_passed: sys.exit(1)
+order_complete = len(order_edges) == 15 and all(edges == ['BEFORE', 'AFTER'] for edges in order_edges.values())
+print('Stock order coverage='+('EXACT15' if order_complete else 'INCOMPLETE'))
+if sys.argv[2]=='0' and not (fully_passed and order_complete): sys.exit(1)
 M3AR
 then
     [ "$rc" -ne 0 ] || rc=1

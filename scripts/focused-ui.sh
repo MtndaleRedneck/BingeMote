@@ -176,7 +176,7 @@ fi
 # fallback and retired Stop. Run separately: these have no flake allowance.
 suites=(com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipNotificationTest:2 com.bingemote.stream.StreamControlsCardTest:15 com.bingemote.stream.StreamServiceLifecycleTest:1 com.bingemote.stream.HostedShadeWriterLifecycleTest:14)
 if [ "${BINGE_STOCK_PHASE_ONLY:-0}" = 1 ]; then
-  suites=(com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipNotificationTest:2 com.bingemote.stream.StreamControlsCardTest:3)
+  suites=(com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipNotificationTest:2 com.bingemote.stream.StreamControlsCardTest:15)
 fi
 for entry in "${suites[@]}"; do
   class=${entry%:*}
@@ -192,7 +192,6 @@ for entry in "${suites[@]}"; do
   fi
   selector="$class"
   if [[ "${BINGE_STOCK_PHASE_ONLY:-0}" == 1 && "$class" == com.bingemote.stream.StreamControlsCardTest ]]; then
-    selector="$class#delayedClearOfOldPausedCardRestoresOnlyTheStreamStop,$class#unansweredOrdinaryDetachDoesNotRenewItsAttemptsOnPausedPolls,$class#stockUserDismissalRetiresTheExactPausedLeaseBeforeAnyLaterNegative"
     stock_args+=(-e stockPhaseDiagnostics true)
   fi
   if adb shell am instrument -w -r -e class "$selector" "${stock_args[@]}" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee "$report"; then
