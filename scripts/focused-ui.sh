@@ -150,9 +150,15 @@ if [ "$focused_result" = assertion-red ]; then
     echo "CLEAR RETRY DIAG: initial disconnect files could not be cleared"
   fi
   verdict known-flake-retry started
+  if [ "${BINGE_TAP_MATCHED_RETRY_ONLY:-0}" = 1 ]; then
+    python3 scripts/tap-retry-boundary.py BEFORE_RETRY || :
+  fi
   if FOCUSED_RAW_RETRY=1 bash "$(dirname "$0")/flake-retry.sh" focused-ui/tests.txt focused-ui/flake-retry.txt "$EXPECTED_TESTS"; then
     verdict known-flake-retry pass
     FLAKE_RETRIED=1; echo "FOCUSED-UI NOTE: known flake(s) passed on retry; see focused-ui/flake-retry.txt"
+    if [ "${BINGE_TAP_MATCHED_RETRY_ONLY:-0}" = 1 ]; then
+      python3 scripts/tap-retry-boundary.py AFTER_RETRY || :
+    fi
   else
     retry_rc=$?
     if [ "$retry_evidence_clean" -eq 1 ] && grep -Fq 'FLAKE RETRY: re-running com.bingemote.DisconnectedHomeUiTest#connectedThenDropReadsZeroThenReconnects once' focused-ui/flake-retry.txt; then
@@ -172,6 +178,15 @@ if [ "$FOCUSED_GATE_FAILED" -eq 0 ]; then
   echo "FOCUSED-UI GATE PASS: OK ($EXPECTED_TESTS tests)$pass_note"
 fi
 
+# Diagnostic-only gate. Never manufacture, relabel, or override first-attempt results.
+if [ "${BINGE_TAP_MATCHED_RETRY_ONLY:-0}" = 1 ]; then
+  [ "${BINGE_TAP_PREDECESSOR_ONLY:-0}" = 1 ] || exit 1
+  [ "$focused_result" = assertion-red ] && [ "$FLAKE_RETRIED" = 1 ] || exit 63
+  [ "$(grep -Fc 'FLAKE RETRY: re-running ' focused-ui/flake-retry.txt)" = 1 ] &&
+    grep -Fxq 'FLAKE RETRY: re-running com.bingemote.AutomaticOnlySetupTest#pairEntryNeedsSelectedPcOrConfirmedAddress once' focused-ui/flake-retry.txt || exit 63
+  printf '%s\n' 'Tap retry gate MATCHED_RETRY'
+fi
+
 # Release regression coverage for the actual shade, owned/mixer actions, stream
 # fallback and retired Stop. Run separately: these have no flake allowance.
 suites=(com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipNotificationTest:2 com.bingemote.stream.StreamControlsCardTest:15 com.bingemote.stream.StreamServiceLifecycleTest:1 com.bingemote.stream.HostedShadeWriterLifecycleTest:14)
@@ -187,6 +202,9 @@ for entry in "${suites[@]}"; do
   fi
   verdict "$class" started
   adb shell am force-stop com.bingemote
+  if [ "${BINGE_TAP_MATCHED_RETRY_ONLY:-0}" = 1 ]; then
+    python3 scripts/tap-retry-boundary.py BEFORE_TAP || :
+  fi
   stock_args=()
   # The full hosted class retains its ordinary debug fixture. Its exact real
   # dismissal case separately gates the production-flag run on a fresh emulator.
