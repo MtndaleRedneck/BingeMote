@@ -175,6 +175,8 @@ for entry in com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipN
         native_prefix='OrdinaryNativeWindow subject='
         native_label=';case_start_to_witness='
         native_shape="^${native_prefix}UNANSWERED_DETACH${native_label}${native_category}"$'\n'"${native_prefix}PAUSED_STOP_ONLY${native_label}${native_category}"$'\n'"${native_prefix}EXACT_LEASE${native_label}${native_category}"
+        native_elig=';row_clearable=(TRUE|FALSE|UNKNOWN);row_flags=(NONE|ONGOING|NO_CLEAR|ONGOING_NO_CLEAR|UNKNOWN);swipe_record=(DISPATCHED|NONE|UNKNOWN)'
+        native_shape="${native_shape}"$'\n'"${native_prefix}UNANSWERED_DETACH${native_elig}"$'\n'"${native_prefix}PAUSED_STOP_ONLY${native_elig}"$'\n'"${native_prefix}EXACT_LEASE${native_elig}"
         native_dir=.
         if [[ "${BASH_SOURCE[0]}" == */* ]]; then native_dir=${BASH_SOURCE[0]%/*}; fi
         if native_window=$(

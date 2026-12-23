@@ -143,6 +143,23 @@ class StreamControlsCardTest {
             }.getOrDefault("slot=UNKNOWN;render_token=NOT_COMPARABLE;clear_ledger=UNKNOWN")
             val typed = "subject=$subject;$witness"
             runCatching { android.util.Log.i("OrdinaryShadeFailure", typed) }
+            // Separate fixed-category line, same thread, AFTER the unchanged witness, so the witness keeps its original native-window boundary. Read-only; no action, retry or pass condition.
+            runCatching {
+                val sbn = nm().activeNotifications.filter { it.id == StreamService.NOTIF_ID }.singleOrNull()
+                val flags = sbn?.notification?.flags
+                val ongoing = flags != null && flags and android.app.Notification.FLAG_ONGOING_EVENT != 0
+                val noClear = flags != null && flags and android.app.Notification.FLAG_NO_CLEAR != 0
+                val clearable = if (sbn == null) "UNKNOWN" else if (sbn.isClearable) "TRUE" else "FALSE"
+                val flagName = when {
+                    sbn == null -> "UNKNOWN"
+                    ongoing && noClear -> "ONGOING_NO_CLEAR"
+                    ongoing -> "ONGOING"
+                    noClear -> "NO_CLEAR"
+                    else -> "NONE"
+                }
+                val swipe = when (ShadeFixture.lastSwipe) { "DISPATCHED" -> "DISPATCHED"; "NONE" -> "NONE"; else -> "UNKNOWN" }
+                android.util.Log.i("OrdinaryShadeEligibility", "subject=$subject;row_clearable=$clearable;row_flags=$flagName;swipe_record=$swipe")
+            }
             assertTrue("$message | $typed", gone)
         } else {
             assertTrue(message, gone)

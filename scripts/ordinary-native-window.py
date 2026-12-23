@@ -17,7 +17,7 @@ CASES = {
 }
 CLASS = "com.bingemote.stream.StreamControlsCardTest"
 TAIL_ROWS = {"main": 20000, "events": 4000}  # One aggregate 24,000-entry device tail budget.
-TAGS = {"main": ("TestRunner", "OrdinaryShadeFailure"), "events": ("notification_canceled",)}
+TAGS = {"main": ("TestRunner", "OrdinaryShadeFailure", "OrdinaryShadeEligibility"), "events": ("notification_canceled",)}
 ROW_LIMIT = 2048  # Aggregate parsed, tag-filtered output has its own lower limit.
 BYTE_LIMIT = 768 * 1024
 SECONDS = 6
@@ -25,7 +25,7 @@ HEADER = re.compile(r"--------- (?:beginning of|switch to) (main|events)")
 # Android 14 threadtime renders tag padding before the colon and exactly one
 # space after it. Preserve every payload byte after that one delimiter.
 # The preceding epoch seconds field is exactly 19 columns (%19lld).
-ROW = re.compile(r"^(?=[ 0-9]{19}\.) *([1-9][0-9]{8,11}\.[0-9]{6}) +([0-9]+) +([0-9]+) +([VDIWEF]) +(TestRunner|OrdinaryShadeFailure|notification_canceled) *: ([^\r\n]*)$")
+ROW = re.compile(r"^(?=[ 0-9]{19}\.) *([1-9][0-9]{8,11}\.[0-9]{6}) +([0-9]+) +([0-9]+) +([VDIWEF]) +(TestRunner|OrdinaryShadeFailure|OrdinaryShadeEligibility|notification_canceled) *: ([^\r\n]*)$")
 # Only the checked ASCII JVM display-name shape is evidence. The pinned
 # AndroidX LogRunListener's other rows are allowed only in their own shapes.
 IDENT = r"[A-Za-z_][A-Za-z0-9_]*"
@@ -40,6 +40,8 @@ THROWABLE = r"(?:[A-Za-z_$][A-Za-z0-9_$]*\.)+[A-Za-z_$][A-Za-z0-9_$]*"
 TRACE_HEADER = re.compile(rf"{THROWABLE}(?:: [^\r\n]*)?")
 TRACE_LINE = re.compile(rf"(?:\t+at [A-Za-z0-9_$./<>-]+\([A-Za-z0-9_.$ -]+(?::[0-9]+)?\)|\t*Caused by: {THROWABLE}(?:: [^\r\n]*)?|\t+Suppressed: {THROWABLE}(?:: [^\r\n]*)?|\t+\.\.\. [0-9]+ more)")
 WITNESS = re.compile(r"subject=(\w+);slot=(?:ABSENT|NON_CONTROLS|CONTROLS|AMBIGUOUS|UNKNOWN);render_token=(?:SAME_TOKEN|DIFFERENT_TOKEN|NOT_COMPARABLE);clear_ledger=(?:BELOW_SELECTED|AT_SELECTED|ABOVE_SELECTED|UNKNOWN)")
+ELIGIBILITY = re.compile(r"subject=(\w+);row_clearable=(TRUE|FALSE|UNKNOWN);row_flags=(NONE|ONGOING|NO_CLEAR|ONGOING_NO_CLEAR|UNKNOWN);swipe_record=(DISPATCHED|NONE|UNKNOWN)")
+UNKNOWN_ELIGIBILITY = ("UNKNOWN", "UNKNOWN", "UNKNOWN")
 I32 = r"(?:0|-?[1-9][0-9]{0,9})"
 CANCELED = re.compile(r"\[([^,\[\]\r\n]+)," + ",".join(f"({I32})" for _ in range(6)) + r",([^,\[\]\r\n]+)\]")
 TARGET = re.compile(r"0\|com\.bingemote\|4101\|null\|(0|[1-9][0-9]{0,9})")
@@ -124,8 +126,9 @@ def competing(windows, own, start, stop):
     return False
 
 
-def reduce(lines):
+def reduce(lines, eligibility_out=None):
     windows, marks, canceled = defaultdict(list), defaultdict(list), []
+    elig = defaultdict(list)
     trace = {}
     for raw_count, (source, line) in enumerate(lines, 1):
         line = line.rstrip("\n")
@@ -167,6 +170,11 @@ def reduce(lines):
             if not match or match[1] not in CASES:
                 raise Unavailable
             marks[match[1]].append((stamp, runner))
+        elif tag == "OrdinaryShadeEligibility":
+            match = ELIGIBILITY.fullmatch(text)
+            if priority != "I" or not match or match[1] not in CASES:
+                raise Unavailable
+            elig[match[1]].append((stamp, runner, match.groups()[1:]))
         elif tag == "notification_canceled":
             match = CANCELED.fullmatch(text)
             if not match or any(not -(2**31) <= int(v) < 2**31 for v in match.groups()[1:7]):
@@ -184,6 +192,7 @@ def reduce(lines):
         candidates = [(identity, boundary) for identity, boundary in windows.items() if identity[1:] == (method, CLASS)]
         witnesses = marks[case]
         result = "UNKNOWN"
+        fields = UNKNOWN_ELIGIBILITY
         if len(candidates) == len(witnesses) == 1:
             identity, boundary = candidates[0]
             if len(boundary) == 2 and [kind for _, kind in boundary] == ["started", "finished"]:
@@ -191,19 +200,29 @@ def reduce(lines):
                 mark, witness_runner = witnesses[0]
                 other_mark = any(start <= t <= mark for other, rows in marks.items() if other != case for t, _ in rows)
                 if start < mark < stop and identity[0] == witness_runner and not other_mark and not competing(windows, identity, start, mark):
+                    # Eligibility is logged after the witness. It is paired separately: exactly one same-subject row in the whole
+                    # snapshot (any other same-subject row, anywhere, makes the fields UNKNOWN), same PID/TID, after the mark and before case stop.
+                    own = [(t, f) for t, r, f in elig[case] if r == witness_runner and mark < t < stop]
+                    if len(own) == 1 and len(elig[case]) == 1:
+                        fields = own[0][1]
                     hits = [(t, reason, payload) for t, reason, payload in canceled if start < t < mark]
                     ties = any(t in (start, mark) for t, _, _ in canceled)
                     duplicate = len({t for t, _, _ in hits}) != len(hits) or len({p for _, _, p in hits}) != len(hits)
                     if not ties and not duplicate:
                         kinds = {"USER_CANCEL_RECORDED" if x == 2 else "APP_CANCEL_RECORDED" if x == 8 else "OTHER_CANCEL_RECORDED" for _, x, _ in hits}
                         result = "NO_MATCH_RECORDED" if not kinds else next(iter(kinds)) if len(kinds) == 1 else "MIXED_CANCEL_RECORDED"
+        if eligibility_out is not None:
+            eligibility_out.append((case, fields))
         yield case, result
 
 
 if __name__ == "__main__":
     try:
-        result = list(reduce(capture()))
+        eligibility = []
+        result = list(reduce(capture(), eligibility))
     except (Unavailable, OSError, ValueError, subprocess.TimeoutExpired):
         sys.exit(1)
     for subject, category in result:
         print(f"OrdinaryNativeWindow subject={subject};case_start_to_witness={category}")
+    for subject, (clearable, flags, swipe) in eligibility:
+        print(f"OrdinaryNativeWindow subject={subject};row_clearable={clearable};row_flags={flags};swipe_record={swipe}")
