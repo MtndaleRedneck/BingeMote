@@ -174,10 +174,17 @@ fi
 
 # Release regression coverage for the actual shade, owned/mixer actions, stream
 # fallback and retired Stop. Run separately: these have no flake allowance.
-for entry in com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipNotificationTest:2 com.bingemote.stream.StreamControlsCardTest:15 com.bingemote.stream.StreamServiceLifecycleTest:1 com.bingemote.stream.HostedShadeWriterLifecycleTest:14; do
+suites=(com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipNotificationTest:2 com.bingemote.stream.StreamControlsCardTest:15 com.bingemote.stream.StreamServiceLifecycleTest:1 com.bingemote.stream.HostedShadeWriterLifecycleTest:14)
+if [ "${BINGE_TAP_PREDECESSOR_ONLY:-0}" = 1 ]; then
+  suites=(com.bingemote.NotificationTapMatrixTest:23)
+fi
+for entry in "${suites[@]}"; do
   class=${entry%:*}
   want=${entry##*:}
   report="focused-ui/${class##*.}.txt"
+  if [ "${BINGE_TAP_PREDECESSOR_ONLY:-0}" = 1 ]; then
+    report="${BINGE_TAP_PRIVATE_DIR:?}/$class.txt"
+  fi
   verdict "$class" started
   adb shell am force-stop com.bingemote
   stock_args=()
