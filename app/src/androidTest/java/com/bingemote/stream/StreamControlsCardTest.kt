@@ -1087,9 +1087,37 @@ class StreamControlsCardTest {
             val selected = ShadeFixture.row(device, "Play", packageName = ctx.packageName)
             val lease = checkNotNull(sharedSwipeFrame())
             assertFalse(lease.ongoing)
-            ShadeFixture.swipeAcrossBody(device, selected)
-            assertTrue("leased controls disappear from the actual shade", device.wait(
-                androidx.test.uiautomator.Until.gone(ShadeFixture.rowSelector("Play", ctx.packageName)), 2500))
+            val witnessEnabled = InstrumentationRegistry.getArguments().getString("ordinaryShadeWitness") == "true"
+            val nativeKey = if (witnessEnabled) runCatching {
+                val active = nm().activeNotifications.singleOrNull { it.id == StreamService.NOTIF_ID }
+                active?.takeIf { it.tag == null && it.packageName == ctx.packageName &&
+                    it.notification.deleteIntent == lease.delete &&
+                    it.notification.extras.getLong("com.bingemote.playback_shade.RENDER_SERIAL", 0L) == lease.serial &&
+                    StreamService.currentNotificationGeneration() == lease.generation
+                }?.key
+            }.getOrNull() else null
+            var dispatchAt = 0L
+            var emptyAtDispatch = false
+            if (witnessEnabled) {
+                ShadeFixture.swipeAcrossBody(device, selected) {
+                    dispatchAt = System.currentTimeMillis()
+                    emptyAtDispatch = delivered.isEmpty()
+                }
+            } else ShadeFixture.swipeAcrossBody(device, selected)
+            val gone = device.wait(
+                androidx.test.uiautomator.Until.gone(ShadeFixture.rowSelector("Play", ctx.packageName)), 2500)
+            val failureMessage = if (gone || !witnessEnabled) "leased controls disappear from the actual shade" else {
+                val failedAt = System.currentTimeMillis()
+                val exactReceipt = if (emptyAtDispatch) delivered.any { it == SharedClear(lease.serial, lease.generation) } else null
+                val sameLease = runCatching { sharedSwipeFrame()?.let { it == lease } }.getOrNull()
+                val advertisedDismiss = OrdinaryShadeSwipeWitness.dismissAction(inst, ctx.packageName)
+                val reason2 = nativeKey?.let { OrdinaryShadeSwipeWitness.userCancelSeen(device, it, dispatchAt, failedAt) }
+                    ?: OrdinaryShadeSwipeWitness.Reason2.UNKNOWN
+                "leased controls disappear from the actual shade | " +
+                    "reason2=$reason2; exact_receipt_at_failure=${exactReceipt ?: "unknown"}; " +
+                    "same_lease=${sameLease ?: "unknown"}; dismiss_action_at_failure=${advertisedDismiss ?: "unknown"}"
+            }
+            assertTrue(failureMessage, gone)
             org.junit.Assert.assertEquals("SystemUI delivered the exact selected lease's authentic clear",
                 SharedClear(lease.serial, lease.generation), delivered.poll(3, java.util.concurrent.TimeUnit.SECONDS))
             waitFor("last allowed assertion has run but phase is settling", 8000, { barDiag() }) {

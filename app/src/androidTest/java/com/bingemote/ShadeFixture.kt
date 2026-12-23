@@ -43,7 +43,7 @@ internal object ShadeFixture {
     fun swipeAcrossBody(device: UiDevice, glyph: String, packageName: String) =
         swipeAcrossBody(device, row(device, glyph, packageName = packageName))
 
-    fun swipeAcrossBody(device: UiDevice, row: UiObject2) {
+    fun swipeAcrossBody(device: UiDevice, row: UiObject2, beforeDispatch: (() -> Unit)? = null) {
         val bounds = row.visibleBounds
         val start = bodyPoint(row)
         val endX = bounds.right - 3
@@ -53,6 +53,7 @@ internal object ShadeFixture {
         }
         // Start in the same blank body space that is physically tappable. The
         // old start was inside the expand target on Playing, or Forward on Paused.
+        beforeDispatch?.invoke()
         assertTrue("horizontal drag issued across the actual notification body",
             device.swipe(start.x, start.y, endX, start.y, 15))
     }

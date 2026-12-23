@@ -155,7 +155,11 @@ for entry in com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipN
   want=${entry##*:}
   report="focused-ui/${class##*.}.txt"
   adb shell am force-stop com.bingemote
-  if adb shell am instrument -w -r -e class "$class" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee "$report"; then
+  witness_args=()
+  if [[ "${BINGE_ORDINARY_SHADE_WITNESS:-0}" == 1 && "$class" == com.bingemote.stream.StreamControlsCardTest ]]; then
+    witness_args=(-e ordinaryShadeWitness true)
+  fi
+  if adb shell am instrument -w -r -e class "$class" "${witness_args[@]}" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee "$report"; then
     :
   else
     suite_rc=$?
