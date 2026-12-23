@@ -1,4 +1,6 @@
 set -euo pipefail
+phase() { printf '%s\n' "$1" >>"$BINGE_SCREENSHOT_PHASES" || :; }
+phase FIXTURE
 mkdir -p screenshots
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 # The demo bar posts a notification; on API 33+ notify() is silently dropped
@@ -39,6 +41,7 @@ black() { [ "$(stat -c%s "$1")" -lt 30000 ]; }
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb shell am start -n com.bingemote/.MainActivity --es screen main >/dev/null
 sleep 6
+phase REFERENCE_CAPTURES
 for scale in 1.0 1.3; do
   adb shell settings put system font_scale "$scale"
   suffix=""
@@ -92,6 +95,7 @@ adb shell input swipe 540 1900 540 700 400
 sleep 2
 adb exec-out screencap -p > "screenshots/setup-pair-lower.png"
 
+phase SHADE_LOCKSCREEN
 # Lock-screen media controls (Phone 8): seeded session + media notification,
 # then the system media surface itself: the quick-settings media card (the same
 # controls the lock screen hosts; this emulator has no keyguard to capture).
@@ -143,6 +147,7 @@ adb shell input swipe 540 1900 540 600 400
 sleep 2
 adb shell input keyevent 3
 sleep 2
+phase MANUAL_SEEK
 # Seek drag reproduction. Demo status seeds 25:00 elapsed / -1:25:24 remaining
 # (length 1:50:24). Raw pixels from the 1080x2310 emulator screenshot
 # (seek track x=33..1033, center y=675). Evidence first, assertions last: every
@@ -198,6 +203,7 @@ extract_bounds() { # $1 logcat file, $2 tag, $3 output file
 }
 bounds_ok() { grep -q '^fwd ' "$1" && grep -q '^back ' "$1"; }
 
+phase INSTRUMENTED_SEEK
 # 3) Continuous hold-then-slide as ONE touch (the original complaint path):
 #    down while locked, the 850ms unlock firing mid-press, then sliding without
 #    lifting. `input swipe` cannot pause mid-gesture and the shell user may not
@@ -276,6 +282,7 @@ adb logcat -d -s BMSeek:I > screenshots/seek-slide-command.txt
 echo '--- BMSeek (continuous) ---'
 cat screenshots/seek-slide-command.txt
 grep -Eq 'seekTo seconds=[4-6][0-9]{3}' screenshots/seek-slide-command.txt || { echo 'ASSERT FAIL: continuous release issued no in-range seekTo'; SEEK_FAIL=1; }
+phase CANCEL_MIGRATION
 # 4) The 1.9 cancel circle: release inside keeps the place (no seekTo/toggle),
 #    counters live inside the circle, an interrupted drag does nothing; plus the
 #    settings migration checks. Each test clears logcat first, so this runs AFTER
@@ -289,6 +296,7 @@ grep -q '^OK (6 tests)' screenshots/cancel-instrument.txt || { echo 'ASSERT FAIL
 for tag in ring fills interrupted; do
   extract_bounds screenshots/cancel-logcat.txt "$tag" "screenshots/cancel-bounds-$tag.txt"
 done
+phase MOUSE_CADENCE
 # 4b) Mouse cadence diagnosis (jerky-mouse report): steady synthetic drags against a
 #     fake helper on localhost; emitted frames' step sizes and inter-arrival gaps
 #     land in logcat under BMMouse. Assertions are minimal by design - the numbers
@@ -301,6 +309,7 @@ adb logcat -d -s BMMouse:I > screenshots/mouse-cadence.txt
 cat screenshots/mouse-cadence.txt
 grep -q '^OK (1 test)' screenshots/mouse-cadence-instrument.txt || { echo 'ASSERT FAIL: mouse cadence test failed (see mouse-cadence-instrument.txt)'; SEEK_FAIL=1; }
 
+phase NOTIFICATION_FEEDBACK
 # 4c) Notification feedback proofs: the haptic tick fires on bar
 #     actions only (app "Vibrate on press" and the system haptic switch both
 #     suppress it; the 2 s poll never ticks), and the play/pause glyph flips before
@@ -330,6 +339,7 @@ for f in cancel-inside-ring.png cancel-after-ring.png \
     echo "PULL DIAG: failed/invalid: $f ($sz bytes, $sig)"
   fi
 done
+phase AUTOMATIC_SETUP
 # Automatic-only setup: keep the PC-address fallback and Done, with no manual VLC fields.
 adb shell am instrument -w -e class com.bingemote.AutomaticOnlySetupTest,com.bingemote.AutoSetupCheckTest,com.bingemote.HelperMoveFixtureTest \
   com.bingemote.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee screenshots/automatic-setup-instrument.txt \
@@ -364,6 +374,7 @@ if ! grep -q '^OK (' screenshots/automatic-setup-instrument.txt; then
     echo 'ASSERT FAIL: automatic-only setup tests failed'; SEEK_FAIL=1
   fi
 fi
+phase STATUS_AND_PIXELS
 # Counter-region pixel proof: the seed counters after cancel/interruption must
 # match the pre-gesture baseline exactly. This is the tree-independent check -
 # a stale accessibility tree cannot fake pixels.
@@ -402,6 +413,7 @@ done
 adb shell wm size reset
 adb shell wm density reset
 [ "$SEEK_FAIL" -eq 0 ] || exit 1
+phase RENDER_VARIANTS
 # Small phone, same aspect ratio as the reference (~2.14): everything should
 # shrink to one uniform scale (296/360 ~ 0.82), gaps included.
 adb shell wm size 740x1583
@@ -512,5 +524,8 @@ adb shell rm /sdcard/proto.mp4 || true
 adb shell wm size reset
 adb shell wm density reset
 adb logcat -d | grep BMLayout > screenshots/layout-metrics.txt || true
+phase FINAL_FATAL_SCAN
 adb logcat -d -s AndroidRuntime:E > screenshots/runtime-errors.txt
 if grep -q 'FATAL EXCEPTION' screenshots/runtime-errors.txt; then cat screenshots/runtime-errors.txt; exit 1; fi
+
+phase COMPLETE
