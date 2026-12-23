@@ -163,8 +163,11 @@ for entry in com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipN
   report="focused-ui/${class##*.}.txt"
   adb shell am force-stop com.bingemote
   stock_args=()
-  if [[ "${BINGE_ORDINARY_STOCK_QUALIFICATION:-0}" == 1 && "$class" == com.bingemote.stream.StreamControlsCardTest ]]; then
-    stock_args=(-e stockShadeQualification true)
+  if [ "${BINGE_ORDINARY_STOCK_QUALIFICATION:-0}" = 1 ]; then
+    case "$class" in
+      com.bingemote.stream.StreamControlsCardTest|com.bingemote.stream.HostedShadeWriterLifecycleTest)
+        stock_args=(-e stockShadeQualification true) ;;
+    esac
   fi
   if adb shell am instrument -w -r -e class "$class" "${stock_args[@]}" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee "$report"; then
     :

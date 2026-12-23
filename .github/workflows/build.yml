@@ -44,8 +44,8 @@ permissions:
   contents: read
 
 env:
-  # This isolated qualification ref keeps normal test exits but never publishes its raw diagnostics.
-  BINGE_DIAGNOSTIC_ONLY: ${{ github.ref == 'refs/heads/rc/binge-stock-dismissal-qualification-20261223' && 'true' || 'false' }}
+  # These exact verification refs never publish or stage; ordinary test exits still apply.
+  BINGE_DIAGNOSTIC_ONLY: ${{ (github.ref == 'refs/heads/rc/binge-stock-dismissal-qualification-20261223' || github.ref == 'refs/heads/rc/binge-paired-final-verify-20261223') && 'true' || 'false' }}
 
 jobs:
   android:
@@ -81,15 +81,8 @@ jobs:
           echo "VERSION=$V" >> $GITHUB_ENV
           cp app/build/outputs/apk/release/app-release.apk BingeMote-Android-$V.apk
 
-      # Public-repo artifacts are downloadable by any signed-in GitHub user, so
-      # signed-binary uploads stay on the real public-release path (only == 'all')
-      # only. Hidden builds stage to the private TestLab draft below instead.
-      - uses: actions/upload-artifact@v4
-        if: env.BINGE_DIAGNOSTIC_ONLY != 'true' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'app'
-        with:
-          name: BingeMote-Android-apk
-          path: BingeMote-Android-*.apk
-
+      # Public Android packaging happens only in the final gated job. No APK
+      # leaves this runner except through the existing explicitly private stage path.
       # Hidden-build staging: the signed APK goes straight to the private TestLab
       # repo's draft release (collaborator-only visibility), never to a public
       # artifact. Prints the sha256 of the staged bytes for the review brief.
@@ -154,33 +147,17 @@ jobs:
           $v = Select-String -Path helper/BingeMoteHelper/BingeMoteHelper.csproj -Pattern '<Version>([^<]+)</Version>' | ForEach-Object { $_.Matches.Groups[1].Value -replace '^(\d+\.\d+\.\d+)\.0$','$1' }
           echo "HELPER_VERSION=$v" >> $env:GITHUB_ENV
 
-      # The raw shipped single-file exe, for the binary-level CI-hook absence proof:
-      # the installer compresses its payload, so only the raw exe can be string-scanned.
-      - uses: actions/upload-artifact@v4
-        # Binary uploads are publish-path only: artifacts on a public repo are
-        # publicly downloadable, and withheld builds must never publish (run
-        # 45029656665's helper job exposed the installer until deleted).
-        # only == 'all' too: hidden builds stage privately below, never here.
+      - name: Verify the non-distributed bare helper exists locally
         if: env.BINGE_DIAGNOSTIC_ONLY != 'true' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper'
-        with:
-          name: BingeMote-PC-raw
-          path: helper/out/BingeMote.exe
-          if-no-files-found: error
-          retention-days: 1
+        run: |
+          if (-not (Test-Path -LiteralPath 'helper/out/BingeMote.exe' -PathType Leaf)) { throw 'Bare helper missing' }
 
       - name: Build the installer (Inno Setup)
+        if: ${{ !(github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper') }}
         run: |
           choco install innosetup --no-progress -y
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$env:HELPER_VERSION" helper/installer.iss
           Move-Item helper/Output/BingeMote-PC-*.exe .
-
-      - uses: actions/upload-artifact@v4
-        # Publish-path only (see BingeMote-PC-raw gate above).
-        if: env.BINGE_DIAGNOSTIC_ONLY != 'true' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper'
-        with:
-          name: BingeMote-PC
-          path: BingeMote-PC-*.exe
-          retention-days: 1
 
       # Hidden-build staging: the installer goes straight to the private TestLab
       # repo's draft release (collaborator-only visibility), never to a public
@@ -220,12 +197,12 @@ jobs:
           Write-Output "Staged asset id: $($asset.id)"
 
   helper-e2e:
-    if: github.event_name != 'workflow_dispatch' || (inputs.only != 'stage' && inputs.only != 'verify')
+    if: (github.event_name != 'workflow_dispatch' || (inputs.only != 'stage' && inputs.only != 'verify')) && !(github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper')
     runs-on: windows-latest
     needs: helper
     outputs:
       tested-installer-sha256: ${{ steps.runtime.outputs.tested-installer-sha256 }}
-    steps:
+    steps: &binge_helper_e2e_steps
       # Full history: the upgrade-baseline build checks out the 1.7.11 ancestor below.
       - uses: actions/checkout@v4
         with:
@@ -241,6 +218,21 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path 'scripts/helper-e2e.ps1').Path, [ref]$tokens, [ref]$errors)
           if ($errors -and $errors.Count -gt 0) { $errors | ForEach-Object { Write-Host ("PARSE ERROR line " + $_.Extent.StartLineNumber + ": " + $_.Message) }; exit 1 }
           Write-Host "ok: scripts/helper-e2e.ps1 parses"
+
+      - name: Package the exact no-hook shipping installer locally (PC release only)
+        if: env.BINGE_PC_SHIPPING == '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          dotnet publish helper/BingeMoteHelper/BingeMoteHelper.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -o helper/out
+          if ($LASTEXITCODE -ne 0) { throw 'No-hook helper publish failed' }
+          $v = Select-String -Path helper/BingeMoteHelper/BingeMoteHelper.csproj -Pattern '<Version>([^<]+)</Version>' | ForEach-Object { $_.Matches.Groups[1].Value -replace '^(\d+\.\d+\.\d+)\.0$','$1' }
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid PC shipping version' }
+          choco install innosetup --no-progress -y
+          if ($LASTEXITCODE -ne 0) { throw 'Inno Setup install failed' }
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$v" helper/installer.iss
+          if ($LASTEXITCODE -ne 0) { throw 'No-hook installer packaging failed' }
+          New-Item -ItemType Directory -Force helper/Shipping | Out-Null
+          Move-Item -LiteralPath "helper/Output/BingeMote-PC-$v.exe" -Destination helper/Shipping
 
       - name: Publish helper exe (with the CI-only pairing hook)
         run: dotnet publish helper/BingeMoteHelper/BingeMoteHelper.csproj -c Release -r win-x64 --self-contained -p:PublishSingleFile=true "-p:DefineConstants=TRACE%3BPAIR_CODE_HOOK%3BKEEPAWAKE_HOOK%3BBLOCK_NOTICE_HOOK%3BSETUP_STATUS_HOOK" -o helper/out
@@ -261,7 +253,7 @@ jobs:
 
       - name: Build the installer from the test build (for the install/uninstall test)
         run: |
-          choco install innosetup --no-progress -y
+          if ($env:BINGE_PC_SHIPPING -ne '1') { choco install innosetup --no-progress -y }
           $v = Select-String -Path helper/BingeMoteHelper/BingeMoteHelper.csproj -Pattern '<Version>([^<]+)</Version>' | ForEach-Object { $_.Matches.Groups[1].Value -replace '^(\d+\.\d+\.\d+)\.0$','$1' }
           & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DMyAppVersion=$v" helper/installer.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC failed" }
@@ -287,16 +279,8 @@ jobs:
           New-Item -ItemType Directory -Force helper/Output-old | Out-Null
           Copy-Item old/helper/Output/BingeMote-PC-*.exe helper/Output-old/
 
-      # The real PC release path verifies the same installer the release job downloads.
-      - name: Download this run's production PC installer
-        if: env.BINGE_DIAGNOSTIC_ONLY != 'true' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper'
-        uses: actions/download-artifact@v4
-        with:
-          name: BingeMote-PC
-          path: helper/Shipping
-
       - name: Download exact prior PC installer for the secure-pair upgrade leg
-        if: env.BINGE_DIAGNOSTIC_ONLY != 'true' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper'
+        if: env.BINGE_PC_SHIPPING == '1'
         run: |
           New-Item -ItemType Directory -Force helper/Prior | Out-Null
           Invoke-WebRequest 'https://github.com/MtndaleRedneck/BingeMote/releases/download/pc-v1.20.1/BingeMote-PC-1.20.1.exe' -OutFile helper/Prior/BingeMote-PC-1.20.1.exe
@@ -309,7 +293,7 @@ jobs:
       # installer hash (shipping_sha256 input) before installing. Skipped on
       # source-only push runs, where no published artifact exists yet.
       - name: Download the shipping installer (exact TestLab-bound bytes)
-        if: ${{ inputs.shipping_run_id != '' && !(github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper') }}
+        if: ${{ inputs.shipping_run_id != '' && env.BINGE_PC_SHIPPING != '1' }}
         uses: actions/download-artifact@v4
         with:
           name: BingeMote-PC
@@ -323,7 +307,7 @@ jobs:
       # instead of a public run artifact. helper-e2e.ps1 asserts its hash against
       # the shipping_sha256 input before installing.
       - name: Download the shipping installer from the TestLab draft (exact staged bytes)
-        if: ${{ inputs.shipping_testlab_asset_id != '' && !(github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper') }}
+        if: ${{ inputs.shipping_testlab_asset_id != '' && env.BINGE_PC_SHIPPING != '1' }}
         env:
           TESTLAB_PAT: ${{ secrets.TESTLAB_PAT }}
         run: |
@@ -347,9 +331,9 @@ jobs:
         timeout-minutes: 10
         env:
           BINGEMOTE_SHIP_SHA256: ${{ inputs.shipping_sha256 }}
-          BINGEMOTE_SHIPPING_ONLY: ${{ inputs.shipping_testlab_asset_id != '' && !(github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper') && '1' || '0' }}
-          BINGEMOTE_REQUIRE_PRIOR_VERSION: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper') && '1.20.1' || (inputs.shipping_testlab_asset_id != '' && '1.9.0' || '') }}
-          BINGEMOTE_REQUIRE_SAME_RUN_SHIPPING: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper') && '1' || '0' }}
+          BINGEMOTE_SHIPPING_ONLY: ${{ inputs.shipping_testlab_asset_id != '' && env.BINGE_PC_SHIPPING != '1' && '1' || '0' }}
+          BINGEMOTE_REQUIRE_PRIOR_VERSION: ${{ env.BINGE_PC_SHIPPING == '1' && '1.20.1' || (inputs.shipping_testlab_asset_id != '' && '1.9.0' || '') }}
+          BINGEMOTE_REQUIRE_SAME_RUN_SHIPPING: ${{ env.BINGE_PC_SHIPPING == '1' && '1' || '0' }}
         run: pwsh -File scripts/ordinary-synthetic-output.ps1 -Suite helper-e2e
 
       - name: Render the window for layout review (CI only)
@@ -375,62 +359,59 @@ jobs:
           $env:BINGEMOTE_OSD_SHOT_MUTED = "$PWD\helper\osd-muted.png"
           & helper/shot/BingeMote.exe --osd-shot
 
-      - name: Upload the window shot
-        if: always() && env.BINGE_DIAGNOSTIC_ONLY != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: BingeMote-PC-window
-          path: |
-            helper/window.png
-            helper/window-pair.png
-            helper/window-repair.png
-            helper/window-repair.state.txt
-            helper/window-screen.png
-            helper/window-diag.txt
-            helper/dialog-*.png
-            helper/dialog-*.txt
-            helper/osd.png
-            helper/osd-muted.png
-            helper/osd.frame.png
-            helper/osd-muted.frame.png
-          if-no-files-found: error
-
-      - name: Upload e2e failure diagnostics
-        uses: actions/upload-artifact@v4
-        if: failure() && env.BINGE_DIAGNOSTIC_ONLY != 'true'
-        with:
-          name: BingeMote-PC-e2e-diag
-          path: |
-            helper/e2e-diag/
-            shipping-install.log
-            shipping-upgrade.log
-          if-no-files-found: ignore
+      - name: Check local window evidence without uploading it
+        if: always()
+        run: |
+          $capture = Get-ChildItem helper/window*.png, helper/dialog-*.png, helper/osd*.png -File -ErrorAction SilentlyContinue
+          if (-not $capture) { throw 'No local window evidence was generated' }
 
       - name: VLC control tests (real VLC, app request shapes)
         run: pwsh -File scripts/ordinary-synthetic-output.ps1 -Suite vlc-e2e
 
 
+      - name: Bind the local installer to the successful exact shipping test
+        if: env.BINGE_PC_SHIPPING == '1'
+        env:
+          TESTED_INSTALLER_SHA256: ${{ steps.runtime.outputs.tested-installer-sha256 }}
+        run: |
+          $installer = @(Get-ChildItem 'helper/Shipping/BingeMote-PC-*.exe' -File)
+          if ($installer.Count -ne 1 -or $env:TESTED_INSTALLER_SHA256 -notmatch '^[0-9a-f]{64}$') { throw 'Missing unique tested installer or digest' }
+          if ((Get-FileHash -LiteralPath $installer[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TESTED_INSTALLER_SHA256) { throw 'Installer differs from exact tested bytes' }
+      - uses: actions/upload-artifact@v4
+        if: env.BINGE_PC_SHIPPING == '1'
+        with:
+          name: BingeMote-PC
+          path: helper/Shipping/BingeMote-PC-*.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  helper-e2e-pc-publish:
+    # Start only after the other five required jobs and hosted zsync. The
+    # production installer is packaged/tested on this runner before handoff.
+    if: always() && github.run_attempt == 1 && github.ref != 'refs/heads/rc/binge-stock-dismissal-qualification-20261223' && github.ref != 'refs/heads/rc/binge-paired-final-verify-20261223' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper' && !inputs.stage_tested_apk && !inputs.restage && inputs.shipping_run_id == '' && inputs.shipping_testlab_asset_id == '' && inputs.shipping_sha256 == '' && needs.helper.result == 'success' && needs.android.result == 'success' && needs.scanner-test.result == 'success' && needs.focused-ui.result == 'success' && needs.screenshots.result == 'success' && needs.zsync-gate.result == 'success'
+    runs-on: windows-latest
+    needs: [helper, android, scanner-test, focused-ui, screenshots, zsync-gate]
+    env:
+      BINGE_PC_SHIPPING: '1'
+    outputs:
+      tested-installer-sha256: ${{ steps.runtime.outputs.tested-installer-sha256 }}
+    steps: *binge_helper_e2e_steps
+
   scanner-test:
     if: github.event_name != 'workflow_dispatch' || (inputs.only != 'pc-e2e' && inputs.only != 'stage' && inputs.only != 'verify')
     # Proves the one-off read-only PC scanner runs clean end-to-end on Windows
-    # (syntax, every section, summary) and uploads its report. The runner has no
+    # (syntax, every section, summary) and keeps its report local. The runner has no
     # BingeMote, so a clean "nothing found" run is the expected result.
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - name: Test the scanner (clean, fixture detection, mocked failure, launcher)
         run: pwsh -File scripts/ordinary-synthetic-output.ps1 -Suite scanner-test
-      - name: Upload the scanner test reports
-        if: always() && env.BINGE_DIAGNOSTIC_ONLY != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: BingeMote-PC-scanner-test
-          path: |
-            clean-report.txt
-            fixture-report.txt
-            mock-report.txt
-            launcher-report.txt
-          if-no-files-found: error
+      - name: Check local scanner reports without uploading them
+        if: always()
+        run: |
+          $reports = Get-ChildItem clean-report.txt, fixture-report.txt, mock-report.txt, launcher-report.txt -File -ErrorAction SilentlyContinue
+          if (-not $reports) { throw 'No local scanner report was generated' }
 
   focused-ui:
     if: github.event_name != 'workflow_dispatch' || inputs.only == 'all'
@@ -455,12 +436,29 @@ jobs:
           target: google_apis
           profile: pixel_6
           disable-animations: true
-          script: bash scripts/ordinary-synthetic-output.sh focused-ui
-      - uses: actions/upload-artifact@v4
-        if: always() && env.BINGE_DIAGNOSTIC_ONLY != 'true'
+          script: bash scripts/ordinary-synthetic-output.sh focused-ui stock-qualification
+      # Keep legacy fixtures on the debug default. Recompile only the hosted proof
+      # with the production flag, then install on a fresh emulator.
+      - name: Compile the exact-source synthetic production-hosted fixture
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]
+          umask 077
+          temp=$(mktemp)
+          trap 'rm -f "$temp"' EXIT
+          rc=0
+          ./gradlew --no-daemon -PhostedShadeProduction=true assembleDebug assembleDebugAndroidTest >"$temp" 2>&1 || rc=$?
+          printf 'Hosted proof build: exit %d (raw output withheld)\n' "$rc"
+          exit "$rc"
+      - name: Require the exact production-hosted stock dismissal case
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
-          name: BingeMote-focused-ui
-          path: focused-ui/*
+          api-level: 34
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          disable-animations: true
+          script: bash scripts/hosted-stock-proof.sh
 
   screenshots:
     if: github.event_name != 'workflow_dispatch' || (inputs.only != 'pc-e2e' && inputs.only != 'stage' && inputs.only != 'verify')
@@ -486,11 +484,6 @@ jobs:
           profile: pixel_6
           disable-animations: true
           script: bash scripts/ordinary-synthetic-output.sh screenshots
-      - uses: actions/upload-artifact@v4
-        if: always() && env.BINGE_DIAGNOSTIC_ONLY != 'true'
-        with:
-          name: BingeMote-screenshots
-          path: screenshots/*
 
   zsync-gate:
     # zsync shared-code gate for publication, mirroring Zephyr's release.yml zsync-gate:
@@ -515,9 +508,9 @@ jobs:
     # skipped, missing and unknown all block publication. if: always() so a failed or
     # skipped need still produces a logged table here instead of silently skipping.
     if: always() && github.event_name == 'workflow_dispatch' && (inputs.publish == true || inputs.stage_tested_apk == true) && inputs.only == 'all'
-    needs: [android, helper, helper-e2e, scanner-test, focused-ui, screenshots]
+    needs: [android, helper, helper-e2e, helper-e2e-pc-publish, scanner-test, focused-ui, screenshots]
     outputs:
-      tested-installer-sha256: ${{ needs.helper-e2e.outputs.tested-installer-sha256 }}
+      tested-installer-sha256: ${{ needs.helper-e2e-pc-publish.outputs.tested-installer-sha256 }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -525,7 +518,8 @@ jobs:
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
-        run: printf '%s' "$NEEDS_JSON" | bash scripts/release-gate.sh android helper helper-e2e scanner-test focused-ui screenshots
+          RUNTIME_JOB: ${{ inputs.publish && inputs.target == 'helper' && 'helper-e2e-pc-publish' || 'helper-e2e' }}
+        run: printf '%s' "$NEEDS_JSON" | bash scripts/release-gate.sh android helper "$RUNTIME_JOB" scanner-test focused-ui screenshots
       - name: Gate self-test (discriminates failure, skipped, cancelled, missing)
         run: bash scripts/release-gate-test.sh
 
@@ -554,7 +548,7 @@ jobs:
     # under limited modes, independent of needs/notes assumptions. Needs release-gate,
     # which passes only when every required job is success, and zsync-gate, which passes
     # only when the shared code is in step with Zephyr.
-    if: github.ref != 'refs/heads/rc/binge-stock-dismissal-qualification-20261223' && needs.release-gate.result == 'success' && needs.zsync-gate.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all'
+    if: ${{ !cancelled() && github.ref != 'refs/heads/rc/binge-stock-dismissal-qualification-20261223' && github.ref != 'refs/heads/rc/binge-paired-final-verify-20261223' && needs.release-gate.result == 'success' && needs.zsync-gate.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' }}
     needs: [release-gate, zsync-gate]
     runs-on: ubuntu-latest
     permissions:
@@ -571,10 +565,53 @@ jobs:
           ONLY: ${{ inputs.only }}
           TARGET: ${{ inputs.target }}
         run: bash scripts/zsync-publish-guard.sh ${{ inputs.target == 'app' && 'app' || 'pc' }}
-      # Exactly the one artifact being published (not a broad pattern), from THIS run.
-      - uses: actions/download-artifact@v4
+      - name: Check the matching PC release is live before Android signing
+        if: inputs.target == 'app'
+        run: |
+          set -euo pipefail
+          pc_version=$(grep -oP '<Version>\K[^<]+' helper/BingeMoteHelper/BingeMoteHelper.csproj | sed -E 's/^([0-9]+\.[0-9]+\.[0-9]+)\.0$/\1/')
+          [[ "$pc_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          pc_tag="pc-v$pc_version"
+          pc_asset="BingeMote-PC-$pc_version.exe"
+          pc_download="https://github.com/$GITHUB_REPOSITORY/releases/download/$pc_tag/$pc_asset"
+          curl --silent --show-error --fail --max-time 20 "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$pc_tag" |
+            jq -e --arg tag "$pc_tag" --arg asset "$pc_asset" --arg url "$pc_download" '
+              .tag_name == $tag and .draft == false and .prerelease == false and
+              ([.assets[] | select(.name == $asset and .state == "uploaded" and .size > 0 and .browser_download_url == $url)] | length) == 1
+            ' >/dev/null
+          printf 'Matching PC release and installer are live: %s\n' "$pc_tag"
+      - uses: actions/setup-java@v4
+        if: inputs.target == 'app'
         with:
-          name: ${{ inputs.target == 'app' && 'BingeMote-Android-apk' || 'BingeMote-PC' }}
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@d9c87d481d55275bb5441eef3fe0e46805f9ef70 # v3.5.0
+        if: inputs.target == 'app'
+      - name: Build the Android shipping APK locally from the tested source
+        if: inputs.target == 'app'
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: bingemote
+        run: |
+          set -euo pipefail
+          [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]
+          [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASSWORD" ]
+          umask 077
+          export KEYSTORE_FILE="$(mktemp "$RUNNER_TEMP/bingemote-release.XXXXXX")"
+          trap 'rm -f "$KEYSTORE_FILE"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
+          ./gradlew --no-daemon assembleRelease
+          V=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          mkdir -p artifacts
+          cp -- app/build/outputs/apk/release/app-release.apk "artifacts/BingeMote-Android-$V.apk"
+      # Only PC needs a same-run Actions handoff; its Windows shipping E2E has
+      # already checked these exact bytes before uploading them.
+      - uses: actions/download-artifact@v4
+        if: inputs.target == 'helper'
+        with:
+          name: BingeMote-PC
           path: artifacts
       - name: Artifact check (exactly one file, sha256 logged)
         run: |
