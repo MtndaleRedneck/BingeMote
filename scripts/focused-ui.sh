@@ -150,9 +150,15 @@ if [ "$focused_result" = assertion-red ]; then
     echo "CLEAR RETRY DIAG: initial disconnect files could not be cleared"
   fi
   verdict known-flake-retry started
+  if [ "${BINGE_ORDINARY_DIAGNOSTIC_OBSERVERS:-0}" = 1 ]; then
+    python3 scripts/tap-retry-boundary.py BEFORE_RETRY || :
+  fi
   if FOCUSED_RAW_RETRY=1 bash "$(dirname "$0")/flake-retry.sh" focused-ui/tests.txt focused-ui/flake-retry.txt "$EXPECTED_TESTS"; then
     verdict known-flake-retry pass
     FLAKE_RETRIED=1; echo "FOCUSED-UI NOTE: known flake(s) passed on retry; see focused-ui/flake-retry.txt"
+    if [ "${BINGE_ORDINARY_DIAGNOSTIC_OBSERVERS:-0}" = 1 ]; then
+      python3 scripts/tap-retry-boundary.py AFTER_RETRY || :
+    fi
   else
     retry_rc=$?
     if [ "$retry_evidence_clean" -eq 1 ] && grep -Fq 'FLAKE RETRY: re-running com.bingemote.DisconnectedHomeUiTest#connectedThenDropReadsZeroThenReconnects once' focused-ui/flake-retry.txt; then
@@ -178,8 +184,14 @@ for entry in com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipN
   class=${entry%:*}
   want=${entry##*:}
   report="focused-ui/${class##*.}.txt"
+  if [ "${BINGE_ORDINARY_DIAGNOSTIC_OBSERVERS:-0}" = 1 ]; then
+    report="focused-ui/$class.txt"
+  fi
   verdict "$class" started
   adb shell am force-stop com.bingemote
+  if [ "${BINGE_ORDINARY_DIAGNOSTIC_OBSERVERS:-0}" = 1 ] && [ "$class" = com.bingemote.NotificationTapMatrixTest ]; then
+    python3 scripts/tap-retry-boundary.py BEFORE_TAP || :
+  fi
   stock_args=()
   # The full hosted class retains its ordinary debug fixture. Its exact real
   # dismissal case separately gates the production-flag run on a fresh emulator.

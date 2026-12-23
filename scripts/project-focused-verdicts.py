@@ -50,7 +50,8 @@ inputs = (
     (hosted, 'HostedShadeWriterLifecycleTest.txt', {hosted}),
 )
 for section, filename, classes in inputs:
-    path = root / filename
+    dotted = root / (section + '.txt')
+    path = dotted if len(classes) == 1 and dotted.is_file() else root / filename
     if summary[section] == 'not-reached' or not path.is_file():
         continue
     klass, method = [], []
