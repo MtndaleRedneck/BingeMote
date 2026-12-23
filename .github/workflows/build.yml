@@ -494,14 +494,41 @@ jobs:
     if: always() && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with: { path: bm, fetch-depth: 0 }
-      - uses: actions/checkout@v4
-        with: { repository: '${{ github.repository_owner }}/Zephyr', path: zp, fetch-depth: 0 }
-      - name: Shared-code release check (fail closed)
+      - name: Deny every nonqualification invocation on this test ref
         env:
-          ZSYNC_TARGET: ${{ inputs.target == 'app' && 'app' || 'pc' }}
-        run: bash zp/tools/zsync/release-check.sh --side bm --target "$ZSYNC_TARGET" --bm "$GITHUB_WORKSPACE/bm" --zp "$GITHUB_WORKSPACE/zp"
+          REQUESTED_ONLY: ${{ inputs.only }}
+          REQUESTED_TARGET: ${{ inputs.target }}
+          REQUESTED_PUBLISH: ${{ inputs.publish }}
+          REQUESTED_STAGE: ${{ inputs.stage_tested_apk }}
+          REQUESTED_RESTAGE: ${{ inputs.restage }}
+          SHIPPING_RUN: ${{ inputs.shipping_run_id }}
+          SHIPPING_ASSET: ${{ inputs.shipping_testlab_asset_id }}
+          SHIPPING_SHA: ${{ inputs.shipping_sha256 }}
+        run: |
+          set -euo pipefail
+          [ "$GITHUB_REPOSITORY" = MtndaleRedneck/BingeMote ]
+          [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]
+          [ "$GITHUB_REF" = refs/heads/rc/binge-paired-final-verify-20261223 ]
+          [ "$GITHUB_RUN_ATTEMPT" = 1 ]
+          [ "$REQUESTED_ONLY" = all ]
+          [ "$REQUESTED_TARGET" = app ]
+          [ "$REQUESTED_PUBLISH" = false ]
+          [ "$REQUESTED_STAGE" = false ]
+          [ "$REQUESTED_RESTAGE" = false ]
+          [ -z "$SHIPPING_RUN$SHIPPING_ASSET$SHIPPING_SHA" ]
+      - uses: actions/checkout@v4
+        with: { path: bm, fetch-depth: 0, persist-credentials: false, ref: 9796b01a586797081268e218d33ed80fe6945fff }
+      - uses: actions/checkout@v4
+        with: { repository: '${{ github.repository_owner }}/Zephyr', path: zp, fetch-depth: 0, persist-credentials: false, ref: b3771acf8e6fe5c2a075533ba0df70c8eddbb70b }
+      - name: Check the exact pair in both directions (qualification only)
+        run: |
+          set -euo pipefail
+          [ "$(git -C bm rev-parse HEAD)" = 9796b01a586797081268e218d33ed80fe6945fff ]
+          [ "$(git -C zp rev-parse HEAD)" = b3771acf8e6fe5c2a075533ba0df70c8eddbb70b ]
+          printf 'Pair-pinned qualification only: run %s, BingeMote %s, Zephyr %s\n' "$GITHUB_SHA" 9796b01a586797081268e218d33ed80fe6945fff b3771acf8e6fe5c2a075533ba0df70c8eddbb70b
+          bash zp/tools/zsync/release-check.sh --side bm --target app --bm "$GITHUB_WORKSPACE/bm" --zp "$GITHUB_WORKSPACE/zp"
+          bash zp/tools/zsync/release-check.sh --side bm --target pc --bm "$GITHUB_WORKSPACE/bm" --zp "$GITHUB_WORKSPACE/zp"
+          bash zp/tools/zsync/release-check.sh --side zp --target app --bm "$GITHUB_WORKSPACE/bm" --zp "$GITHUB_WORKSPACE/zp"
 
   release-gate:
     # Fail-closed: every required job must be exactly "success". failure, cancelled,
