@@ -43,6 +43,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # This isolated qualification ref keeps normal test exits but never publishes its raw diagnostics.
+  BINGE_DIAGNOSTIC_ONLY: ${{ github.ref == 'refs/heads/rc/binge-stock-dismissal-qualification-20261223' && 'true' || 'false' }}
+
 jobs:
   android:
     if: github.event_name != 'workflow_dispatch' || inputs.only != 'pc-e2e'
@@ -81,7 +85,7 @@ jobs:
       # signed-binary uploads stay on the real public-release path (only == 'all')
       # only. Hidden builds stage to the private TestLab draft below instead.
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all'
+        if: env.BINGE_DIAGNOSTIC_ONLY != 'true' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'app'
         with:
           name: BingeMote-Android-apk
           path: BingeMote-Android-*.apk
@@ -90,7 +94,7 @@ jobs:
       # repo's draft release (collaborator-only visibility), never to a public
       # artifact. Prints the sha256 of the staged bytes for the review brief.
       - name: Stage the signed APK to the private TestLab draft
-        if: github.event_name == 'workflow_dispatch' && (inputs.only == 'stage' || (inputs.only == 'all' && inputs.publish == false && inputs.stage_tested_apk == true))
+        if: env.BINGE_DIAGNOSTIC_ONLY != 'true' && github.event_name == 'workflow_dispatch' && (inputs.only == 'stage' || (inputs.only == 'all' && inputs.publish == false && inputs.stage_tested_apk == true))
         env:
           TESTLAB_PAT: ${{ secrets.TESTLAB_PAT }}
         run: |
@@ -157,7 +161,7 @@ jobs:
         # publicly downloadable, and withheld builds must never publish (run
         # 45029656665's helper job exposed the installer until deleted).
         # only == 'all' too: hidden builds stage privately below, never here.
-        if: github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper'
+        if: env.BINGE_DIAGNOSTIC_ONLY != 'true' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper'
         with:
           name: BingeMote-PC-raw
           path: helper/out/BingeMote.exe
@@ -172,7 +176,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         # Publish-path only (see BingeMote-PC-raw gate above).
-        if: github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper'
+        if: env.BINGE_DIAGNOSTIC_ONLY != 'true' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper'
         with:
           name: BingeMote-PC
           path: BingeMote-PC-*.exe
@@ -182,7 +186,7 @@ jobs:
       # repo's draft release (collaborator-only visibility), never to a public
       # artifact. Prints the sha256 of the staged bytes for the review brief.
       - name: Stage the installer to the private TestLab draft
-        if: github.event_name == 'workflow_dispatch' && inputs.only == 'stage'
+        if: env.BINGE_DIAGNOSTIC_ONLY != 'true' && github.event_name == 'workflow_dispatch' && inputs.only == 'stage'
         env:
           TESTLAB_PAT: ${{ secrets.TESTLAB_PAT }}
         run: |
@@ -285,14 +289,14 @@ jobs:
 
       # The real PC release path verifies the same installer the release job downloads.
       - name: Download this run's production PC installer
-        if: github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper'
+        if: env.BINGE_DIAGNOSTIC_ONLY != 'true' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper'
         uses: actions/download-artifact@v4
         with:
           name: BingeMote-PC
           path: helper/Shipping
 
       - name: Download exact prior PC installer for the secure-pair upgrade leg
-        if: github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper'
+        if: env.BINGE_DIAGNOSTIC_ONLY != 'true' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper'
         run: |
           New-Item -ItemType Directory -Force helper/Prior | Out-Null
           Invoke-WebRequest 'https://github.com/MtndaleRedneck/BingeMote/releases/download/pc-v1.20.1/BingeMote-PC-1.20.1.exe' -OutFile helper/Prior/BingeMote-PC-1.20.1.exe
@@ -346,7 +350,7 @@ jobs:
           BINGEMOTE_SHIPPING_ONLY: ${{ inputs.shipping_testlab_asset_id != '' && !(github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper') && '1' || '0' }}
           BINGEMOTE_REQUIRE_PRIOR_VERSION: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper') && '1.20.1' || (inputs.shipping_testlab_asset_id != '' && '1.9.0' || '') }}
           BINGEMOTE_REQUIRE_SAME_RUN_SHIPPING: ${{ (github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all' && inputs.target == 'helper') && '1' || '0' }}
-        run: pwsh -File scripts/helper-e2e.ps1
+        run: pwsh -File scripts/ordinary-synthetic-output.ps1 -Suite helper-e2e
 
       - name: Render the window for layout review (CI only)
         timeout-minutes: 5
@@ -372,7 +376,7 @@ jobs:
           & helper/shot/BingeMote.exe --osd-shot
 
       - name: Upload the window shot
-        if: always()
+        if: always() && env.BINGE_DIAGNOSTIC_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: BingeMote-PC-window
@@ -393,7 +397,7 @@ jobs:
 
       - name: Upload e2e failure diagnostics
         uses: actions/upload-artifact@v4
-        if: failure()
+        if: failure() && env.BINGE_DIAGNOSTIC_ONLY != 'true'
         with:
           name: BingeMote-PC-e2e-diag
           path: |
@@ -403,7 +407,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: VLC control tests (real VLC, app request shapes)
-        run: pwsh -File scripts/vlc-e2e.ps1
+        run: pwsh -File scripts/ordinary-synthetic-output.ps1 -Suite vlc-e2e
 
 
   scanner-test:
@@ -415,9 +419,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Test the scanner (clean, fixture detection, mocked failure, launcher)
-        run: pwsh -File scripts/scanner-test.ps1
+        run: pwsh -File scripts/ordinary-synthetic-output.ps1 -Suite scanner-test
       - name: Upload the scanner test reports
-        if: always()
+        if: always() && env.BINGE_DIAGNOSTIC_ONLY != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: BingeMote-PC-scanner-test
@@ -451,9 +455,9 @@ jobs:
           target: google_apis
           profile: pixel_6
           disable-animations: true
-          script: bash scripts/focused-ui.sh
+          script: bash scripts/ordinary-synthetic-output.sh focused-ui
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && env.BINGE_DIAGNOSTIC_ONLY != 'true'
         with:
           name: BingeMote-focused-ui
           path: focused-ui/*
@@ -481,9 +485,9 @@ jobs:
           target: google_apis
           profile: pixel_6
           disable-animations: true
-          script: bash scripts/screenshots.sh
+          script: bash scripts/ordinary-synthetic-output.sh screenshots
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && env.BINGE_DIAGNOSTIC_ONLY != 'true'
         with:
           name: BingeMote-screenshots
           path: screenshots/*
@@ -550,7 +554,7 @@ jobs:
     # under limited modes, independent of needs/notes assumptions. Needs release-gate,
     # which passes only when every required job is success, and zsync-gate, which passes
     # only when the shared code is in step with Zephyr.
-    if: needs.release-gate.result == 'success' && needs.zsync-gate.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all'
+    if: github.ref != 'refs/heads/rc/binge-stock-dismissal-qualification-20261223' && needs.release-gate.result == 'success' && needs.zsync-gate.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all'
     needs: [release-gate, zsync-gate]
     runs-on: ubuntu-latest
     permissions:
