@@ -1110,12 +1110,15 @@ class StreamControlsCardTest {
                 val failedAt = System.currentTimeMillis()
                 val exactReceipt = if (emptyAtDispatch) delivered.any { it == SharedClear(lease.serial, lease.generation) } else null
                 val sameLease = runCatching { sharedSwipeFrame()?.let { it == lease } }.getOrNull()
+                val native = OrdinaryShadeNativeWitness.read(inst, nativeKey, dispatchAt, failedAt)
                 val advertisedDismiss = OrdinaryShadeSwipeWitness.dismissAction(inst, ctx.packageName)
                 val reason2 = nativeKey?.let { OrdinaryShadeSwipeWitness.userCancelSeen(device, it, dispatchAt, failedAt) }
                     ?: OrdinaryShadeSwipeWitness.Reason2.UNKNOWN
                 "leased controls disappear from the actual shade | " +
                     "reason2=$reason2; exact_receipt_at_failure=${exactReceipt ?: "unknown"}; " +
-                    "same_lease=${sameLease ?: "unknown"}; dismiss_action_at_failure=${advertisedDismiss ?: "unknown"}"
+                    "same_lease=${sameLease ?: "unknown"}; dismiss_action_at_failure=${advertisedDismiss ?: "unknown"}; " +
+                    "native_stack_row=${native.row}; sysui_local_dismiss=${native.localDismiss}; " +
+                    "sysui_removed_reason2=${native.reason2Removed}; sysui_posted_after_removal=${native.postedAfterRemoval}"
             }
             assertTrue(failureMessage, gone)
             org.junit.Assert.assertEquals("SystemUI delivered the exact selected lease's authentic clear",

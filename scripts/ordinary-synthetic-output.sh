@@ -14,7 +14,9 @@ rc=0
 BINGE_ORDINARY_SHADE_WITNESS=1 bash "$here/$suite.sh" >"$runner_log" 2>&1 || rc=$?
 if [ "$suite" = focused-ui ]; then
     verdict='(true|false|unknown)'
-    fields="reason2=(SEEN|UNKNOWN); exact_receipt_at_failure=$verdict; same_lease=$verdict; dismiss_action_at_failure=$verdict"
+    native_row='(VISIBLE_ENTRY_DISMISSIBLE|VISIBLE_ENTRY_NOT_DISMISSIBLE|HIDDEN_OR_REMOVED|NOT_LISTED_IN_COMPLETE_STACK|UNKNOWN)'
+    seen='(SEEN|UNKNOWN)'
+    fields="reason2=$seen; exact_receipt_at_failure=$verdict; same_lease=$verdict; dismiss_action_at_failure=$verdict; native_stack_row=$native_row; sysui_local_dismiss=$seen; sysui_removed_reason2=$seen; sysui_posted_after_removal=$seen"
     report='focused-ui/StreamControlsCardTest.txt'
     row=''
     if [ -f "$report" ]; then

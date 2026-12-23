@@ -45,7 +45,7 @@ permissions:
 
 env:
   # This isolated evidence ref keeps normal test exits but never publishes its raw diagnostics.
-  BINGE_DIAGNOSTIC_ONLY: ${{ github.ref == 'refs/heads/rc/binge-exact-swipe-witness-20261223' && 'true' || 'false' }}
+  BINGE_DIAGNOSTIC_ONLY: ${{ (github.ref == 'refs/heads/rc/binge-exact-swipe-witness-20261223' || github.ref == 'refs/heads/rc/binge-systemui-witness-20261223') && 'true' || 'false' }}
 
 jobs:
   android:
@@ -554,7 +554,7 @@ jobs:
     # under limited modes, independent of needs/notes assumptions. Needs release-gate,
     # which passes only when every required job is success, and zsync-gate, which passes
     # only when the shared code is in step with Zephyr.
-    if: github.ref != 'refs/heads/rc/binge-exact-swipe-witness-20261223' && needs.release-gate.result == 'success' && needs.zsync-gate.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all'
+    if: github.ref != 'refs/heads/rc/binge-exact-swipe-witness-20261223' && github.ref != 'refs/heads/rc/binge-systemui-witness-20261223' && needs.release-gate.result == 'success' && needs.zsync-gate.result == 'success' && github.event_name == 'workflow_dispatch' && inputs.publish == true && inputs.only == 'all'
     needs: [release-gate, zsync-gate]
     runs-on: ubuntu-latest
     permissions:
