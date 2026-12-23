@@ -8,10 +8,12 @@ import android.os.SystemClock
 import androidx.test.core.app.ActivityScenario
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.uiautomator.UiDevice
+import androidx.test.uiautomator.Until
 import com.bingemote.HapticTickTest
 import com.bingemote.MainActivity
 import com.bingemote.MediaControlsService
 import com.bingemote.PlaybackCardDismissal
+import com.bingemote.ShadeFixture
 import java.io.File
 import java.net.URL
 import java.security.cert.X509Certificate
@@ -23,8 +25,9 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.*
 import org.junit.Test
 
-/** Android integration prototype: direct receiver exercise, never counted as physical swipe.
- * Synthetic PC status mutation models a remote resume without admitting any replay RPC. */
+/** Hosted Android integration, never counted as a physical swipe.
+ * The qualified stock dismissal fixture uses a natural OS callback; other race cases exercise
+ * the receiver directly. Synthetic PC status models resume without admitting a replay RPC. */
 class HostedShadeWriterLifecycleTest {
     private val inst = InstrumentationRegistry.getInstrumentation()
     private val ctx = inst.targetContext
@@ -226,12 +229,56 @@ class HostedShadeWriterLifecycleTest {
             assertEquals("a verified phase change does not retire the same live hosted row",
                 leaseEndsBeforePause, StreamService.testEvents.count { it == "controls-lease-ended" })
             assertEquals("phase replacement keeps one notification", 1, nm.activeNotifications.size)
+            val proofArgs = InstrumentationRegistry.getArguments()
+            val stockQualification = proofArgs.getString("stockShadeQualification") == "true"
+            if (proofArgs.getString("productionHostedProof") == "true") {
+                assertTrue("production hosted proof requires stock SystemUI dismissal", stockQualification)
+                assertTrue("the production hosted build flag must be on", com.bingemote.BuildConfig.HOSTED_SHADE_PRODUCTION)
+            }
+            val shadeDevice = if (stockQualification) UiDevice.getInstance(inst) else null
+            if (shadeDevice != null) {
+                check(StockShadeUserDismissal.isQualifiedHostedFixture(ctx.packageName))
+                assertTrue("production hosted writer code is enabled in this Android fixture", StreamService.hostedPrototypeEnabled())
+                shadeDevice.executeShellCommand("wm dismiss-keyguard")
+                assertTrue("open the actual notification shade", shadeDevice.openNotification())
+                ShadeFixture.row(shadeDevice, "Play", packageName = ctx.packageName)
+            }
             val frame = checkNotNull(controls(false))
             val serial = frame.extras.getLong(renderSerial, 0L)
             assertTrue("exact issued Paused render", serial > 0L)
             val beforeCommands = stub.commands.toList()
-            // The next line covers app reply and writer behavior only. It does not exercise NMS/SystemUI.
-            checkNotNull(frame.deleteIntent).send()
+            if (shadeDevice == null) {
+                // Nonqualification runs retain the original direct receiver exercise.
+                checkNotNull(frame.deleteIntent).send()
+            } else {
+                val selected = nm.activeNotifications.single { it.id == key && it.tag == null }
+                val exactDelete = checkNotNull(frame.deleteIntent)
+                val beforeCredit = PlaybackCardDismissal.dismissedThrough(ctx)
+                assertTrue("the hosted Paused render has not already been credited", beforeCredit < serial)
+                val accepted = java.util.concurrent.LinkedBlockingQueue<Pair<Long, String?>>()
+                onHostedMain { MediaControlsService.deleteDispositionForTest = { ok ->
+                    if (ok) accepted.add(PlaybackCardDismissal.dismissedThrough(ctx) to StreamService.currentNotificationGeneration())
+                } }
+                try {
+                    val requestedAt = StockShadeUserDismissal.dismissExactPausedRow(inst, ctx.packageName) {
+                        val current = nm.activeNotifications.singleOrNull { it.key == selected.key }?.notification
+                        current != null && current.deleteIntent == exactDelete && current.extras.getLong(renderSerial, 0L) == serial &&
+                            controls(false)?.deleteIntent == exactDelete && StreamService.currentNotificationGeneration() == generation &&
+                            PlaybackCardDismissal.dismissedThrough(ctx) == beforeCredit && accepted.isEmpty()
+                    }
+                    assertTrue("the exact old Paused controls disappear from the actual shade", shadeDevice.wait(
+                        Until.gone(ShadeFixture.rowSelector("Play", ctx.packageName)), 5000))
+                    assertEquals("the exact hosted Paused lease reached the receiver naturally",
+                        serial to generation, accepted.poll(3, java.util.concurrent.TimeUnit.SECONDS))
+                    val observedBy = System.currentTimeMillis()
+                    assertTrue("Android logged the exact hosted user removal",
+                        StockShadeUserDismissal.sawExactUserRemoval(shadeDevice, selected.key, requestedAt, observedBy))
+                    assertTrue("no second accepted hosted removal", accepted.isEmpty())
+                } finally {
+                    onHostedMain { MediaControlsService.deleteDispositionForTest = null }
+                    shadeDevice.pressHome()
+                }
+            }
             eventually("accepted serial turns the same key into truthful Serving") {
                 PlaybackCardDismissal.dismissedThrough(ctx) >= serial && nm.activeNotifications.singleOrNull()?.let {
                     it.id == key && it.tag == null && it.notification.channelId == StreamService.CHANNEL &&
