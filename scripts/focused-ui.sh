@@ -167,6 +167,51 @@ for entry in com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipN
   case "$suite_result" in
     pass) ;;
     assertion-red)
+      # The three existing witnesses mark the false wait before teardown. Take
+      # one bounded snapshot after this class; publish only fixed categories.
+      # This diagnostic never changes the already-classified assertion result.
+      if [ "$class" = 'com.bingemote.stream.StreamControlsCardTest' ]; then
+        native_category='(UNKNOWN|NO_MATCH_RECORDED|USER_CANCEL_RECORDED|APP_CANCEL_RECORDED|OTHER_CANCEL_RECORDED|MIXED_CANCEL_RECORDED)'
+        native_prefix='OrdinaryNativeWindow subject='
+        native_label=';case_start_to_witness='
+        native_shape="^${native_prefix}UNANSWERED_DETACH${native_label}${native_category}"$'\n'"${native_prefix}PAUSED_STOP_ONLY${native_label}${native_category}"$'\n'"${native_prefix}EXACT_LEASE${native_label}${native_category}"
+        native_dir=.
+        if [[ "${BASH_SOURCE[0]}" == */* ]]; then native_dir=${BASH_SOURCE[0]%/*}; fi
+        if native_window=$(
+          {
+            # Keep the helper's wait status independent of its bytes. Neither a
+            # perfect frame from a failed helper nor a reader failure can pass.
+            set -o pipefail
+            timeout --signal=TERM --kill-after=1s 8s \
+              python3 "$native_dir/ordinary-native-window.py" 2> >(
+                native_error=
+                if LC_ALL=C IFS= read -r -t 9.5 -d '' -n 1 native_error; then
+                  printf '%s\n' 'OrdinaryNativeWindow transport=STDERR'
+                elif [[ $? -ne 1 || -n "$native_error" ]]; then
+                  # A read timeout also means we cannot prove empty stderr.
+                  printf '%s\n' 'OrdinaryNativeWindow transport=STDERR'
+                fi
+              ) | (
+                native_buffer=
+                # Only prompt EOF (status 1) is valid. NUL, cap or timeout
+                # reject even if an exited helper left an inherited writer.
+                if LC_ALL=C IFS= read -r -t 9.5 -d '' -n 1025 native_buffer; then
+                  exit 1
+                elif [[ $? -ne 1 ]]; then
+                  exit 1
+                fi
+                # The helper always writes a final LF; validate the actual
+                # packet before command substitution can strip trailing LFs.
+                [[ "$native_buffer" =~ $native_shape$'\n'$ ]] || exit 1
+                printf '%s' "${native_buffer%$'\n'}"
+              )
+          } 2>&1
+        ) && [[ "$native_window" =~ $native_shape$ ]]; then
+          printf '%s\n' "$native_window"
+        else
+          echo 'OrdinaryNativeWindow snapshot=UNAVAILABLE'
+        fi
+      fi
       pull_failure_dumps focused-ui
       echo "NOTIFICATION-RUNTIME GATE FAIL: $class completed with assertion failure(s)"
       NOTIFICATION_GATE_FAILED=1 ;;
