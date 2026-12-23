@@ -98,6 +98,57 @@ class StreamControlsCardTest {
         return SharedSwipeFrame(serial, generation, delete, n.flags and android.app.Notification.FLAG_ONGOING_EVENT != 0)
     }
 
+    private enum class OrdinaryCase { PAUSED_STOP_ONLY, UNANSWERED_DETACH, EXACT_LEASE }
+    private enum class OrdinarySlot { ABSENT, NON_CONTROLS, CONTROLS, AMBIGUOUS, UNKNOWN }
+    private enum class OrdinaryFrame { SAME_TOKEN, DIFFERENT_TOKEN, NOT_COMPARABLE }
+    private enum class OrdinaryLedger { BELOW_SELECTED, AT_SELECTED, ABOVE_SELECTED, UNKNOWN }
+
+    // Failure-only observation after the existing UI wait. No action, retry or new pass condition.
+    private fun assertOrdinaryShadeGone(message: String, gone: Boolean, subject: OrdinaryCase,
+        before: android.app.Notification? = null, lease: SharedSwipeFrame? = null) {
+        if (!gone) {
+            val witness = runCatching {
+                val generationBefore = if (lease != null) StreamService.currentNotificationGeneration() else null
+                val matches = nm().activeNotifications.filter { it.id == StreamService.NOTIF_ID }
+                val generationAfter = if (lease != null) StreamService.currentNotificationGeneration() else null
+                val active = matches.singleOrNull()?.notification
+                val serialName = "com.bingemote.playback_shade.RENDER_SERIAL"
+                val selectedSerial = lease?.serial ?: before?.extras?.getLong(serialName, 0L) ?: 0L
+                val selectedDelete = lease?.delete ?: before?.deleteIntent
+                val presentSerial = active?.extras?.getLong(serialName, 0L) ?: 0L
+                val presentDelete = active?.deleteIntent
+                val slot = when {
+                    matches.isEmpty() -> OrdinarySlot.ABSENT
+                    matches.size != 1 || active == null -> OrdinarySlot.AMBIGUOUS
+                    active.contentView != null || (active.actions?.size ?: 0) >= 5 -> OrdinarySlot.CONTROLS
+                    else -> OrdinarySlot.NON_CONTROLS
+                }
+                val frame = when {
+                    slot != OrdinarySlot.CONTROLS || selectedSerial <= 0L || presentSerial <= 0L ||
+                        selectedDelete == null || presentDelete == null -> OrdinaryFrame.NOT_COMPARABLE
+                    presentSerial != selectedSerial || presentDelete != selectedDelete -> OrdinaryFrame.DIFFERENT_TOKEN
+                    lease != null && (generationBefore == null || generationBefore != generationAfter) -> OrdinaryFrame.NOT_COMPARABLE
+                    lease != null && generationBefore != lease.generation -> OrdinaryFrame.DIFFERENT_TOKEN
+                    else -> OrdinaryFrame.SAME_TOKEN
+                }
+                val ledger = if (selectedSerial <= 0L) OrdinaryLedger.UNKNOWN else {
+                    val through = com.bingemote.PlaybackCardDismissal.dismissedThrough(ctx)
+                    when {
+                        through < selectedSerial -> OrdinaryLedger.BELOW_SELECTED
+                        through > selectedSerial -> OrdinaryLedger.ABOVE_SELECTED
+                        else -> OrdinaryLedger.AT_SELECTED
+                    }
+                }
+                "slot=$slot;render_token=$frame;clear_ledger=$ledger"
+            }.getOrDefault("slot=UNKNOWN;render_token=NOT_COMPARABLE;clear_ledger=UNKNOWN")
+            val typed = "subject=$subject;$witness"
+            runCatching { android.util.Log.i("OrdinaryShadeFailure", typed) }
+            assertTrue("$message | $typed", gone)
+        } else {
+            assertTrue(message, gone)
+        }
+    }
+
     // The receiver invokes the probe on Main after accepting the URI and updating
     // the strictly increasing persisted serial. Record the receipt in that turn;
     // checking only Boolean later could credit a different render's clear.
@@ -203,11 +254,13 @@ class StreamControlsCardTest {
             device.openNotification()
             poll() // keep the intentionally Paused starting row fresh through the real strike
             val beforeClear = com.bingemote.PlaybackCardDismissal.dismissedThrough(ctx)
-            val priorDelete = card(StreamService.NOTIF_ID)!!.deleteIntent
+            val priorCard = card(StreamService.NOTIF_ID)!!
+            val priorDelete = priorCard.deleteIntent
             val replayPrior = com.bingemote.PlaybackCardDismissal.holdNaturalForTest(ctx, priorDelete)
             ShadeFixture.swipeAcrossBody(device, "Play", ctx.packageName)
-            assertTrue("old Paused controls disappear from the real shade", device.wait(
-                androidx.test.uiautomator.Until.gone(ShadeFixture.rowSelector("Play", ctx.packageName)), 2500))
+            assertOrdinaryShadeGone("old Paused controls disappear from the real shade", device.wait(
+                androidx.test.uiautomator.Until.gone(ShadeFixture.rowSelector("Play", ctx.packageName)), 2500),
+                OrdinaryCase.PAUSED_STOP_ONLY, before = priorCard)
             waitFor("original controls are absent", 5000, { barDiag() }) { !controlsCardOn(StreamService.NOTIF_ID) }
             org.junit.Assert.assertEquals("no clear credited before explicit replay or recovery", beforeClear,
                 com.bingemote.PlaybackCardDismissal.dismissedThrough(ctx))
@@ -554,14 +607,16 @@ class StreamControlsCardTest {
             device.openNotification()
             poll() // do not confuse fixture aging during shade setup with its physical clear
             val beforeClear = com.bingemote.PlaybackCardDismissal.dismissedThrough(ctx)
-            com.bingemote.PlaybackCardDismissal.holdNaturalForTest(ctx, card(StreamService.NOTIF_ID)!!.deleteIntent)
+            val priorCard = card(StreamService.NOTIF_ID)!!
+            com.bingemote.PlaybackCardDismissal.holdNaturalForTest(ctx, priorCard.deleteIntent)
             // Disappearance (including expiry during the UI wait) can spend
             // attempt 1 before any test-triggered follow-up poll starts.
             StreamService.testEvents.removeAll { it == "stop-first-attempt" }
             StreamService.testDropStopAssertions = 12
             ShadeFixture.swipeAcrossBody(device, "Play", ctx.packageName)
-            assertTrue("the swiped control is no longer visible in the shade", device.wait(
-                androidx.test.uiautomator.Until.gone(ShadeFixture.rowSelector("Play", ctx.packageName)), 5000))
+            assertOrdinaryShadeGone("the swiped control is no longer visible in the shade", device.wait(
+                androidx.test.uiautomator.Until.gone(ShadeFixture.rowSelector("Play", ctx.packageName)), 5000),
+                OrdinaryCase.UNANSWERED_DETACH, before = priorCard)
             waitFor("row absent", 5000, { barDiag() }) { !controlsCardOn(StreamService.NOTIF_ID) }
             org.junit.Assert.assertEquals("no clear credited before explicit replay or recovery", beforeClear,
                 com.bingemote.PlaybackCardDismissal.dismissedThrough(ctx))
@@ -1088,8 +1143,9 @@ class StreamControlsCardTest {
             val lease = checkNotNull(sharedSwipeFrame())
             assertFalse(lease.ongoing)
             ShadeFixture.swipeAcrossBody(device, selected)
-            assertTrue("leased controls disappear from the actual shade", device.wait(
-                androidx.test.uiautomator.Until.gone(ShadeFixture.rowSelector("Play", ctx.packageName)), 2500))
+            assertOrdinaryShadeGone("leased controls disappear from the actual shade", device.wait(
+                androidx.test.uiautomator.Until.gone(ShadeFixture.rowSelector("Play", ctx.packageName)), 2500),
+                OrdinaryCase.EXACT_LEASE, lease = lease)
             org.junit.Assert.assertEquals("SystemUI delivered the exact selected lease's authentic clear",
                 SharedClear(lease.serial, lease.generation), delivered.poll(3, java.util.concurrent.TimeUnit.SECONDS))
             waitFor("last allowed assertion has run but phase is settling", 8000, { barDiag() }) {
