@@ -52,12 +52,12 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.only != 'pc-e2e'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
-      - uses: gradle/actions/setup-gradle@d9c87d481d55275bb5441eef3fe0e46805f9ef70 # v3.5.0
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Unit tests
         run: ./gradlew --no-daemon testDebugUnitTest
@@ -130,8 +130,8 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.only != 'stage' || inputs.target == 'helper'
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.x
 
@@ -204,10 +204,10 @@ jobs:
       tested-installer-sha256: ${{ steps.runtime.outputs.tested-installer-sha256 }}
     steps: &binge_helper_e2e_steps
       # Full history: the upgrade-baseline build checks out the 1.7.11 ancestor below.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.x
 
@@ -294,7 +294,7 @@ jobs:
       # source-only push runs, where no published artifact exists yet.
       - name: Download the shipping installer (exact TestLab-bound bytes)
         if: ${{ inputs.shipping_run_id != '' && env.BINGE_PC_SHIPPING != '1' }}
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: BingeMote-PC
           path: helper/Shipping
@@ -377,7 +377,7 @@ jobs:
           $installer = @(Get-ChildItem 'helper/Shipping/BingeMote-PC-*.exe' -File)
           if ($installer.Count -ne 1 -or $env:TESTED_INSTALLER_SHA256 -notmatch '^[0-9a-f]{64}$') { throw 'Missing unique tested installer or digest' }
           if ((Get-FileHash -LiteralPath $installer[0].FullName -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:TESTED_INSTALLER_SHA256) { throw 'Installer differs from exact tested bytes' }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: env.BINGE_PC_SHIPPING == '1'
         with:
           name: BingeMote-PC
@@ -404,7 +404,7 @@ jobs:
     # BingeMote, so a clean "nothing found" run is the expected result.
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Test the scanner (clean, fixture detection, mocked failure, launcher)
         run: pwsh -File scripts/ordinary-synthetic-output.ps1 -Suite scanner-test
       - name: Check local scanner reports without uploading them
@@ -417,12 +417,12 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.only == 'all'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
-      - uses: gradle/actions/setup-gradle@d9c87d481d55275bb5441eef3fe0e46805f9ef70
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb
       - run: ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
       - name: Enable KVM
         run: |
@@ -464,12 +464,12 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || (inputs.only != 'pc-e2e' && inputs.only != 'stage' && inputs.only != 'verify')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
-      - uses: gradle/actions/setup-gradle@d9c87d481d55275bb5441eef3fe0e46805f9ef70 # v3.5.0
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
       - run: ./gradlew --no-daemon assembleDebug assembleDebugAndroidTest
       - name: Enable KVM
         run: |
@@ -494,9 +494,9 @@ jobs:
     if: always() && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { path: bm, fetch-depth: 0 }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { repository: '${{ github.repository_owner }}/Zephyr', path: zp, fetch-depth: 0 }
       - name: Shared-code release check (fail closed)
         env:
@@ -513,7 +513,7 @@ jobs:
       tested-installer-sha256: ${{ needs.helper-e2e-pc-publish.outputs.tested-installer-sha256 }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Required-job table (all must be success)
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
@@ -532,7 +532,7 @@ jobs:
     needs: [release-gate, zsync-gate]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { fetch-depth: 0 }
       - name: Evaluate the exact publish condition (read-only)
         env:
@@ -554,7 +554,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # Fail-closed publication guard, BEFORE anything else: re-checks both gates, the
       # dispatch shape, the computed tag syntax, the notes file and the remote tag state.
       - name: Publish guard (fail closed)
@@ -580,12 +580,12 @@ jobs:
               ([.assets[] | select(.name == $asset and .state == "uploaded" and .size > 0 and .browser_download_url == $url)] | length) == 1
             ' >/dev/null
           printf 'Matching PC release and installer are live: %s\n' "$pc_tag"
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v6
         if: inputs.target == 'app'
         with:
           distribution: temurin
           java-version: 17
-      - uses: gradle/actions/setup-gradle@d9c87d481d55275bb5441eef3fe0e46805f9ef70 # v3.5.0
+      - uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         if: inputs.target == 'app'
       - name: Build the Android shipping APK locally from the tested source
         if: inputs.target == 'app'
@@ -608,7 +608,7 @@ jobs:
           cp -- app/build/outputs/apk/release/app-release.apk "artifacts/BingeMote-Android-$V.apk"
       # Only PC needs a same-run Actions handoff; its Windows shipping E2E has
       # already checked these exact bytes before uploading them.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         if: inputs.target == 'helper'
         with:
           name: BingeMote-PC
