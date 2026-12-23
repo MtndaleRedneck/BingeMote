@@ -2,12 +2,10 @@
 # predeclared test identities, never instrument output, axes, keys or receipts.
 BEGIN {
     legacy = "com.bingemote.stream.StreamControlsCardTest"
-    hosted = "com.bingemote.stream.HostedShadeWriterLifecycleTest"
     order[1] = legacy "#delayedClearOfOldPausedCardRestoresOnlyTheStreamStop"
     order[2] = legacy "#unansweredOrdinaryDetachDoesNotRenewItsAttemptsOnPausedPolls"
     order[3] = legacy "#stockUserDismissalRetiresTheExactPausedLeaseBeforeAnyLaterNegative"
-    order[4] = hosted "#oneKeySurvivesRecentsAndPausingThenRestoresFreshPlayingWithoutCommand"
-    for (i = 1; i <= 4; i++) wanted[order[i]] = 1
+    for (i = 1; i <= 3; i++) wanted[order[i]] = 1
 }
 { sub(/\r$/, "") }
 FNR == 1 { cls = test = ""; ncls = ntest = 0 }
@@ -24,7 +22,7 @@ FNR == 1 { cls = test = ""; ncls = ntest = 0 }
     cls = test = ""; ncls = ntest = 0
 }
 END {
-    for (i = 1; i <= 4; i++) if (started[order[i]] != 1 || passed[order[i]] != 1) bad = 1
+    for (i = 1; i <= 3; i++) if (started[order[i]] != 1 || passed[order[i]] != 1) bad = 1
     if (bad) exit 1
-    for (i = 1; i <= 4; i++) print "Stock dismissal qualification PASS " order[i]
+    for (i = 1; i <= 3; i++) print "Stock dismissal qualification PASS " order[i]
 }

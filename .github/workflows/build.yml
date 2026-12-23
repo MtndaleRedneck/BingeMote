@@ -517,15 +517,15 @@ jobs:
           [ "$REQUESTED_RESTAGE" = false ]
           [ -z "$SHIPPING_RUN$SHIPPING_ASSET$SHIPPING_SHA" ]
       - uses: actions/checkout@v4
-        with: { path: bm, fetch-depth: 0, persist-credentials: false, ref: 9796b01a586797081268e218d33ed80fe6945fff }
+        with: { path: bm, fetch-depth: 0, persist-credentials: false, ref: a472a5f6a16c09bff67c00e994bfe2d9fa6a19a5 }
       - uses: actions/checkout@v4
         with: { repository: '${{ github.repository_owner }}/Zephyr', path: zp, fetch-depth: 0, persist-credentials: false, ref: b3771acf8e6fe5c2a075533ba0df70c8eddbb70b }
       - name: Check the exact pair in both directions (qualification only)
         run: |
           set -euo pipefail
-          [ "$(git -C bm rev-parse HEAD)" = 9796b01a586797081268e218d33ed80fe6945fff ]
+          [ "$(git -C bm rev-parse HEAD)" = a472a5f6a16c09bff67c00e994bfe2d9fa6a19a5 ]
           [ "$(git -C zp rev-parse HEAD)" = b3771acf8e6fe5c2a075533ba0df70c8eddbb70b ]
-          printf 'Pair-pinned qualification only: run %s, BingeMote %s, Zephyr %s\n' "$GITHUB_SHA" 9796b01a586797081268e218d33ed80fe6945fff b3771acf8e6fe5c2a075533ba0df70c8eddbb70b
+          printf 'Pair-pinned qualification only: run %s, BingeMote %s, Zephyr %s\n' "$GITHUB_SHA" a472a5f6a16c09bff67c00e994bfe2d9fa6a19a5 b3771acf8e6fe5c2a075533ba0df70c8eddbb70b
           bash zp/tools/zsync/release-check.sh --side bm --target app --bm "$GITHUB_WORKSPACE/bm" --zp "$GITHUB_WORKSPACE/zp"
           bash zp/tools/zsync/release-check.sh --side bm --target pc --bm "$GITHUB_WORKSPACE/bm" --zp "$GITHUB_WORKSPACE/zp"
           bash zp/tools/zsync/release-check.sh --side zp --target app --bm "$GITHUB_WORKSPACE/bm" --zp "$GITHUB_WORKSPACE/zp"
