@@ -3,11 +3,12 @@
 set -uo pipefail
 REQ=(android helper helper-e2e scanner-test focused-ui screenshots)
 mk() { # $1 = job to override, $2 = its result ("" = all success, "OMIT" = job absent)
-  python3 - "$1" "$2" <<'PY'
+  python3 - "$1" "$2" "${REQ[2]}" <<'PY'
 import json, sys
-jobs = ["android","helper","helper-e2e","scanner-test","focused-ui","screenshots"]
+jobs = ["android","helper",sys.argv[3],"scanner-test","focused-ui","screenshots"]
 d = {j: {"result": "success"} for j in jobs}
 j, r = sys.argv[1], sys.argv[2]
+assert len(jobs) == 6
 if j:
     if r == "OMIT": d.pop(j)
     else: d[j]["result"] = r
@@ -30,6 +31,12 @@ expect block screenshots skipped
 expect block scanner-test failure
 expect block helper-e2e OMIT
 expect block android failure
+REQ[2]=helper-e2e-pc-publish
+expect pass "" ""
+expect block helper-e2e-pc-publish OMIT
+expect block helper-e2e-pc-publish failure
+expect block helper-e2e-pc-publish skipped
+REQ[2]=helper-e2e
 python3 scripts/release-gate-structure.py || fail=1
 mk "" "" | RUN_ATTEMPT=2 bash scripts/release-gate.sh "${REQ[@]}" >/dev/null 2>&1 && { echo "BAD  rerun attempt 2 passed"; fail=1; } || echo "ok   all-success but run_attempt=2 -> blocked"
 mk "" "" | env -u RUN_ATTEMPT bash scripts/release-gate.sh "${REQ[@]}" >/dev/null 2>&1 && { echo "BAD  unset attempt passed"; fail=1; } || echo "ok   all-success but run_attempt unset -> blocked"
