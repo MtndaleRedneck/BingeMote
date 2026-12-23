@@ -1,5 +1,12 @@
 set -euo pipefail
 mkdir -p focused-ui
+if [ "${BINGE_ORDINARY_STOCK_QUALIFICATION:-0}" = 1 ]; then
+  [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 34 ] &&
+  [ "$(adb shell getprop ro.hardware | tr -d '\r')" = ranchu ] &&
+  [ "$(adb shell getprop ro.product.cpu.abi | tr -d '\r')" = x86_64 ] || {
+    echo 'Stock dismissal qualification requires the exact API 34 emulator'; exit 1;
+  }
+fi
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 adb install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
 # Clear only our own FailureDumpRule/test-failure outputs (any extension) so anything
@@ -155,7 +162,11 @@ for entry in com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipN
   want=${entry##*:}
   report="focused-ui/${class##*.}.txt"
   adb shell am force-stop com.bingemote
-  if adb shell am instrument -w -r -e class "$class" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee "$report"; then
+  stock_args=()
+  if [[ "${BINGE_ORDINARY_STOCK_QUALIFICATION:-0}" == 1 && "$class" == com.bingemote.stream.StreamControlsCardTest ]]; then
+    stock_args=(-e stockShadeQualification true)
+  fi
+  if adb shell am instrument -w -r -e class "$class" "${stock_args[@]}" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee "$report"; then
     :
   else
     suite_rc=$?
