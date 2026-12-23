@@ -1,4 +1,11 @@
 set -euo pipefail
+# The wrapper projects only fixed enum records from this separate runner file.
+verdict() {
+  if [ -n "${BINGE_FOCUSED_VERDICTS:-}" ]; then
+    printf '%s %s\n' "$1" "$2" >>"$BINGE_FOCUSED_VERDICTS" || :
+  fi
+}
+verdict fixture started
 mkdir -p focused-ui
 if [ "${BINGE_ORDINARY_STOCK_QUALIFICATION:-0}" = 1 ]; then
   [ "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 34 ] &&
@@ -34,6 +41,8 @@ adb exec-out cat /sdcard/focused-ui.xml > focused-ui/reconnect.xml
 FOCUSED_CLASS_COUNTS='com.bingemote.AutomaticOnlySetupTest:5,com.bingemote.AutoSetupCheckTest:19,com.bingemote.HelperMoveFixtureTest:1,com.bingemote.ImmediateFlipTest:14,com.bingemote.DisconnectedPlaybackTest:3,com.bingemote.HapticTickTest:4,com.bingemote.DisconnectedHomeUiTest:3,com.bingemote.SettingsScrollNavTest:1,com.bingemote.HeaderGeometryTest:4'
 FOCUSED_CLASSES=$(printf '%s' "$FOCUSED_CLASS_COUNTS" | sed -E 's/:[0-9]+//g')
 FOCUSED_PIPE_RC=0
+verdict fixture ready
+verdict focused54 started
 adb shell am instrument -w -r -e class "$FOCUSED_CLASSES" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee focused-ui/tests.txt || { FOCUSED_PIPE_RC=$?; echo "INSTRUMENT DIAG: adb/instrument pipeline failed (rc=$FOCUSED_PIPE_RC) - partial output above"; }
 # Verified pull from the app's files dir (where FailureDumpRule and the setup tests
 # write, via getExternalFilesDir): temp name, per-type signature check, keep-or-log.
@@ -91,6 +100,7 @@ pull_failure_dumps() {
 }
 pull_failure_dumps focused-ui
 
+verdict post54-capture started
 adb shell am force-stop com.bingemote
 adb shell am start -n com.bingemote/.MainActivity --es screen main --es lockcontrols true
 sleep 8
@@ -101,6 +111,7 @@ adb shell cmd statusbar expand-notifications
 sleep 3
 adb exec-out screencap -p > focused-ui/status-icon-shade.png
 adb shell cmd statusbar collapse
+verdict post54-capture ready
 # Strict summary: exactly the expected count, and no failure markers anywhere.
 # EXPECTED_TESTS is pinned from SOURCE ENUMERATION of the 9 classes named in the
 # -e class list above (never derived from a run's own summary, which could hide
@@ -120,9 +131,11 @@ NOTIFICATION_GATE_FAILED=0
 # Neither a counted summary nor a zero adb exit proves normal runner completion.
 classify_raw() { awk -v want="$2" -v expected_class="${3:-}" -v expected_scope="${4:-}" -f "$(dirname "$0")/classify-raw-instrumentation.awk" "$1"; }
 if [ "$FOCUSED_PIPE_RC" -ne 0 ]; then
+  verdict focused54 transport-error
   echo "FOCUSED-UI GATE FAIL: runner pipeline failed (rc=$FOCUSED_PIPE_RC)"; exit 1
 fi
 focused_result=$(classify_raw focused-ui/tests.txt "$EXPECTED_TESTS" "" "$FOCUSED_CLASS_COUNTS")
+verdict focused54 "$focused_result"
 case "$focused_result" in
   pass|assertion-red) ;;
   *) echo "FOCUSED-UI GATE FAIL: runner output is incomplete, inconsistent, or not an assertion failure"; exit 1 ;;
@@ -136,7 +149,9 @@ if [ "$focused_result" = assertion-red ]; then
   else
     echo "CLEAR RETRY DIAG: initial disconnect files could not be cleared"
   fi
+  verdict known-flake-retry started
   if FOCUSED_RAW_RETRY=1 bash "$(dirname "$0")/flake-retry.sh" focused-ui/tests.txt focused-ui/flake-retry.txt "$EXPECTED_TESTS"; then
+    verdict known-flake-retry pass
     FLAKE_RETRIED=1; echo "FOCUSED-UI NOTE: known flake(s) passed on retry; see focused-ui/flake-retry.txt"
   else
     retry_rc=$?
@@ -144,8 +159,10 @@ if [ "$focused_result" = assertion-red ]; then
       pull_failure_dumps focused-ui/retry
     fi
     if [ "$retry_rc" -ne 42 ]; then
+      verdict known-flake-retry incomplete
       echo "FOCUSED-UI GATE FAIL: retry incomplete or transport failed (rc=$retry_rc)"; exit 1
     fi
+    verdict known-flake-retry assertion-red
     echo "FOCUSED-UI GATE FAIL: complete assertion failure, not cleared by the existing retry allowance"
     FOCUSED_GATE_FAILED=1
   fi
@@ -161,23 +178,25 @@ for entry in com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipN
   class=${entry%:*}
   want=${entry##*:}
   report="focused-ui/${class##*.}.txt"
+  verdict "$class" started
   adb shell am force-stop com.bingemote
   stock_args=()
-  if [ "${BINGE_ORDINARY_STOCK_QUALIFICATION:-0}" = 1 ]; then
-    case "$class" in
-      com.bingemote.stream.StreamControlsCardTest|com.bingemote.stream.HostedShadeWriterLifecycleTest)
-        stock_args=(-e stockShadeQualification true) ;;
-    esac
+  # The full hosted class retains its ordinary debug fixture. Its exact real
+  # dismissal case separately gates the production-flag run on a fresh emulator.
+  if [[ "${BINGE_ORDINARY_STOCK_QUALIFICATION:-0}" == 1 && "$class" == com.bingemote.stream.StreamControlsCardTest ]]; then
+    stock_args=(-e stockShadeQualification true)
   fi
   if adb shell am instrument -w -r -e class "$class" "${stock_args[@]}" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee "$report"; then
     :
   else
     suite_rc=$?
+    verdict "$class" transport-error
     pull_failure_dumps focused-ui
     echo "NOTIFICATION-RUNTIME GATE FAIL: $class runner pipeline failed (rc=$suite_rc)"
     exit 1
   fi
   suite_result=$(classify_raw "$report" "$want" "$class")
+  verdict "$class" "$suite_result"
   case "$suite_result" in
     pass) ;;
     assertion-red)

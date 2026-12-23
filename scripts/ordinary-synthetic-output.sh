@@ -14,14 +14,21 @@ case "$suite:${2:-}" in
 esac
 umask 077
 runner_log=$(mktemp)
-trap 'rm -f "$runner_log"' EXIT
+runner_verdicts=$(mktemp)
+trap 'rm -f "$runner_log" "$runner_verdicts"' EXIT
 rc=0
-BINGE_ORDINARY_STOCK_QUALIFICATION="$stock" bash "$here/$suite.sh" >"$runner_log" 2>&1 || rc=$?
+BINGE_FOCUSED_VERDICTS="$runner_verdicts" BINGE_ORDINARY_STOCK_QUALIFICATION="$stock" bash "$here/$suite.sh" >"$runner_log" 2>&1 || rc=$?
 if [ "$stock" = 1 ] && [ "$rc" = 0 ]; then
     if ! awk -f "$here/qualify-named-stock-dismissals.awk" \
-        focused-ui/StreamControlsCardTest.txt focused-ui/HostedShadeWriterLifecycleTest.txt 2>>"$runner_log"; then
-        printf '%s\n' 'Named stock-dismissal qualification did not have all four exact pass records'
+        focused-ui/StreamControlsCardTest.txt 2>>"$runner_log"; then
+        printf '%s\n' 'Named stock-dismissal qualification did not have all three exact legacy pass records'
         rc=1
+    fi
+fi
+if [ "$suite" = focused-ui ]; then
+    # Always publish the fixed diagnostics, but never let projection change a gate exit.
+    if ! python3 "$here/project-focused-verdicts.py" "$runner_verdicts" focused-ui 2>>"$runner_log"; then
+        printf '%s\n' 'Focused diagnostics unavailable (raw output withheld)'
     fi
 fi
 printf 'Ordinary Android suite %s: exit %d (raw output withheld)\n' "$suite" "$rc"
