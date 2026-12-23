@@ -174,7 +174,11 @@ fi
 
 # Release regression coverage for the actual shade, owned/mixer actions, stream
 # fallback and retired Stop. Run separately: these have no flake allowance.
-for entry in com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipNotificationTest:2 com.bingemote.stream.StreamControlsCardTest:15 com.bingemote.stream.StreamServiceLifecycleTest:1 com.bingemote.stream.HostedShadeWriterLifecycleTest:14; do
+suites=(com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipNotificationTest:2 com.bingemote.stream.StreamControlsCardTest:15 com.bingemote.stream.StreamServiceLifecycleTest:1 com.bingemote.stream.HostedShadeWriterLifecycleTest:14)
+if [ "${BINGE_STOCK_PHASE_ONLY:-0}" = 1 ]; then
+  suites=(com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipNotificationTest:2 com.bingemote.stream.StreamControlsCardTest:3)
+fi
+for entry in "${suites[@]}"; do
   class=${entry%:*}
   want=${entry##*:}
   report="focused-ui/${class##*.}.txt"
@@ -186,7 +190,12 @@ for entry in com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipN
   if [[ "${BINGE_ORDINARY_STOCK_QUALIFICATION:-0}" == 1 && "$class" == com.bingemote.stream.StreamControlsCardTest ]]; then
     stock_args=(-e stockShadeQualification true)
   fi
-  if adb shell am instrument -w -r -e class "$class" "${stock_args[@]}" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee "$report"; then
+  selector="$class"
+  if [[ "${BINGE_STOCK_PHASE_ONLY:-0}" == 1 && "$class" == com.bingemote.stream.StreamControlsCardTest ]]; then
+    selector="$class#delayedClearOfOldPausedCardRestoresOnlyTheStreamStop,$class#unansweredOrdinaryDetachDoesNotRenewItsAttemptsOnPausedPolls,$class#stockUserDismissalRetiresTheExactPausedLeaseBeforeAnyLaterNegative"
+    stock_args+=(-e stockPhaseDiagnostics true)
+  fi
+  if adb shell am instrument -w -r -e class "$selector" "${stock_args[@]}" com.bingemote.test/androidx.test.runner.AndroidJUnitRunner | tee "$report"; then
     :
   else
     suite_rc=$?

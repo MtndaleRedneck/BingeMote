@@ -46,6 +46,7 @@ import kotlin.concurrent.thread
 @RunWith(AndroidJUnit4::class)
 class StreamControlsCardTest {
     @get:org.junit.Rule val failureDump = FailureDumpRule()
+    @get:org.junit.Rule val stockPhaseWitness = StockPhaseWitness.rule()
     private val ctx get() = InstrumentationRegistry.getInstrumentation().targetContext
 
     /** Every real bar post, via the service's own probe; read in failure diags. */
@@ -106,6 +107,7 @@ class StreamControlsCardTest {
 
     private data class StockDismissAttempt(val key: String, val requestedAt: Long) {
         fun requireUserRemoval(device: androidx.test.uiautomator.UiDevice, observedBy: Long) {
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.OS_REASON_2)
             assertTrue("Android recorded reason-2 removal of the exact selected Paused key",
                 StockShadeUserDismissal.sawExactUserRemoval(device, key, requestedAt, observedBy))
         }
@@ -117,6 +119,7 @@ class StreamControlsCardTest {
         lease: SharedSwipeFrame,
         uncredited: () -> Boolean
     ): StockDismissAttempt? {
+        StockPhaseWitness.mark(StockPhaseWitness.Phase.ROW_READY)
         val shadeRow = ShadeFixture.row(device, "Play", packageName = ctx.packageName)
         if (InstrumentationRegistry.getArguments().getString("stockShadeQualification") != "true") {
             ShadeFixture.swipeAcrossBody(device, shadeRow)
@@ -235,18 +238,24 @@ class StreamControlsCardTest {
             }
             poll()
             waitFor("initial Paused controls on shared ID", 5000, { barDiag() }) { controlsCardOn(StreamService.NOTIF_ID) }
-            device.openNotification()
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.SHADE_OPEN)
+            val shadeOpenedForWitness = device.openNotification()
+            if (!shadeOpenedForWitness) StockPhaseWitness.mark(StockPhaseWitness.Phase.SHADE_OPEN_FALSE)
             poll() // keep the intentionally Paused starting row fresh through the real strike
             val beforeClear = com.bingemote.PlaybackCardDismissal.dismissedThrough(ctx)
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.READ_LEASE)
             val preDismissLease = checkNotNull(sharedSwipeFrame())
             val priorDelete = preDismissLease.delete
             val replayPrior = com.bingemote.PlaybackCardDismissal.holdNaturalForTest(ctx, priorDelete)
             val dismissal = dismissPausedForAcceptance(inst, device, preDismissLease) {
                 com.bingemote.PlaybackCardDismissal.dismissedThrough(ctx) == beforeClear
             }
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.SHADE_GONE)
             assertTrue("old Paused controls disappear from the real shade", device.wait(
                 androidx.test.uiautomator.Until.gone(ShadeFixture.rowSelector("Play", ctx.packageName)), 2500))
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.OLD_CONTROLS_ABSENT)
             waitFor("original controls are absent", 5000, { barDiag() }) { !controlsCardOn(StreamService.NOTIF_ID) }
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.HELD_UNCREDITED)
             org.junit.Assert.assertEquals("no clear credited before explicit replay or recovery", beforeClear,
                 com.bingemote.PlaybackCardDismissal.dismissedThrough(ctx))
 
@@ -254,6 +263,7 @@ class StreamControlsCardTest {
 
             // Recreate immediately, with no old-instance Playing repair poll and no
             // accepted user delete yet. A new Playing row does not prove the old callback ran.
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.RECOVERY)
             ctx.stopService(bar)
             waitFor("old controls ended", 5000, { barDiag() }) { !MediaControlsService.testServiceAlive }
             waitFor("ordinary detach phase ends", 5000, { barDiag() }) { !StreamService.controlsReplacementBlocked() }
@@ -276,6 +286,7 @@ class StreamControlsCardTest {
             dismissal?.requireUserRemoval(device, observedBy)
             org.junit.Assert.assertEquals("the natural delete stayed held after native removal was confirmed",
                 beforeClear, com.bingemote.PlaybackCardDismissal.dismissedThrough(ctx))
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.REPLAY)
             replayPrior.send()
             assertTrue("old delete was delivered to the receiver", received.await(5, java.util.concurrent.TimeUnit.SECONDS))
             org.junit.Assert.assertEquals("old delete remains evidence about only the older card", true, disposition.get())
@@ -362,6 +373,7 @@ class StreamControlsCardTest {
             bound = null
             stop.click()
             waitFor("visible Stop ends the actual stream", 5000, { barDiag() }) { !StreamService.serving }
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.CLEANUP)
         } finally {
             device.pressHome()
             MediaControlsService.includeQueuedControlsForTest = false
@@ -596,9 +608,12 @@ class StreamControlsCardTest {
             waitFor("controls ready", 5000, { barDiag() }) { MediaControlsService.requestObservedPoll != null }
             poll()
             waitFor("Paused controls on shared ID", 5000, { barDiag() }) { controlsCardOn(StreamService.NOTIF_ID) }
-            device.openNotification()
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.SHADE_OPEN)
+            val shadeOpenedForWitness = device.openNotification()
+            if (!shadeOpenedForWitness) StockPhaseWitness.mark(StockPhaseWitness.Phase.SHADE_OPEN_FALSE)
             poll() // do not confuse fixture aging during shade setup with user dismissal
             val beforeClear = com.bingemote.PlaybackCardDismissal.dismissedThrough(ctx)
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.READ_LEASE)
             val preDismissLease = checkNotNull(sharedSwipeFrame())
             com.bingemote.PlaybackCardDismissal.holdNaturalForTest(ctx, preDismissLease.delete)
             // Disappearance (including expiry during the UI wait) can spend
@@ -608,13 +623,17 @@ class StreamControlsCardTest {
             val dismissal = dismissPausedForAcceptance(inst, device, preDismissLease) {
                 com.bingemote.PlaybackCardDismissal.dismissedThrough(ctx) == beforeClear
             }
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.SHADE_GONE)
             assertTrue("the dismissed control is no longer visible in the shade", device.wait(
                 androidx.test.uiautomator.Until.gone(ShadeFixture.rowSelector("Play", ctx.packageName)), 5000))
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.OLD_CONTROLS_ABSENT)
             waitFor("row absent", 5000, { barDiag() }) { !controlsCardOn(StreamService.NOTIF_ID) }
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.HELD_UNCREDITED)
             org.junit.Assert.assertEquals("no clear credited before explicit replay or recovery", beforeClear,
                 com.bingemote.PlaybackCardDismissal.dismissedThrough(ctx))
             val observedBy = System.currentTimeMillis()
             poll()
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.RECOVERY)
             waitFor("ordinary unanswered phase finished", 8000, { barDiag() }) {
                 !StreamService.controlsReplacementBlocked() && StreamService.testEvents.count { it == "stop-first-attempt" } == 3
             }
@@ -630,6 +649,7 @@ class StreamControlsCardTest {
             dismissal?.requireUserRemoval(device, observedBy)
             org.junit.Assert.assertEquals("held natural delete stayed uncredited through native removal and all later polls",
                 beforeClear, com.bingemote.PlaybackCardDismissal.dismissedThrough(ctx))
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.CLEANUP)
         } finally {
             device.pressHome()
             StreamService.testDropStopAssertions = 0
@@ -1130,20 +1150,26 @@ class StreamControlsCardTest {
             val delivered = java.util.concurrent.LinkedBlockingQueue<SharedClear>()
             MediaControlsService.deleteDispositionForTest = { if (it) delivered.add(acceptedSharedClear()) }
             StreamService.testEvents.removeAll { it == "stop-first-attempt" || it == "owner-exit-queued" }
-            device.openNotification()
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.SHADE_OPEN)
+            val shadeOpenedForWitness = device.openNotification()
+            if (!shadeOpenedForWitness) StockPhaseWitness.mark(StockPhaseWitness.Phase.SHADE_OPEN_FALSE)
             poll() // refresh the Paused row before its real, unheld SystemUI clear
             waitFor("one exact dismissible Paused lease", 5000, { barDiag() }) {
                 ids() == listOf(StreamService.NOTIF_ID) && controlsCardOn(StreamService.NOTIF_ID) &&
                     card(StreamService.NOTIF_ID)?.flags?.and(android.app.Notification.FLAG_ONGOING_EVENT) == 0
             }
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.READ_LEASE)
             val lease = checkNotNull(sharedSwipeFrame())
             assertFalse(lease.ongoing)
             assertTrue("no accepted clear before the stimulus", delivered.isEmpty())
             val dismissal = dismissPausedForAcceptance(inst, device, lease) { delivered.isEmpty() }
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.SHADE_GONE)
             assertTrue("leased controls disappear from the actual shade", device.wait(
                 androidx.test.uiautomator.Until.gone(ShadeFixture.rowSelector("Play", ctx.packageName)), 2500))
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.NATURAL_RECEIPT)
             org.junit.Assert.assertEquals("SystemUI delivered the exact selected lease's authentic clear",
                 SharedClear(lease.serial, lease.generation), delivered.poll(3, java.util.concurrent.TimeUnit.SECONDS))
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.RECOVERY)
             waitFor("last allowed assertion has run but phase is settling", 8000, { barDiag() }) {
                 StreamService.controlsReplacementBlocked() && StreamService.testEvents.count { it == "stop-first-attempt" } == 3
             }
@@ -1172,6 +1198,7 @@ class StreamControlsCardTest {
             assertTrue("no second accepted clear", delivered.isEmpty())
             org.junit.Assert.assertEquals(3, StreamService.testEvents.count { it == "stop-first-attempt" })
             dismissal?.requireUserRemoval(device, observedBy)
+            StockPhaseWitness.mark(StockPhaseWitness.Phase.CLEANUP)
         } finally {
             device.pressHome()
             StreamService.testStopFirstSettleMs = 450L

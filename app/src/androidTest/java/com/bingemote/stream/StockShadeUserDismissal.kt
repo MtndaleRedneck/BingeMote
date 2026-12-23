@@ -18,7 +18,9 @@ internal object StockShadeUserDismissal {
     fun dismissExactPausedRow(inst: Instrumentation, pkg: String, stillExact: () -> Boolean): Long {
         check(isQualifiedHostedFixture(pkg))
         val automation = inst.uiAutomation
+        StockPhaseWitness.mark(StockPhaseWitness.Phase.SELECT_LEASE)
         check(stillExact()) { "The selected notification lease changed before the SystemUI lookup" }
+        StockPhaseWitness.mark(StockPhaseWitness.Phase.FIND_ROW)
         val roots = linkedSetOf<AccessibilityNodeInfo>()
         automation.rootInActiveWindow?.let { roots.add(it) }
         val windows = automation.windowsOnAllDisplays
@@ -30,19 +32,23 @@ internal object StockShadeUserDismissal {
             .flatMap { root -> pausedControls(root, controlId).mapNotNull(::notificationRow) }
             .distinct()
         val row = checkNotNull(rows.singleOrNull()) { "No unique visible SystemUI Paused row" }
+        StockPhaseWitness.mark(StockPhaseWitness.Phase.REFRESH_ROW)
         check(row.refresh() && row.isVisibleToUser && row.viewIdResourceName == ROW_ID &&
             pausedControls(row, controlId).size == 1) {
             "The exact visible SystemUI row changed before dismissal"
         }
+        StockPhaseWitness.mark(StockPhaseWitness.Phase.CHECK_DISMISS_ACTION)
         check(row.actionList.any { it.id == AccessibilityNodeInfo.ACTION_DISMISS }) {
             "The exact visible Paused row does not advertise SystemUI dismissal"
         }
         check(stillExact()) { "The selected notification lease changed before SystemUI dismissal" }
+        StockPhaseWitness.mark(StockPhaseWitness.Phase.CHECK_ACTIVE_WINDOW)
         val active = automation.rootInActiveWindow
         check(active != null && active.refresh() && active.windowId == row.windowId &&
             active.packageName?.toString() == "com.android.systemui") {
             "The exact row is not in the refreshed active SystemUI window"
         }
+        StockPhaseWitness.mark(StockPhaseWitness.Phase.DISPATCH)
         val requestedAt = System.currentTimeMillis()
         check(row.performAction(AccessibilityNodeInfo.ACTION_DISMISS)) { "SystemUI rejected row dismissal" }
         return requestedAt
