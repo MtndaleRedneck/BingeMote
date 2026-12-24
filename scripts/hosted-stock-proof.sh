@@ -29,6 +29,13 @@ verdict=$(awk -v want=1 -v expected_class="$class" -v expected_test="$method" \
     -f scripts/classify-raw-instrumentation.awk "$raw")
 case "$verdict" in
     pass) printf '%s\n' 'Hosted stock dismissal proof: exact one-case pass' ;;
-    assertion-red) printf '%s\n' 'Hosted stock dismissal proof: exact one-case assertion failure'; exit 1 ;;
+    assertion-red)
+        # Read the existing ephemeral report only after the original failure was
+        # decided. The projector cannot change the gate verdict or expose raw output.
+        if ! python3 scripts/project-hosted-stock-assertion.py "$raw" 2>>"$raw"; then
+            printf '%s\n' 'Hosted stock assertion classification unavailable (raw output withheld)'
+        fi
+        printf '%s\n' 'Hosted stock dismissal proof: exact one-case assertion failure'
+        exit 1 ;;
     *) printf '%s\n' 'Hosted stock dismissal proof: incomplete instrumentation result'; exit 1 ;;
 esac
