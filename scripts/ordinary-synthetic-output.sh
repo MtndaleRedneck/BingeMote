@@ -39,6 +39,12 @@ if [ "$suite" = focused-ui ]; then
     if ! python3 "$here/project-focused-verdicts.py" "$runner_verdicts" focused-ui 2>>"$runner_log"; then
         printf '%s\n' 'Focused diagnostics unavailable (raw output withheld)'
     fi
+    tap_report=focused-ui/com.bingemote.NotificationTapMatrixTest.txt
+    if [ -s "$tap_report" ]; then
+        if ! python3 "$here/project-tap-matrix-diagnostic.py" "$tap_report" 2>>"$runner_log"; then
+            printf '%s\n' 'Tap named projection incomplete (raw output withheld)'
+        fi
+    fi
 fi
 printf 'Ordinary Android suite %s: exit %d (raw output withheld)\n' "$suite" "$rc"
 exit "$rc"
