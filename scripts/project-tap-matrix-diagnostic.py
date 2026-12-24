@@ -1,6 +1,7 @@
 """Project only exact test identity, fixed outcome, and bounded source line number."""
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 klass = 'com.bingemote.NotificationTapMatrixTest'
@@ -42,6 +43,40 @@ for line in lines:
         elif trace_name is not None and line.strip():
             blocks[trace_name][-1].append(line)
 
+# Only this exact method and its authored waits are in scope for device evidence.
+startup = 'startupAndStoppedPollDoNotPostUntilPlaybackIsVerified'
+await_names = {
+    'no playback notification': 'PREVIOUS_CARD_ABSENT',
+    'service ready startup': 'SERVICE_OBSERVER_READY',
+    'rendered controls card posted': 'FIRST_PAUSED_CARD_VISIBLE',
+}
+
+
+def project_startup_wait(attempt, site):
+    expect = 'java.lang.AssertionError: Timed out: '
+    assertion = attempt[0]
+    condition = assertion[len(expect):] if assertion.startswith(expect) else ''
+    label = await_names.get(condition)
+    if site == 'UNKNOWN' or 'fail("Timed out: $what")' != source[int(site) - 1].strip() or label is None:
+        print('Tap startup wait=UNKNOWN evidence=UNKNOWN')
+        return
+    # A fresh emulator ran this class. Only the exact named failure may own this
+    # file: multiple Tap failures could overwrite the same precondition capture.
+    evidence = 'RESULT_ONLY'
+    if sys.argv[2:] == ['--check-startup-capture'] and sum('-2' in codes for codes in records.values()) == 1:
+        try:
+            # Best-effort, read the first line only, after the original suite exit
+            # was saved. Never print the line, process error, or any device data.
+            got = subprocess.run(['adb', 'exec-out', 'head', '-n', '1',
+                '/sdcard/Android/data/com.bingemote/files/bm-precond-tapmatrix-await.txt'],
+                capture_output=True, timeout=5, check=False)
+            if got.returncode == 0 and got.stdout.rstrip(b'\r\n') == ('precondition timeout: ' + condition).encode('ascii'):
+                evidence = 'CAPTURE_AND_RESULT'
+        except (OSError, subprocess.SubprocessError):
+            pass
+    print(f'Tap startup wait={label} evidence={evidence}')
+
+
 valid = True
 for name in sorted(methods):
     record = records.get(name, [])
@@ -60,5 +95,10 @@ for name in sorted(methods):
                 site = m[1]
                 break
     print(f'Tap method={name} result={state} kind={kind} source_line={site}')
+    if name == startup and state == 'FAIL':
+        if kind == 'ASSERTION' and len(attempts) == 1 and attempts[0]:
+            project_startup_wait(attempts[0], site)
+        else:
+            print('Tap startup wait=UNKNOWN evidence=UNKNOWN')
     valid &= state in ('PASS', 'FAIL')
 sys.exit(0 if valid else 1)

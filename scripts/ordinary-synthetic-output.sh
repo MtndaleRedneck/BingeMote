@@ -41,7 +41,7 @@ if [ "$suite" = focused-ui ]; then
     fi
     tap_report=focused-ui/com.bingemote.NotificationTapMatrixTest.txt
     if [ -s "$tap_report" ]; then
-        if ! python3 "$here/project-tap-matrix-diagnostic.py" "$tap_report" 2>>"$runner_log"; then
+        if ! python3 "$here/project-tap-matrix-diagnostic.py" "$tap_report" --check-startup-capture 2>>"$runner_log"; then
             printf '%s\n' 'Tap named projection incomplete (raw output withheld)'
         fi
     fi
