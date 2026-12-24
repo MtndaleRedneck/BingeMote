@@ -178,6 +178,9 @@ for entry in com.bingemote.NotificationTapMatrixTest:23 com.bingemote.OwnershipN
   class=${entry%:*}
   want=${entry##*:}
   report="focused-ui/${class##*.}.txt"
+  if [ "$class" = com.bingemote.NotificationTapMatrixTest ]; then
+    report="focused-ui/$class.txt"
+  fi
   verdict "$class" started
   adb shell am force-stop com.bingemote
   stock_args=()
