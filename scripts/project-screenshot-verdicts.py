@@ -77,6 +77,44 @@ for f in Path('app/src/androidTest').rglob('*.kt'):
         last = cls[i+1].start() if i+1 < len(cls) else len(txt)
         methods = set(re.findall(r'@(?:org[.]junit[.])?Test\s+fun (\w+)\(',txt[m.end():last]))
         if methods: inventory[m[1]] = (methods,f.name,len(txt.splitlines()))
+
+# The named setup test includes multiline viewport/gesture trace text in some
+# assertion messages. Wait for an actual top-level JUnit assert frame rather
+# than abandoning the record at the first continuation line of its message.
+# Bound everything to this one failure entry and this exact authored method.
+setup_class = 'AutomaticOnlySetupTest'
+setup_method = 'pairEntryNeedsSelectedPcOrConfirmedAddress'
+entry_end = re.compile(r'\s*(?:[1-9][0-9]*\) |FAILURES!!!|Tests run:|INSTRUMENTATION_(?:CODE|RESULT|STATUS))')
+assert_frame = re.compile(r'\s*at (?:org[.]junit|junit[.]framework)[.]Assert[.][A-Za-z0-9_$]+\([^()]+\)\s*')
+java_frame = re.compile(r'\s*at [A-Za-z0-9_.$<>]+\([^()]+\)\s*')
+setup_frame = re.compile(r'\s*at com[.]bingemote[.]AutomaticOnlySetupTest(?:[.]' + setup_method + r'(?:\$[A-Za-z0-9_$]+)?|\$'
+    + setup_method + r'\$[A-Za-z0-9_$]+[.]invoke(?:Suspend)?)\(AutomaticOnlySetupTest[.]kt:([1-9][0-9]{0,3})\)\s*')
+setup_checks = (
+    (144, 175, 'DEMO_SELECTION_REVEAL'), (176, 242, 'EDITOR_REVEAL'),
+    (243, 365, 'PRE_TYPE_VIEWPORT'), (366, 490, 'ADDRESS_EDIT'),
+    (491, 578, 'IME_OR_ADDRESS_READBACK'), (579, 629, 'SELECTION_CLEAR_OR_VISIBILITY'),
+    (630, 737, 'APP_WINDOW_INPUT_OR_REVEAL'), (738, 760, 'ADDRESS_CONFIRMATION'),
+    (761, 789, 'CONFIRMED_PAIR_REVEAL'), (790, 807, 'CONFIRMED_POSITIVE_CONTROL'),
+)
+
+
+def setup_site(block, nlines):
+    in_trace = False
+    for candidate in block:
+        if entry_end.match(candidate) or candidate.lstrip().startswith(('Caused by:', 'Suppressed:')):
+            break
+        if not in_trace:
+            in_trace = bool(assert_frame.fullmatch(candidate))
+            continue
+        if not java_frame.fullmatch(candidate):
+            break
+        m = setup_frame.fullmatch(candidate)
+        if m and int(m[1]) <= nlines:
+            return next(((m[1], label) for lo, hi, label in setup_checks if lo <= int(m[1]) <= hi), ('UNKNOWN', 'UNKNOWN'))
+    return 'UNKNOWN', 'UNKNOWN'
+
+
+setup_receipts = set()
 for filename, classes in inputs.items():
     path = Path('screenshots') / filename
     if not path.is_file(): continue
@@ -95,6 +133,9 @@ for filename, classes in inputs.items():
             if match and int(match[1]) <= nlines:
                 source = int(match[1]); break
         attempt = 'RETRY' if filename == 'automatic-setup-flake-retry.txt' else 'INITIAL'
+        if m[2] == setup_class and m[1] == setup_method and kind == 'ASSERTION':
+            source, checkpoint = setup_site(rec[i+2:i+130], nlines)
+            setup_receipts.add((attempt, source, checkpoint))
         raw_assertions.add((m[2],m[1],kind,basename,source,attempt))
 
 runtime = Path('screenshots/runtime-errors.txt')
@@ -105,4 +146,6 @@ for category, line, status in sorted(errors): print(f'Screenshot runner category
 for category in sorted(transport): print(f'Screenshot transport observed={category}')
 for cls, method, kind, basename, line, attempt in sorted(raw_assertions, key=lambda row:tuple(map(str,row))):
     print(f'Screenshot test class={cls} method={method} category={kind} source={basename} line={line} attempt={attempt}')
+for attempt, line, checkpoint in sorted(setup_receipts):
+    print(f'Screenshot setup checkpoint={checkpoint} line={line} attempt={attempt}')
 print('Screenshot evidence result=' + ('PASS' if rc == 0 else 'CLASSIFIED_FAILURE' if checks_seen or errors or raw_assertions else 'UNCLASSIFIED_FAILURE'))
