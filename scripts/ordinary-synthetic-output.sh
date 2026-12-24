@@ -17,7 +17,16 @@ runner_log=$(mktemp)
 runner_verdicts=$(mktemp)
 trap 'rm -f "$runner_log" "$runner_verdicts"' EXIT
 rc=0
-BINGE_FOCUSED_VERDICTS="$runner_verdicts" BINGE_ORDINARY_STOCK_QUALIFICATION="$stock" bash "$here/$suite.sh" >"$runner_log" 2>&1 || rc=$?
+if [ "$suite" = screenshots ]; then
+    # Keep raw data runner-local. Preserve only fixed categorized evidence before cleanup;
+    # the source suite's exit, checks, command order and fixtures remain unchanged.
+    BINGE_SCREENSHOT_DIAGNOSTIC_ENV=1 BASH_ENV="$here/screenshot-observer-env.sh" bash "$here/$suite.sh" >"$runner_log" 2>&1 || rc=$?
+    if ! python3 "$here/project-screenshot-verdicts.py" "$runner_log" "$here/screenshots.sh" "$rc" 2>>"$runner_log"; then
+        printf '%s\n' 'Screenshot evidence classification unavailable (raw output withheld)'
+    fi
+else
+    BINGE_FOCUSED_VERDICTS="$runner_verdicts" BINGE_ORDINARY_STOCK_QUALIFICATION="$stock" bash "$here/$suite.sh" >"$runner_log" 2>&1 || rc=$?
+fi
 if [ "$stock" = 1 ] && [ "$rc" = 0 ]; then
     if ! awk -f "$here/qualify-named-stock-dismissals.awk" \
         focused-ui/StreamControlsCardTest.txt 2>>"$runner_log"; then
