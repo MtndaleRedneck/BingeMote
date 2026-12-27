@@ -20,7 +20,6 @@ internal object PhoneSwitches {
     private val main by lazy { Handler(Looper.getMainLooper()) }
     private val holders = mutableSetOf<String>()
     private var receiver: BroadcastReceiver? = null
-    private var ringing = false
 
     fun canReadPhone(context: Context): Boolean =
         context.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
@@ -60,22 +59,18 @@ internal object PhoneSwitches {
         } else if (!wanted && current != null) {
             app.unregisterReceiver(current)
             receiver = null
-            ringing = false
         }
     }
 
     private fun onCallState(app: Context, state: String?) {
-        val now = state == TelephonyManager.EXTRA_STATE_RINGING
-        val started = now && !ringing
-        ringing = now
-        if (!started) return
+        if (state != TelephonyManager.EXTRA_STATE_RINGING) return
         Log.i("PhoneSwitches", "Phone is ringing, pausing")
         Thread {
-            // A movie that is changing can't be addressed yet, so try again while the phone rings.
-            for (attempt in 1..3) {
+            // A movie that is changing, or a PC screen that just woke, can't be paused yet, so try again while the phone rings.
+            for (attempt in 1..5) {
                 val done = runCatching { pauseOnce(Store(app)) }.getOrDefault(false)
                 if (done) break
-                Thread.sleep(700)
+                Thread.sleep(1000)
             }
         }.start()
     }
