@@ -20,6 +20,7 @@ internal object PhoneSwitches {
     private val main by lazy { Handler(Looper.getMainLooper()) }
     private val holders = mutableSetOf<String>()
     private var receiver: BroadcastReceiver? = null
+    private val pausing = java.util.concurrent.atomic.AtomicBoolean()
 
     fun canReadPhone(context: Context): Boolean =
         context.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
@@ -64,6 +65,8 @@ internal object PhoneSwitches {
 
     private fun onCallState(app: Context, state: String?) {
         if (state != TelephonyManager.EXTRA_STATE_RINGING) return
+        // One pause attempt at a time, however many times the system reports the ring.
+        if (!pausing.compareAndSet(false, true)) return
         Log.i("PhoneSwitches", "Phone is ringing, pausing")
         Thread {
             // A movie that is changing, or a PC screen that just woke, can't be paused yet, so try again while the phone rings.
@@ -72,6 +75,7 @@ internal object PhoneSwitches {
                 if (done) break
                 Thread.sleep(1000)
             }
+            pausing.set(false)
         }.start()
     }
 
