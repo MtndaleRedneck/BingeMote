@@ -1,3 +1,8 @@
+## v1.31.0 - (date stamped at publish)
+
+- New setting: pause the movie when your phone rings. It needs the phone permission.
+- New setting: keep your phone screen on.
+
 ## v1.30.0 - (date stamped at publish)
 
 - Play, pause and skip now work with whatever is playing on your PC, not just VLC. Needs BingeMote PC 1.23.0.

@@ -228,6 +228,8 @@ class MainActivity : ComponentActivity() {
         MediaControls.permissionRequest = { notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS) }
         super.onStart()
         MediaControls.activityStarted(this)
+        PhoneSwitches.hold(this, "app")
+        PhoneSwitches.applyScreen(this, store.keepScreenOn)
         if (::remote.isInitialized && store.setupDone) remote.start()
         MediaControlsService.activityTaskOpened()
         MediaControls.sync(this, store)
@@ -235,6 +237,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         MediaControls.activityStopped(this)
+        PhoneSwitches.release(this, "app")
         if (::remote.isInitialized) remote.stop()
         if (::remote.isInitialized) remote.releaseOwnedMouseButtons()
         super.onStop()

@@ -112,6 +112,14 @@ class Store internal constructor(
         get() = prefs.getBoolean("keepAwake", true)
         set(v) = prefs.edit().putBoolean("keepAwake", v).apply()
 
+    var pauseOnRing: Boolean
+        get() = prefs.getBoolean("pauseOnRing", false)
+        set(v) = prefs.edit().putBoolean("pauseOnRing", v).apply()
+
+    var keepScreenOn: Boolean
+        get() = prefs.getBoolean("keepScreenOn", false)
+        set(v) = prefs.edit().putBoolean("keepScreenOn", v).apply()
+
     var showVolumeOnPc: Boolean
         get() = prefs.getBoolean("showVolumeOnPc", true)
         set(v) = prefs.edit().putBoolean("showVolumeOnPc", v).apply()

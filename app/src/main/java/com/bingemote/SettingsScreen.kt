@@ -81,6 +81,7 @@ fun SettingsScreen(
     DisposableEffect(permissionLifecycle, context) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) notificationPermission = MediaControls.allowed(context)
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) pauseOnRing = store.pauseOnRing && PhoneSwitches.canReadPhone(context)
         }
         permissionLifecycle.addObserver(observer)
         onDispose { permissionLifecycle.removeObserver(observer) }
@@ -88,6 +89,22 @@ fun SettingsScreen(
     var showVolumeOnPc by remember { mutableStateOf(store.showVolumeOnPc) }
     var pickingMovies by remember { mutableStateOf(false) }
     var keepAwake by remember { mutableStateOf(store.keepAwake) }
+    var keepScreenOn by remember { mutableStateOf(store.keepScreenOn) }
+    var pauseOnRing by remember { mutableStateOf(store.pauseOnRing && PhoneSwitches.canReadPhone(context)) }
+    var phoneAskedAt by remember { mutableStateOf(0L) }
+    fun setPauseOnRing(on: Boolean) {
+        pauseOnRing = on
+        store.pauseOnRing = on
+        PhoneSwitches.sync(context)
+    }
+    val phonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        setPauseOnRing(granted)
+        // An answer this fast means Android showed nothing: it was refused for good.
+        if (!granted && android.os.SystemClock.elapsedRealtime() - phoneAskedAt < 400L) {
+            context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                android.net.Uri.fromParts("package", context.packageName, null)))
+        }
+    }
     if (permissionPopup) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { permissionPopup = false },
@@ -136,6 +153,21 @@ fun SettingsScreen(
             }
             Spacer(Modifier.height(4.dp))
             Text("Screen can still turn off. Minimized VLC sleeps normally.", color = Muted, fontSize = 11.3.sp)
+        }
+        Spacer(Modifier.height(14.dp))
+
+        SettingsSection("Phone") {
+            ToggleRow("Pause movie when phone rings", pauseOnRing, haptics) {
+                if (it && !PhoneSwitches.canReadPhone(context)) {
+                    phoneAskedAt = android.os.SystemClock.elapsedRealtime()
+                    phonePermission.launch(android.Manifest.permission.READ_PHONE_STATE)
+                } else setPauseOnRing(it)
+            }
+            Spacer(Modifier.height(10.dp))
+            ToggleRow("Keep phone screen on", keepScreenOn, haptics) {
+                keepScreenOn = it; store.keepScreenOn = it
+                (context as? android.app.Activity)?.let { activity -> PhoneSwitches.applyScreen(activity, it) }
+            }
         }
         Spacer(Modifier.height(14.dp))
 
