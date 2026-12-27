@@ -70,12 +70,15 @@ internal object PhoneSwitches {
         Log.i("PhoneSwitches", "Phone is ringing, pausing")
         Thread {
             // A movie that is changing, or a PC screen that just woke, can't be paused yet, so try again while the phone rings.
-            for (attempt in 1..5) {
-                val done = runCatching { pauseOnce(Store(app)) }.getOrDefault(false)
-                if (done) break
-                Thread.sleep(1000)
+            try {
+                for (attempt in 1..5) {
+                    val done = runCatching { pauseOnce(Store(app)) }.getOrDefault(false)
+                    if (done) break
+                    Thread.sleep(1000)
+                }
+            } finally {
+                pausing.set(false)
             }
-            pausing.set(false)
         }.start()
     }
 
