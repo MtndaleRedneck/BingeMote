@@ -1,12 +1,11 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
     namespace = "com.bingemote"
-    compileSdk = 35
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
     val prototypeCase = providers.gradleProperty("hostedShadePrototypeCase").isPresent
     val hostedShadeProduction = providers.gradleProperty("hostedShadeProduction").orNull
     if (prototypeCase) packaging.dex.useLegacyPackaging = true
@@ -18,8 +17,8 @@ android {
         applicationId = "com.bingemote"
         minSdk = 31
         targetSdk = 34
-        versionCode = 69
-        versionName = "1.28.2"
+        versionCode = 70
+        versionName = "1.29.0"
         testInstrumentationRunner = if (prototypeCase) "com.bingemote.stream.HostedShadeWriterOnlyRunner" else "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -85,28 +84,28 @@ dependencies {
     // resolves it for the shared instrumented classloader. A few KB; also
     // satisfies the existing strict 1.0.0 constraint natively.
     implementation("androidx.tracing:tracing:1.0.0")
-    implementation(platform("androidx.compose:compose-bom:2025.04.01"))
-    implementation("androidx.core:core-ktx:1.13.1")
-    implementation("androidx.activity:activity-compose:1.9.0")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
+    implementation("androidx.core:core-ktx:1.20.0")
+    implementation("androidx.activity:activity-compose:1.13.1")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.11.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0") // the live mouse WebSocket
+    implementation("com.squareup.okhttp3:okhttp:5.5.1") // the live mouse WebSocket
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.foundation:foundation")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.security:security-crypto:1.1.0")
-    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
-    androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
-    androidTestImplementation("androidx.test:runner:1.6.2")
-    androidTestImplementation("androidx.test:core:1.6.1")
+    testImplementation("com.squareup.okhttp3:mockwebserver:5.5.1")
+    androidTestImplementation("com.squareup.okhttp3:mockwebserver:5.5.1")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test:core:1.7.0")
     androidTestImplementation("junit:junit:4.13.2")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
     // Screenshot-rig only: drives the continuous hold-then-slide seek gesture as one touch.
     androidTestImplementation("junit:junit:4.13.2")
-    androidTestImplementation("androidx.test:core:1.6.1")
-    androidTestImplementation("androidx.test:runner:1.6.2")
-    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.3.0")
+    androidTestImplementation("androidx.test:core:1.7.0")
+    androidTestImplementation("androidx.test:runner:1.7.0")
+    androidTestImplementation("androidx.test.uiautomator:uiautomator:2.4.1")
 }

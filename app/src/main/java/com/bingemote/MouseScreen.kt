@@ -204,7 +204,7 @@ fun MouseScreen(remote: RemoteState, startKeyboardOpen: Boolean = false, onBack:
                         var twoFinger = false
                         var moved = false
                         var dragging = dragLatched // hold the button until the next tap
-                        var pinchDist = 0f
+                        var two: TwoFingerGesture? = null
                         var longPressFired = false
                         var sawSecond = false
                         val slop = viewConfiguration.touchSlop
@@ -224,40 +224,32 @@ fun MouseScreen(remote: RemoteState, startKeyboardOpen: Boolean = false, onBack:
                         }
 
                         var secondDownAt = 0L
+                        fun finger(c: androidx.compose.ui.input.pointer.PointerInputChange) = TwoFingerGesture.Finger(
+                            c.id.value, c.position.x, c.position.y, c.positionChange().x, c.positionChange().y, c.pressed,
+                        )
                         while (true) {
                             val event = awaitPointerEvent()
                             val pressed = event.changes.filter { it.pressed }
-                            if (pressed.size >= 2) {
+                            if (pressed.size >= 2 || twoFinger) {
                                 sawSecond = true
-                                if (!twoFinger) {
+                                if (two == null) {
                                     twoFinger = true
                                     lpJob?.cancel()
-                                    val a = pressed[0].position; val b = pressed[1].position
-                                    pinchDist = (a - b).getDistance()
+                                    two = TwoFingerGesture(slop, finger(pressed[0]), finger(pressed[1]))
                                     secondDownAt = System.currentTimeMillis()
-                                } else if (twoFinger) {
-                                    val a = pressed[0].position; val b = pressed[1].position
-                                    val newDist = (a - b).getDistance()
-                                    val moveA = pressed[0].positionChange()
-                                    val moveB = pressed[1].positionChange()
-                                    if (abs(newDist - pinchDist) > 12f) {
-                                        // Pinch: zoom on the PC via Ctrl+wheel. Bundled like moves,
-                                        // so a fast pinch can't queue a backlog that outlives the fingers.
-                                        synchronized(accLock) { accZoom += (newDist - pinchDist) / 6f }
+                                }
+                                // The starting event is fed too (the first finger may be moving), and
+                                // so are lifted fingers, so the last movement counts.
+                                two?.let { gesture ->
+                                    val out = gesture.onEvent(event.changes.map { finger(it) })
+                                    if (!gesture.tapAllowed) moved = true
+                                    // Bundled like moves: accumulate and let the sender flush, so a
+                                    // fast pinch can't queue a backlog and slow scrolling loses nothing.
+                                    if (out.zoom != 0f || out.scrollY != 0f) {
+                                        synchronized(accLock) { accZoom += out.zoom / 6f; accScroll += -out.scrollY / 4f }
                                         deltaSignal.trySend(Unit)
-                                        pinchDist = newDist
-                                        moved = true
-                                    } else {
-                                        // Two fingers moving together: scroll.
-                                        val avg = (moveA.y + moveB.y) / 2f
-                                        // Bundled like moves: accumulate and let the sender flush. The
-                                        // leftover fraction rides the next flush (or the lift flush), so
-                                        // slow careful scrolling loses nothing.
-                                        synchronized(accLock) { accScroll += -avg / 4f }
-                                        deltaSignal.trySend(Unit)
-                                        if (abs(avg) > 1f) moved = true
                                     }
-                                    pressed.forEach { it.consume() }
+                                    event.changes.forEach { it.consume() }
                                 }
                             } else if (pressed.size == 1 && !twoFinger) {
                                 val ch = pressed[0]

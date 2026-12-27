@@ -1,3 +1,8 @@
+## v1.29.0 - (date stamped at publish)
+
+- A two-finger tap now right-clicks even if your fingers move a little.
+- Updated the parts the app is built with.
+
 ## v1.28.2 - (date stamped at publish)
 
 - Fixed blank playback notifications when there is nothing to control.
