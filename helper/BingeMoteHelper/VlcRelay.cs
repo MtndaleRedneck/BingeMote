@@ -179,7 +179,7 @@ internal static class VlcRelay
             return (200, body);
         }
         catch (TaskCanceledException) { return (504, "{\"error\":\"vlc timeout\"}"); }
-        catch (Exception) { return (502, "{\"error\":\"vlc unreachable\"}"); }
+        catch (Exception) { return Unreachable; }
     }
 
     /// <summary>The only uri shape the phone may read back: the helper's own loopback relay id
@@ -235,6 +235,9 @@ internal static class VlcRelay
     internal static bool IsItemMutation(Checked c) => c.Page == "status.json" && c.Query.Length != 0 &&
         !c.Query.StartsWith("command=in_play&", StringComparison.Ordinal) &&
         !c.Query.StartsWith("command=volume&", StringComparison.Ordinal); // device-wide VLC mixer
+
+    /// <summary>Nothing answered on VLC's port: VLC is closed.</summary>
+    internal static readonly (int status, string body) Unreachable = (502, "{\"error\":\"vlc unreachable\"}");
 
     private static readonly (int status, string body) AuthRefusal = (422, "{\"error\":\"vlc rejected the password\"}");
 

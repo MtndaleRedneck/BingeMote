@@ -198,8 +198,8 @@ class MediaControlsService : Service() {
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
     // Nonzero only while the ended stream's ID carries a real in-progress check.
     // Main owns its lifetime. The deadline is independent of the poll mutex/network.
-    private var postStreamCheckUntil = 0L
-    private var postStreamSuccessorStarting = false // survives check expiry until successor ready/stopped
+    @Volatile private var postStreamCheckUntil = 0L
+    @Volatile private var postStreamSuccessorStarting = false // survives check expiry until successor ready/stopped
     private val expirePostStreamCheck = Runnable {
         synchronized(this) { endExpiredPostStreamCheck() }
     }

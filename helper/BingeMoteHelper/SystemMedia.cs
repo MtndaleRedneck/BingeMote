@@ -33,8 +33,9 @@ internal sealed class SystemMediaRouter(ISystemMedia media)
 
     private readonly object _gate = new();
     private bool _systemPlayedLast;
-    private bool _showingSystem;
+    private volatile bool _showingSystem;
     private string? _lastApp;
+    private int _version;
 
     internal static string Stamp(SystemSession s) => Convert.ToHexString(SHA256.HashData(
         Encoding.UTF8.GetBytes("system\n" + s.App + "\n" + s.Title + "\n" + s.Artist))).ToLowerInvariant();
@@ -53,13 +54,13 @@ internal sealed class SystemMediaRouter(ISystemMedia media)
     }
 
     /// <summary>VLC is closed (nothing answers), as opposed to slow, failing or refusing the password.</summary>
-    private static bool VlcClosed((int status, string body) vlc) =>
-        vlc.status == 502 && vlc.body.Contains("vlc unreachable", StringComparison.Ordinal);
+    private static bool VlcClosed((int status, string body) vlc) => vlc == VlcRelay.Unreachable;
 
     private void Heard(bool system, string? app = null)
     {
         lock (_gate)
         {
+            _version++;
             _systemPlayedLast = system;
             if (app != null) _lastApp = app;
         }
@@ -69,10 +70,18 @@ internal sealed class SystemMediaRouter(ISystemMedia media)
     /// VLC is only asked when the answer could matter.</summary>
     internal async Task Observe(Func<Task<(int status, string body)>> vlcStatus)
     {
+        int seen;
+        lock (_gate) seen = _version;
         var session = await media.Current(_lastApp);
         if (session == null || (!session.Playing && !_systemPlayedLast)) return;
-        if (VlcState(await vlcStatus()) == "playing") Heard(system: false);
-        else if (session.Playing) Heard(system: true, session.App);
+        var playing = VlcState(await vlcStatus()) == "playing";
+        lock (_gate)
+        {
+            // A phone read that landed meanwhile is newer than what was just gathered.
+            if (seen != _version) return;
+            if (playing) Heard(system: false);
+            else if (session.Playing) Heard(system: true, session.App);
+        }
     }
 
     /// <summary>The session the phone should be showing instead of VLC, or null to leave VLC in charge.</summary>

@@ -18,7 +18,7 @@ public class SystemMediaTests
     private static SystemSession Video(bool playing, bool canSeek = true) =>
         new("browser", "A video", "A channel", playing, TimeSpan.FromSeconds(100), TimeSpan.FromSeconds(600), canSeek);
 
-    private static (int, string) Closed => (502, "{\"error\":\"vlc unreachable\"}");
+    private static (int, string) Closed => VlcRelay.Unreachable;
 
     private static (int, string) Vlc(string state) => (200, "{\"state\":\"" + state + "\",\"volume\":128}");
 
@@ -126,6 +126,16 @@ public class SystemMediaTests
         fake.Now = Video(false);
         Assert.NotNull(await router.Choose(Vlc("paused")));
         await router.Observe(() => Task.FromResult(Vlc("playing")));
+        Assert.Null(await router.Choose(Vlc("paused")));
+    }
+
+    [Fact]
+    public async Task ASlowBackgroundLookDoesNotOverwriteANewerPhoneRead()
+    {
+        var fake = new Fake { Now = Video(true) };
+        var router = new SystemMediaRouter(fake);
+        await router.Observe(async () => { await router.Choose(Vlc("playing")); return Vlc("paused"); });
+        fake.Now = Video(false);
         Assert.Null(await router.Choose(Vlc("paused")));
     }
 }
