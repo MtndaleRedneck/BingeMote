@@ -136,7 +136,12 @@ jobs:
           dotnet-version: 11.x
 
       - name: Helper unit tests
-        run: dotnet test helper/BingeMoteHelper.Tests/BingeMoteHelper.Tests.csproj -c Release --filter 'FullyQualifiedName!~RealVlc'
+        # The hosted subtitle route test needs a machine with no TLS identity yet and cleans up after
+        # itself; the WinRuntime TLS tests leave theirs behind. Run it first instead of relying on order.
+        run: |
+          dotnet test helper/BingeMoteHelper.Tests/BingeMoteHelper.Tests.csproj -c Release --filter 'FullyQualifiedName~HostedSubtitleRouteTests'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          dotnet test helper/BingeMoteHelper.Tests/BingeMoteHelper.Tests.csproj -c Release --filter 'FullyQualifiedName!~RealVlc&FullyQualifiedName!~HostedSubtitleRouteTests'
 
       - name: Publish helper exe
         run: |
