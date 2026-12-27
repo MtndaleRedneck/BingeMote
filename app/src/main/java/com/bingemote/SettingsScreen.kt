@@ -75,6 +75,7 @@ fun SettingsScreen(
     var secondarySkip by remember { mutableStateOf(store.skipSecondarySec) }
     var haptics by remember { mutableStateOf(store.haptics) }
     var lockControls by remember { mutableStateOf(store.lockScreenControls) }
+    var pauseOnRing by remember { mutableStateOf(store.pauseOnRing && PhoneSwitches.canReadPhone(context)) }
     var permissionPopup by remember { mutableStateOf(false) }
     var notificationPermission by remember { mutableStateOf(MediaControls.allowed(context)) }
     val permissionLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -90,7 +91,6 @@ fun SettingsScreen(
     var pickingMovies by remember { mutableStateOf(false) }
     var keepAwake by remember { mutableStateOf(store.keepAwake) }
     var keepScreenOn by remember { mutableStateOf(store.keepScreenOn) }
-    var pauseOnRing by remember { mutableStateOf(store.pauseOnRing && PhoneSwitches.canReadPhone(context)) }
     var phoneAskedAt by remember { mutableStateOf(0L) }
     fun setPauseOnRing(on: Boolean) {
         pauseOnRing = on
