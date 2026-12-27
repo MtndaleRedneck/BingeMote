@@ -248,7 +248,7 @@ internal sealed partial class HttpServer
                         { Reply(res, handled.status, handled.body); return; }
                         var answer = await VlcRelay.HandleAuthenticatedRelay(vport, vpw, token, chk,
                             expectedTapStamp: Str("tapStamp"), pauseIntent: Str("pauseIntent"));
-                        if (path == "/vlc/relay" && Str("media") == "any" && chk.Query.Length == 0)
+                        if (path == "/vlc/relay" && Str("media") == "any" && chk.Query.Length == 0 && chk.Page is "status.json" or "playlist.json")
                         {
                             var vlc = chk.Page == "status.json" ? answer : await VlcRelay.Forward(vport, vpw, new("status.json", ""));
                             if (await SystemMediaControl.Choose(vlc) is { } session)

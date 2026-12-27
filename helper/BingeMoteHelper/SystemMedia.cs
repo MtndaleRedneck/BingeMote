@@ -171,12 +171,18 @@ internal sealed class WindowsSystemMedia : ISystemMedia
         catch (Exception) { _manager = null; return null; } // no media service: VLC behaves as before
     }
 
+    private static string Stamp(SystemSession s) => SystemMediaRouter.Stamp(s);
+
     private async Task<bool> With(SystemSession wanted, Func<GlobalSystemMediaTransportControlsSession, Task<bool>> action)
     {
         try
         {
             var session = await Session();
-            return session != null && session.SourceAppUserModelId == wanted.App && await action(session);
+            if (session == null) return false;
+            // The player can change between the tap and here: act only on the same app, title and artist.
+            var now = await session.TryGetMediaPropertiesAsync();
+            var same = Stamp(wanted with { App = session.SourceAppUserModelId, Title = now?.Title ?? "", Artist = now?.Artist ?? "" });
+            return same == Stamp(wanted) && await action(session);
         }
         catch (Exception) { _manager = null; return false; }
     }

@@ -267,7 +267,7 @@ object HelperClient {
      *  helpers ignore the field. Serving decisions use [vlcStatusHeld], which never asks for it. */
     private fun relayBody(page: String, query: String): JSONObject {
         val body = JSONObject().put("page", page).put("query", query)
-        if (query.isEmpty()) body.put("media", "any")
+        if (query.isEmpty() && (page == "status.json" || page == "playlist.json")) body.put("media", "any")
         return body
     }
 
