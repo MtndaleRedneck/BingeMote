@@ -263,16 +263,24 @@ object HelperClient {
     }
 
     /** A VLC web-interface request ([page] is status.json or browse.json) sent through the PC over pinned TLS. */
+    /** Plain status reads also accept whatever else is playing on the PC (media=any). Older PC
+     *  helpers ignore the field. Serving decisions use [vlcStatusHeld], which never asks for it. */
+    private fun relayBody(page: String, query: String): JSONObject {
+        val body = JSONObject().put("page", page).put("query", query)
+        if (query.isEmpty()) body.put("media", "any")
+        return body
+    }
+
     fun vlcRelay(page: String, query: String, connectMs: Int, readMs: Int): String =
-        relayCall("/vlc/relay", JSONObject().put("page", page).put("query", query), connectMs, readMs)
+        relayCall("/vlc/relay", relayBody(page, query), connectMs, readMs)
 
     /** A multi-step action keeps using the endpoint it captured; an outdated pair fails closed. */
     internal fun vlcRelayBound(host: String, port: Int, token: String, page: String, query: String, connectMs: Int = 4000, readMs: Int = 4000): String =
-        relayCallBound(host, port, token, "/vlc/relay", JSONObject().put("page", page).put("query", query), connectMs, readMs)
+        relayCallBound(host, port, token, "/vlc/relay", relayBody(page, query), connectMs, readMs)
 
     internal fun vlcRelayHeld(record: PairedCredential, page: String, query: String, connectMs: Int = 4000): String =
         relayCallBound(record.host, record.port, record.token, "/vlc/relay",
-            JSONObject().put("page", page).put("query", query), connectMs, 4000, record)
+            relayBody(page, query), connectMs, 4000, record)
 
     internal fun vlcItemCommand(record: PairedCredential, command: String, stamp: String, pauseIntent: String?): String {
         val body = JSONObject().put("page", "status.json").put("query", command).put("tapStamp", stamp)

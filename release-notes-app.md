@@ -1,3 +1,7 @@
+## v1.30.0 - (date stamped at publish)
+
+- Play, pause and skip now work with whatever is playing on your PC, not just VLC. Needs BingeMote PC 1.23.0.
+
 ## v1.29.0 - (date stamped at publish)
 
 - A two-finger tap now right-clicks even if your fingers move a little.

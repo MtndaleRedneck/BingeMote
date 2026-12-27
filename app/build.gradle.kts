@@ -17,8 +17,8 @@ android {
         applicationId = "com.bingemote"
         minSdk = 31
         targetSdk = 34
-        versionCode = 70
-        versionName = "1.29.0"
+        versionCode = 71
+        versionName = "1.30.0"
         testInstrumentationRunner = if (prototypeCase) "com.bingemote.stream.HostedShadeWriterOnlyRunner" else "androidx.test.runner.AndroidJUnitRunner"
     }
 

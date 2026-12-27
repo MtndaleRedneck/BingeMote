@@ -1,3 +1,8 @@
+## v1.23.0 - (date stamped at publish)
+
+- The phone buttons now control whatever is playing on the PC, such as YouTube, Netflix or Spotify, whenever VLC isn't playing.
+- Updated the parts the app is built with.
+
 ## v1.22.1 - (date stamped at publish)
 
 - Keeps hosted playback controls tied to the current movie.

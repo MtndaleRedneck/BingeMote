@@ -13,6 +13,8 @@ namespace BingeMoteHelper;
 /// </summary>
 internal sealed partial class HttpServer
 {
+    internal static SystemMediaRouter SystemMediaControl = new(new WindowsSystemMedia());
+
     private readonly HttpListener _listener = new();
     private Thread? _thread;
     private volatile bool _running;
@@ -240,8 +242,20 @@ internal sealed partial class HttpServer
                         var token = req.Headers["X-BingeMote-Token"]!;
                         if (!VlcRelay.IsRelayRouteAllowed(path, chk))
                         { Reply(res, 409, "{\"error\":\"playback protocol update required\"}"); return; }
+                        // A tap on another player carries that session's stamp; VLC's stamps never match it.
+                        if (path == "/vlc/item-control" &&
+                            await SystemMediaControl.Command(chk.Query, Str("tapStamp"), Str("pauseIntent")) is { } handled)
+                        { Reply(res, handled.status, handled.body); return; }
                         var answer = await VlcRelay.HandleAuthenticatedRelay(vport, vpw, token, chk,
                             expectedTapStamp: Str("tapStamp"), pauseIntent: Str("pauseIntent"));
+                        if (path == "/vlc/relay" && Str("media") == "any" && chk.Query.Length == 0)
+                        {
+                            var vlc = chk.Page == "status.json" ? answer : await VlcRelay.Forward(vport, vpw, new("status.json", ""));
+                            if (await SystemMediaControl.Choose(vlc) is { } session)
+                                answer = chk.Page == "status.json"
+                                    ? SystemMediaRouter.StatusReply(session, vlc)
+                                    : SystemMediaRouter.PlaylistReply(session);
+                        }
                         Reply(res, answer.status, answer.body);
                     }
                     return;

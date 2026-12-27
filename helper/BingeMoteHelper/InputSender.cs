@@ -167,6 +167,7 @@ internal static class InputSender
             "down" => (ushort)0x28,
             "left" => (ushort)0x25,
             "right" => (ushort)0x27,
+            "f" => (ushort)0x46,
             _ => (ushort)0,
         };
         if (vk == 0) return;
