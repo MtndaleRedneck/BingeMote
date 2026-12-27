@@ -102,7 +102,7 @@ jobs:
           # app APK under original names (run 45375818691: Store unresolvable;
           # the remaining 26 classes are the enumerated boundary closure of
           # the two release-run test files - see proguard-rules.pro). The
-          # kotlin-stdlib part-class keeps were removed at c21c815:
+          # kotlin-stdlib part-class keeps were removed at f860e6f:
           # UpgradeConnectionTest now avoids those statics entirely (java.*
           # equivalents), so no stdlib merge/chain hazard remains to keep
           # against (runs 45382268903 NSME, 45386135883 IllegalAccessError).
