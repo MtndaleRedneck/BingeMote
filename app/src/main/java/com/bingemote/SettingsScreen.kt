@@ -91,7 +91,6 @@ fun SettingsScreen(
     var pickingMovies by remember { mutableStateOf(false) }
     var keepAwake by remember { mutableStateOf(store.keepAwake) }
     var keepScreenOn by remember { mutableStateOf(store.keepScreenOn) }
-    var phoneAskedAt by remember { mutableStateOf(0L) }
     fun setPauseOnRing(on: Boolean) {
         pauseOnRing = on
         store.pauseOnRing = on
@@ -99,11 +98,6 @@ fun SettingsScreen(
     }
     val phonePermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         setPauseOnRing(granted)
-        // An answer this fast means Android showed nothing: it was refused for good.
-        if (!granted && android.os.SystemClock.elapsedRealtime() - phoneAskedAt < 400L) {
-            context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                android.net.Uri.fromParts("package", context.packageName, null)))
-        }
     }
     if (permissionPopup) {
         androidx.compose.material3.AlertDialog(
@@ -159,8 +153,15 @@ fun SettingsScreen(
         SettingsSection("Phone") {
             ToggleRow("Pause movie when phone rings", pauseOnRing, haptics) {
                 if (it && !PhoneSwitches.canReadPhone(context)) {
-                    phoneAskedAt = android.os.SystemClock.elapsedRealtime()
-                    phonePermission.launch(android.Manifest.permission.READ_PHONE_STATE)
+                    val activity = context as? android.app.Activity
+                    // Once Android stops showing its prompt, only its settings page can allow this.
+                    if (store.phonePermissionAsked && activity?.shouldShowRequestPermissionRationale(android.Manifest.permission.READ_PHONE_STATE) == false) {
+                        context.startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            android.net.Uri.fromParts("package", context.packageName, null)))
+                    } else {
+                        store.phonePermissionAsked = true
+                        phonePermission.launch(android.Manifest.permission.READ_PHONE_STATE)
+                    }
                 } else setPauseOnRing(it)
             }
             Spacer(Modifier.height(10.dp))

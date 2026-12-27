@@ -116,6 +116,10 @@ class Store internal constructor(
         get() = prefs.getBoolean("pauseOnRing", false)
         set(v) = prefs.edit().putBoolean("pauseOnRing", v).apply()
 
+    var phonePermissionAsked: Boolean
+        get() = prefs.getBoolean("phonePermissionAsked", false)
+        set(v) = prefs.edit().putBoolean("phonePermissionAsked", v).apply()
+
     var keepScreenOn: Boolean
         get() = prefs.getBoolean("keepScreenOn", false)
         set(v) = prefs.edit().putBoolean("keepScreenOn", v).apply()
