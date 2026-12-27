@@ -12,7 +12,8 @@ internal sealed record SystemSession(string App, string Title, string Artist, bo
 
 internal interface ISystemMedia
 {
-    Task<SystemSession?> Current();
+    /// <param name="preferredApp">Who to show when nothing is playing: the player heard last.</param>
+    Task<SystemSession?> Current(string? preferredApp);
     Task<bool> Play(SystemSession session);
     Task<bool> Pause(SystemSession session);
     Task<bool> Seek(SystemSession session, TimeSpan position);
@@ -32,6 +33,8 @@ internal sealed class SystemMediaRouter(ISystemMedia media)
 
     private readonly object _gate = new();
     private bool _systemPlayedLast;
+    private bool _showingSystem;
+    private string? _lastApp;
 
     internal static string Stamp(SystemSession s) => Convert.ToHexString(SHA256.HashData(
         Encoding.UTF8.GetBytes("system\n" + s.App + "\n" + s.Title + "\n" + s.Artist))).ToLowerInvariant();
@@ -49,19 +52,46 @@ internal sealed class SystemMediaRouter(ISystemMedia media)
         catch (JsonException) { return null; }
     }
 
+    /// <summary>VLC is closed (nothing answers), as opposed to slow, failing or refusing the password.</summary>
+    private static bool VlcClosed((int status, string body) vlc) =>
+        vlc.status == 502 && vlc.body.Contains("vlc unreachable", StringComparison.Ordinal);
+
+    private void Heard(bool system, string? app = null)
+    {
+        lock (_gate)
+        {
+            _systemPlayedLast = system;
+            if (app != null) _lastApp = app;
+        }
+    }
+
+    /// <summary>Called by the PC on its own, so which side played last does not depend on the phone looking.
+    /// VLC is only asked when the answer could matter.</summary>
+    internal async Task Observe(Func<Task<(int status, string body)>> vlcStatus)
+    {
+        var session = await media.Current(_lastApp);
+        if (session == null || (!session.Playing && !_systemPlayedLast)) return;
+        if (VlcState(await vlcStatus()) == "playing") Heard(system: false);
+        else if (session.Playing) Heard(system: true, session.App);
+    }
+
     /// <summary>The session the phone should be showing instead of VLC, or null to leave VLC in charge.</summary>
     internal async Task<SystemSession?> Choose((int status, string body) vlc)
     {
         var state = VlcState(vlc);
-        if (state == "playing") { lock (_gate) _systemPlayedLast = false; return null; }
-        var session = await media.Current();
-        if (session == null) return null;
-        lock (_gate)
+        if (state == "playing") { Heard(system: false); _showingSystem = false; return null; }
+        if (state == null && !VlcClosed(vlc))
         {
-            if (session.Playing) { _systemPlayedLast = true; return session; }
-            // Both idle: a paused VLC movie stays unless the other player ran more recently.
-            return state == "paused" && !_systemPlayedLast ? null : session;
+            // A refused password must reach the phone so it can repair it. A slow or failed answer says
+            // nothing about VLC, so the phone keeps whatever it was already showing.
+            if (vlc.status == 422 || !_showingSystem) return null;
         }
+        var session = await media.Current(_lastApp);
+        if (session != null && session.Playing) Heard(system: true, session.App);
+        // Both idle: a paused VLC movie stays unless the other player ran more recently.
+        else if (session != null && state == "paused" && !_systemPlayedLast) session = null;
+        _showingSystem = session != null;
+        return session;
     }
 
     internal static (int status, string body) StatusReply(SystemSession s, (int status, string body) vlc)
@@ -99,7 +129,7 @@ internal sealed class SystemMediaRouter(ISystemMedia media)
     /// not the current session's, so the normal VLC path handles (or refuses) it.</summary>
     internal async Task<(int status, string body)?> Command(string query, string? tapStamp, string? pauseIntent)
     {
-        var session = await media.Current();
+        var session = await media.Current(_lastApp);
         if (session == null || tapStamp == null || tapStamp != Stamp(session)) return null;
         if (query == "command=pl_pause")
         {
@@ -132,7 +162,7 @@ internal sealed class WindowsSystemMedia : ISystemMedia
 {
     private GlobalSystemMediaTransportControlsSessionManager? _manager;
 
-    private async Task<GlobalSystemMediaTransportControlsSession?> Session()
+    private async Task<GlobalSystemMediaTransportControlsSession?> Session(string? preferredApp)
     {
         _manager ??= await GlobalSystemMediaTransportControlsSessionManager.RequestAsync();
         static bool Other(GlobalSystemMediaTransportControlsSession s) =>
@@ -142,14 +172,15 @@ internal sealed class WindowsSystemMedia : ISystemMedia
         var current = _manager.GetCurrentSession();
         if (current != null && Other(current) && Playing(current)) return current;
         var others = _manager.GetSessions().Where(Other).ToList();
-        return others.FirstOrDefault(Playing) ?? (current != null && Other(current) ? current : others.FirstOrDefault());
+        return others.FirstOrDefault(Playing) ?? others.FirstOrDefault(s => s.SourceAppUserModelId == preferredApp)
+            ?? (current != null && Other(current) ? current : others.FirstOrDefault());
     }
 
-    public async Task<SystemSession?> Current()
+    public async Task<SystemSession?> Current(string? preferredApp)
     {
         try
         {
-            var session = await Session();
+            var session = await Session(preferredApp);
             if (session == null) return null;
             var info = session.GetPlaybackInfo();
             var playing = info.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
@@ -177,7 +208,7 @@ internal sealed class WindowsSystemMedia : ISystemMedia
     {
         try
         {
-            var session = await Session();
+            var session = await Session(wanted.App);
             if (session == null) return false;
             // The player can change between the tap and here: act only on the same app, title and artist.
             var now = await session.TryGetMediaPropertiesAsync();

@@ -15,6 +15,23 @@ internal sealed partial class HttpServer
 {
     internal static SystemMediaRouter SystemMediaControl = new(new WindowsSystemMedia());
 
+    private async Task TrackPlayback()
+    {
+        while (_running)
+        {
+            try
+            {
+                await SystemMediaControl.Observe(() =>
+                {
+                    var (port, password) = VlcLoopbackTarget();
+                    return VlcRelay.Forward(port, password, new("status.json", ""));
+                });
+            }
+            catch (Exception) { } // nothing to remember this round
+            await Task.Delay(2000);
+        }
+    }
+
     private readonly HttpListener _listener = new();
     private Thread? _thread;
     private volatile bool _running;
@@ -41,6 +58,7 @@ internal sealed partial class HttpServer
             throw new InvalidOperationException("Secure listener check failed: " + hsWhy);
         }
         _running = true;
+        _ = Task.Run(TrackPlayback);
         _thread = new Thread(Loop) { IsBackground = true };
         _thread.Start();
     }

@@ -580,6 +580,8 @@ class MediaControlsService : Service() {
         /** The live instance, if any: stream-side peer calls resolve through this so a callback
          *  meant for a destroyed instance can never reach it (cleared first in onDestroy). */
         @Volatile private var activeCtl: MediaControlsService? = null
+        internal fun awaitingPostStream(): Boolean =
+            activeCtl?.let { it.postStreamCheckUntil != 0L || it.postStreamSuccessorStarting } == true
 
         /** MainActivity.onStart is the only production caller. Actionless service syncs,
          * pending handoffs, and notification actions cannot mark a task as reopened. */

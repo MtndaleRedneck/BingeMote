@@ -264,12 +264,17 @@ object HelperClient {
 
     /** A VLC web-interface request ([page] is status.json or browse.json) sent through the PC over pinned TLS. */
     /** Plain status reads also accept whatever else is playing on the PC (media=any). Older PC
-     *  helpers ignore the field. Serving decisions use [vlcStatusHeld], which never asks for it. */
+     *  helpers ignore the field. Serving decisions use [vlcStatusHeld], which never asks for it, and
+     *  while this phone is streaming (or checking what follows a stream) every read is VLC only. */
     private fun relayBody(page: String, query: String): JSONObject {
         val body = JSONObject().put("page", page).put("query", query)
-        if (query.isEmpty() && (page == "status.json" || page == "playlist.json")) body.put("media", "any")
+        if (query.isEmpty() && (page == "status.json" || page == "playlist.json") && !phoneStreamInPlay()) body.put("media", "any")
         return body
     }
+
+    private fun phoneStreamInPlay(): Boolean = runCatching {
+        MediaControlsStream.active || MediaControlsStream.generation() != null || MediaControlsService.awaitingPostStream()
+    }.getOrDefault(false)
 
     fun vlcRelay(page: String, query: String, connectMs: Int, readMs: Int): String =
         relayCall("/vlc/relay", relayBody(page, query), connectMs, readMs)
