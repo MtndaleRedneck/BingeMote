@@ -957,7 +957,9 @@ class AutomaticOnlySetupTest {
                 if (!clip.intersect(ancestor.rect)) return "Pair editor ancestors do not intersect the viewport"
             }
             val minHeight = Math.round(androidx.compose.material3.OutlinedTextFieldDefaults.MinHeight.value * density)
-            if (editor.rect.height() < minHeight || !insideStrict(editor.rect, clip) ||
+            // Newer Compose exposes the card's content column as its own node, exactly as wide as
+            // the field: strict against the viewport, inclusive against the ancestors' bounds.
+            if (editor.rect.height() < minHeight || !insideStrict(editor.rect, viewport) || !clip.contains(editor.rect) ||
                 !insideStrict(label.rect, editor.rect)) {
                 return "Pair editor clipped: field=${rs(editor.rect)} label=${rs(label.rect)} clip=${rs(clip)} minHeight=$minHeight"
             }
