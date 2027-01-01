@@ -15,10 +15,20 @@ setup() {
     adb shell wm size 1080x2310 && adb shell wm density 480 &&
     adb shell settings put system font_scale 1.0 && adb shell settings put global hide_error_dialogs 1
 }
+# A freshly booted emulator can reach the test before Wi-Fi is the default network.
+# Bounded wait only; the test's own Wi-Fi assertion still decides the result.
+wait_wifi() {
+    for _ in $(seq 1 60); do
+        adb shell ip route get 8.8.8.8 2>/dev/null | grep -q 'dev wlan0' && return 0
+        sleep 1
+    done
+    printf '%s\n' 'Hosted stock dismissal proof: Wi-Fi not default after 60s'
+}
 if ! setup >"$raw" 2>&1; then
     printf '%s\n' 'Hosted stock dismissal proof: fixture setup failed'
     exit 1
 fi
+wait_wifi
 if ! timeout -k 5s 160s adb shell am instrument -w -r -e class "$class#$method" \
     -e stockShadeQualification true -e productionHostedProof true \
     com.bingemote.test/androidx.test.runner.AndroidJUnitRunner >"$raw" 2>&1; then
