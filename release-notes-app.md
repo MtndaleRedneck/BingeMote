@@ -1,3 +1,7 @@
+## v1.31.1 - (date stamped at publish)
+
+- Smaller download.
+
 ## v1.31.0 - (date stamped at publish)
 
 - New setting: pause the movie when your phone rings. It needs the phone permission.
