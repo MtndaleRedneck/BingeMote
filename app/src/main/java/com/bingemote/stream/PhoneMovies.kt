@@ -74,10 +74,4 @@ object PhoneMovies {
             atRoot = folderDocId == rootDocId,
         )
     }
-
-    /** Parent of a folder within the tree, or null when already at the root.
-     *  SAF gives no parent lookup, so the UI keeps a path stack (same pattern as
-     *  the PC side's scrollStack) and pops it for "up". */
-    fun isRoot(treeUri: Uri, folderUri: Uri): Boolean =
-        DocumentsContract.getDocumentId(folderUri) == DocumentsContract.getTreeDocumentId(treeUri)
 }

@@ -149,9 +149,6 @@ class RemoteState(
         if (BuildConfig.DEBUG) { status = VlcStatus("playing", "Demo", 1500, 6624, 128, false, emptyList(), tapStamp = "debug-seed"); statusGen = -1L }
     }
 
-    /** Screenshot-rig only: seeds the PC-update note for the review captures. Never set outside the rig. */
-    fun debugSeedPcUpdateNote(version: String?) { if (BuildConfig.DEBUG) pcUpdateVersion = version }
-
     /** Screenshot-rig only: mock hero note line for the status-notice proposal
      * renders (the proposed E/unpaired subtitle). Never set outside the rig. */
     var mockHeroNote by mutableStateOf<String?>(null)

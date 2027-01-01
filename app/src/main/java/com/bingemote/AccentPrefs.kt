@@ -57,8 +57,6 @@ object AccentPrefs {
     var accent: Color by mutableStateOf(Color(ORANGE_ARGB))
         private set
 
-    internal fun resetForTest() { prefs = null; accent = Color(ORANGE_ARGB) }
-
     fun init(context: android.content.Context) {
         if (prefs != null) return
         val p = context.applicationContext.getSharedPreferences("accent_prefs", android.content.Context.MODE_PRIVATE)

@@ -319,12 +319,6 @@ object Vlc {
         return parseBrowse(relayGet("browse.json", "$param=${encode(dir)}"))
     }
 
-    /** Browse through the helper bound to the listing workflow's starting pairing. */
-    internal fun browseBound(host: String, helperPort: Int, token: String, dir: String): List<BrowseItem> {
-        val param = if (dir.startsWith("file:", ignoreCase = true)) "uri" else "dir"
-        return parseBrowse(viaHelper { HelperClient.vlcRelayBound(host, helperPort, token, "browse.json", "$param=${encode(dir)}") })
-    }
-
     internal fun browseHeld(record: PairedCredential, dir: String): List<BrowseItem> {
         val param = if (dir.startsWith("file:", ignoreCase = true)) "uri" else "dir"
         return parseBrowse(viaHelper { HelperClient.vlcRelayHeld(record, "browse.json", "$param=${encode(dir)}") })

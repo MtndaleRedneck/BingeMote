@@ -389,14 +389,6 @@ fun SettingsSection(title: String, modifier: Modifier = Modifier, content: @Comp
 }
 
 @Composable
-fun SettingsRow(label: String, value: String) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
-        Text(label, color = Muted, fontSize = 14.sp, modifier = Modifier.width(80.dp))
-        Text(value, color = TextC, fontSize = 14.sp)
-    }
-}
-
-@Composable
 fun ToggleRow(label: String, checked: Boolean, haptics: Boolean, buzzWhenEnabling: Boolean = false, onChange: (Boolean) -> Unit) {
     val view = LocalView.current
     // The whole row toggles, not just the switch.

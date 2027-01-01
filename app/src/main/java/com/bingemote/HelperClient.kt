@@ -414,12 +414,6 @@ object HelperClient {
         get(host, port, "/config", token).optString("moviesFolder", "")
     } catch (e: Exception) { null }
 
-    /** Strict variant: throws on read failure. Blank means the PC provably has no
-     *  folder configured - unlike a null from [getMoviesFolder], which also covers
-     *  "could not read", and must never be treated as permission to overwrite. */
-    fun getMoviesFolderStrict(host: String, port: Int, token: String): String =
-        get(host, port, "/config", token).optString("moviesFolder", "")
-
     internal fun getMoviesFolderHeld(record: PairedCredential): String =
         get(record.host, record.port, "/config", record.token, expectedRecord = record).getString("moviesFolder")
 
@@ -473,28 +467,6 @@ object HelperClient {
         finally { releaseQuietly(c) }
     }
 
-    /** Hand the VLC web-remote password to the PC so it can write vlcrc (needs VLC closed).
-     * Returns the skip reason ("vlc running") when the PC deferred it; null when written.
-     * The PC retries the write by itself when VLC closes. */
-    fun setupVlc(host: String, port: Int, token: String, password: String): String? {
-        val resp = JSONObject(postForBody(host, port, "/vlc/setup", JSONObject().put("password", password), token))
-        return if (resp.optBoolean("ok")) null else resp.optString("reason").ifBlank { null }
-    }
-
-    /** Keep-awake preference for the PC. Best-effort: helpers that don't know the key
-     * leave the movies folder untouched (a missing moviesFolder fails before anything is
-     * written) and ignore it. */
-    fun setKeepAwake(host: String, port: Int, token: String, keepAwake: Boolean) =
-        post(host, port, "/config", JSONObject().put("keepAwake", keepAwake), token)
-
-    /** Read the shared settings back. Helpers without volumeOsd leave the key absent. */
-    fun getConfig(host: String, port: Int, token: String): JSONObject =
-        get(host, port, "/config", token)
-
-    /** Toggle the PC volume overlay. Helpers without it ignore the unknown config key. */
-    fun setVolumeOsd(host: String, port: Int, token: String, on: Boolean) =
-        post(host, port, "/config", JSONObject().put("volumeOsd", on), token)
-
     internal fun configHeld(record: PairedCredential): JSONObject =
         get(record.host, record.port, "/config", record.token, expectedRecord = record)
 
@@ -502,10 +474,6 @@ object HelperClient {
         require(key == "keepAwake" || key == "volumeOsd")
         post(record.host, record.port, "/config", JSONObject().put(key, value), record.token, expectedRecord = record)
     }
-
-    /** Save the movies folder on the PC (the helper owns it; both sides can set it). */
-    fun setMoviesFolder(host: String, port: Int, token: String, folder: String) =
-        post(host, port, "/config", JSONObject().put("moviesFolder", folder), token)
 
     /** A folder choice is bound to the exact secure pairing that produced its listing. */
     internal fun setMoviesFolderHeld(held: PairedCredential, folder: String) =
@@ -567,9 +535,6 @@ object HelperClient {
      * the live one in vlcrc (configured), or is a write waiting for VLC to close (pending)?
      * A green Done is grounded in this, never in a network error alone. */
     data class VlcSetupStatus(val configured: Boolean, val pending: Boolean, val vlcAuth: String?)
-
-    fun vlcSetupStatus(host: String, port: Int, token: String): VlcSetupStatus =
-        parseVlcSetupStatus(get(host, port, "/vlc/setup-status", token))
 
     internal fun vlcSetupStatusHeld(record: PairedCredential): VlcSetupStatus =
         parseVlcSetupStatus(get(record.host, record.port, "/vlc/setup-status", record.token, expectedRecord = record))

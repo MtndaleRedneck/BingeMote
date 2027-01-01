@@ -260,11 +260,6 @@ fun HeaderIconButton(onClick: () -> Unit, hapticsOn: Boolean? = null, startPad: 
     }
 }
 
-@Composable
-fun TileLabel(text: String, color: Color, size: Int = 14, bold: Boolean = true) {
-    Text(text, color = color, fontSize = size.sp, fontWeight = if (bold) FontWeight.SemiBold else FontWeight.Normal)
-}
-
 /** Loading, empty and error states for the Movies and folder lists: centered, readable, with a way out. */
 @Composable
 fun ListMessage(
