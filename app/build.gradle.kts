@@ -62,15 +62,15 @@ android {
         }
     }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
-    testOptions { unitTests.isReturnDefaultValues = true }
+    testOptions { unitTests.isReturnDefaultValues = true; unitTests.isIncludeAndroidResources = true }
 }
 
 dependencies {
     // Tink references these class-retained build-time annotations; not runtime code.
-    compileOnly("com.google.errorprone:error_prone_annotations:2.53.0")
+    compileOnly("com.google.errorprone:error_prone_annotations:2.54.0")
     // The minified release androidTest APK has the same Tink/test-only annotation
     // references on its own classpath; keep them compile-only there too.
-    androidTestCompileOnly("com.google.errorprone:error_prone_annotations:2.53.0")
+    androidTestCompileOnly("com.google.errorprone:error_prone_annotations:2.54.0")
     // androidx.test.runner needs androidx.tracing at runtime. Debug gets it through
     // consistent resolution with the app classpath; the release androidTest APK does not
     // (NoClassDefFoundError: androidx.tracing.Trace in AndroidJUnitRunner.onCreate, run
@@ -101,11 +101,9 @@ dependencies {
     androidTestImplementation("androidx.test:core:1.7.0")
     androidTestImplementation("junit:junit:4.13.2")
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20240303")
-    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.8.1")
+    testImplementation("org.robolectric:robolectric:4.18.1")
+    testImplementation("org.json:json:20261213")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     // Screenshot-rig only: drives the continuous hold-then-slide seek gesture as one touch.
-    androidTestImplementation("junit:junit:4.13.2")
-    androidTestImplementation("androidx.test:core:1.7.0")
-    androidTestImplementation("androidx.test:runner:1.7.0")
     androidTestImplementation("androidx.test.uiautomator:uiautomator:2.4.1")
 }
